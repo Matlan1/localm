@@ -19,7 +19,7 @@ REFUSED = {
 }
 
 
-def _run(args, tmp_path, monkeypatch, settings, active=True):
+def _run(args, tmp_path, monkeypatch, settings, active=True, code=None):
     home = tmp_path / "data"
     home.mkdir(exist_ok=True)
     (home / "config.json").write_text(json.dumps(settings), encoding="utf-8")
@@ -33,7 +33,7 @@ def _run(args, tmp_path, monkeypatch, settings, active=True):
     monkeypatch.setattr(_main, "clear_shell_history_traces", lambda **kw: cleaned.append(kw["task"]))
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(_main.main, args)
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == code if code is not None else result.exit_code != 0, result.output
     return cleaned
 
 
@@ -68,6 +68,12 @@ def test_a_project_config_that_cannot_be_read_leaves_it_to_the_own_setting(own_m
     (tmp_path / ".localcoder" / "config.toml").write_text("mode = [broken\n", encoding="utf-8")
 
     assert len(_run(["the task"], tmp_path, monkeypatch, {"coder_mode": own_mode})) == cleaned
+
+
+@pytest.mark.parametrize("args", [["the task", "--help"], ["-h", "the task"]])
+@pytest.mark.parametrize("own_mode, cleaned", [("full", []), ("privacy", ["the task"])])
+def test_a_command_that_only_shows_the_help_is_cleaned_in_privacy_mode(args, own_mode, cleaned, tmp_path, monkeypatch):
+    assert _run(args, tmp_path, monkeypatch, {"coder_mode": own_mode}, code=0) == cleaned
 
 
 def test_an_empty_argument_is_not_taken_for_an_option(tmp_path, monkeypatch):

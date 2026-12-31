@@ -127,7 +127,7 @@ class _CoderCommand(click.Command):
         given = list(args)          # click consumes args while it reads them
         try:
             return super().parse_args(ctx, args)
-        except click.ClickException:
+        except (click.ClickException, click.exceptions.Exit):       # Exit: --help
             if not ctx.resilient_parsing:           # not while completing a command line
                 typed = _as_typed(self, given)
                 folder, task = typed.get("cwd", ""), typed.get("task", "")

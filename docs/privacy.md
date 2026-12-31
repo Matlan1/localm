@@ -186,7 +186,8 @@ In privacy mode none of these are written, and:
   `localm coder` and `python -m localm coder`, also with a path, an ending such as `.bat` or `.sh`, and with `sudo` or `NAME=value` in
   front. A file that cannot be cleaned is reported. An open bash or zsh writes its list when it closes. This session's command then
   goes with the next privacy session.
-- This also holds for a command that ends early, such as one refused for its options, `localm coder doctor` or `--episodes`.
+- This also holds for a command that ends early, such as one refused for its options, `localm coder doctor`, `--episodes` or `--help`.
+  `localm coder jobs` stays there until the next private session.
 - When a task you typed on the command line may still stand in one of these files, LocaLM names the file. Examples are an alias, and
   a task of several lines from an earlier session: bash without `HISTTIMEFORMAT` does not mark where such a command ends. It also looks into the history of fish, and of PowerShell on Linux and macOS, but changes nothing there. Remove it yourself.
 - What you type is also kept out of Python's own input history. `localm run` does the same.
