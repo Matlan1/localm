@@ -22,6 +22,8 @@ from localm.netpin import _CONNECT_BUDGET_FACTOR, HeadStalled, ReadBudgetExceede
 from localm.netpolicy import NetworkPolicyError, safe_fetch, safe_fetch_bytes
 from tests._net_config import set_config
 
+REAL_GETADDRINFO = socket.getaddrinfo
+
 
 @pytest.fixture(autouse=True)
 def _public_allow_mode(monkeypatch):
@@ -1351,7 +1353,7 @@ class TestSlowResponseHeaders:
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         set_config(monkeypatch, lambda: {"net_mode": "allow", "net_allow_private": True})
-        monkeypatch.setattr("socket.getaddrinfo", _addrinfo("127.0.0.1"))
+        monkeypatch.setattr("socket.getaddrinfo", REAL_GETADDRINFO)
         monkeypatch.setattr(netpolicy, "STALL_WINDOW_S", 0.5)
         yield f"http://127.0.0.1:{listener.getsockname()[1]}/a.png"
         stop.set()

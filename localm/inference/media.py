@@ -155,7 +155,7 @@ def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None
             raise _unreadable_image(e) from e
         return _open_decoded(Image, raw, budget)
 
-    from localm.netpin import ReadStalled
+    from localm.netpin import HeadStalled, ReadStalled
     from localm.netpolicy import RequestCancelled, safe_fetch_bytes
     try:
         _final_url, _content_type, raw = safe_fetch_bytes(
