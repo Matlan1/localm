@@ -730,6 +730,18 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
                      "target": base, "model": target_model}, notes
 
 
+def _answered_by_peer(model: str) -> bool:
+    """Whether another LocaLM answers with *model* through an accepted peer route."""
+    from localm import peer_routing
+    return peer_routing.get_route(model) is not None
+
+
+def _needs_engine_switch(model: str, active: str | None) -> bool:
+    """Whether answering with *model* makes this server load another model: it is neither
+    the *active* one nor answered by another LocaLM through an accepted peer route."""
+    return model != active and not _answered_by_peer(model)
+
+
 async def _ensure_model_loaded(request: Request, model: str, *,
                                force: bool = False, keep_others: bool = False,
                                ram_ok: bool = False) -> None:
@@ -1125,10 +1137,11 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
     # A per-session model switch changes the one shared engine for EVERYONE, so a
     # scoped key must not trigger it (DoS / interfering with the owner's session).
-    if restricted and not req.pin and req.model != active_model():
+    if (restricted and not req.pin and req.model
+            and _needs_engine_switch(req.model, active_model())):
         req = req.model_copy(update={"model": None})
     if req.model and req.model != active_model():
-        if restricted:
+        if restricted and _needs_engine_switch(req.model, active_model()):
             raise HTTPException(
                 403, "Switching models needs the owner key; a scoped key uses the "
                 "active model.")
@@ -1196,6 +1209,11 @@ async def create_session(req: CreateSessionRequest, request: Request):
         notes.append(pin_note)
     if hasattr(backend, "session_mode"):
         backend.session_mode = parse_mode(session_mode).value
+    # A session whose key may not switch models and whose model another LocaLM answers
+    # with keeps this server from loading that model once the other LocaLM is gone.
+    if (restricted and backend_info.get("backend") == "local"
+            and _answered_by_peer(req.model or active_model())):
+        backend.loads_models = False
     if req.native_tools and not backend.supports_native_tools:
         notes.append(
             "native_tools was not applied: this session talks to localm's own "
@@ -1675,7 +1693,7 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
     is_local = not (session.backend_info and session.backend_info.get("backend") != "local")
     if is_local:
         if req.model != active_model():
-            if restricted:
+            if restricted and _needs_engine_switch(req.model, active_model()):
                 raise HTTPException(
                     403, "Switching models needs the owner key; a scoped key uses the "
                     "active model.")
@@ -1687,6 +1705,8 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           ram_ok=req.ram_ok)
 
     _set_session_model(session, req.model, pinned=req.pin)
+    if is_local:
+        session.agent.backend.loads_models = not (restricted and _answered_by_peer(req.model))
     return _for_caller(request, session.info(), "cwd")
 
 

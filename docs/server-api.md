@@ -205,6 +205,12 @@ The other model is loaded for that request only. `model` in the reply says which
 | `context_reserve` | Tokens the loaded window should hold. Does not affect the choice; it counts when the model loads next. |
 | `model_autoswitch` | The mode for this request: `off`, `image`, `ask`, `loaded`, `auto` or `eager` |
 | `route_without_asking` | `true`: use a model that would normally need your consent, see below |
+| `load_model` | `false`: load nothing for this request, see below. `true` and leaving it out are the same: a model is loaded when needed. |
+
+With `load_model: false` a loaded model answers, or a model that another LocaLM on this computer answers with. Otherwise the reply
+is a `409` that names the model, and nothing is loaded. It also works on `/v1/completions`, `/v1/messages`,
+`/v1/messages/count_tokens`, `/v1/responses` and Ollama's `/api/chat` and `/api/generate`. The routes for embeddings, reranking
+and speech do not take it: they load their model as always.
 
 The modes:
 
@@ -338,7 +344,7 @@ LocaLM adds these fields. A client library sends them through its option for ext
 | `grammar` | A GBNF grammar the reply must follow, see [Grammars](#grammars) |
 | `chat_template_kwargs` | `{"enable_thinking": false}` turns reasoning off, `true` turns it on where the model can switch. Other keys are ignored. |
 | `cache_prompt` | `false`: reuse nothing from earlier requests, see [Behaviour notes](#behaviour-notes). Default `true`. |
-| `pin_model`, `required_capabilities`, `min_context`, `context_reserve`, `model_autoswitch`, `route_without_asking` | [Which model answers](#which-model-answers) |
+| `pin_model`, `required_capabilities`, `min_context`, `context_reserve`, `model_autoswitch`, `route_without_asking`, `load_model` | [Which model answers](#which-model-answers) |
 
 A request counts as coding, for `repeat_penalty`, when it has `tools` that may be called, or when the model's name marks it as a
 code model (`coder`, `codellama`, `codestral`, `devstral` and similar). The setting for it is `coding_repeat_penalty`.
@@ -647,10 +653,10 @@ The text is in `choices[0].text`. Works with GGUF, Transformers, EXL2 and EXL3 m
 | `prompt` | A string, or a list with exactly one string |
 | `echo` | `true` puts the prompt in front of the reply |
 | `logprobs` | 0 to 20, GGUF only. Returns `tokens`, `token_logprobs`, `top_logprobs` and `text_offset` for the reply. |
-| `max_tokens`, `no_reply_limit`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
+| `max_tokens`, `no_reply_limit`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `load_model`, `stream`, `stream_options` | As on chat |
 | `grammar`, `grammar_lazy`, `grammar_triggers`, [optional samplers](#optional-samplers) | As on chat |
 
-- `tools`, `response_format`, `chat_template_kwargs` and the fields for [choosing a model](#which-model-answers) are ignored.
+- `tools`, `response_format`, `chat_template_kwargs` and the other fields for [choosing a model](#which-model-answers) are ignored.
 - These are a `400` that names the field: more than one prompt, token ids as prompt, `n` other than 1, `best_of` other than 1,
   a `logit_bias` that is not empty, `suffix`, and `echo` together with `logprobs`.
 
@@ -671,8 +677,8 @@ curl http://127.0.0.1:8642/v1/messages \
  "usage": {"input_tokens": 12, "output_tokens": 3, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}
 ```
 
-It works like chat for long conversations, tools and response headers. The fields for
-[choosing a model](#which-model-answers) have no effect here. `anthropic-version` and `anthropic-beta` are not needed.
+It works like chat for long conversations, tools and response headers. Of the fields for
+[choosing a model](#which-model-answers) only `load_model` has an effect here. `anthropic-version` and `anthropic-beta` are not needed.
 
 | Field | Notes |
 |---|---|
@@ -684,7 +690,7 @@ It works like chat for long conversations, tools and response headers. The field
 | `thinking` | `enabled` (or `adaptive`, `between_tools`) returns the reasoning as a `thinking` block with an empty `signature`. Without it the model does not reason. `budget_tokens` has no effect. |
 | `output_config` | A `format` of type `json_schema` limits the reply, like a strict [`response_format`](#structured-output). `effort` has no effect. |
 | `stream` | Anthropic's events, see below |
-| `cache_prompt`, [optional samplers](#optional-samplers) | LocaLM's own fields, as on chat |
+| `cache_prompt`, `load_model`, [optional samplers](#optional-samplers) | LocaLM's own fields, as on chat |
 | `metadata`, `service_tier`, `cache_control`, `inference_geo` | Accepted, no effect |
 
 These are a `400`: `mcp_servers`, `container`, Anthropic's own tools (web search, code execution), and other block types such as
@@ -718,7 +724,7 @@ Scope: `chat`. Counts the tokens of a `/v1/messages` request, tools included. `m
 ```
 
 - `localm_exact` is `false` when the number is an estimate, because the model is not loaded or stayed busy for 30 seconds.
-- A model you name is loaded if necessary. Without a name, only models that are already loaded are used.
+- A model you name is loaded if necessary, not with `load_model: false`. Without a name, only models that are already loaded are used.
 
 ### `POST /v1/responses`
 
@@ -753,7 +759,7 @@ chat for long conversations, tools, choosing a model and response headers.
 
 These LocaLM fields work as on chat: `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`,
 `stop`, `cache_prompt`, `chat_template_kwargs`, `grammar` with its two companions, the [optional samplers](#optional-samplers),
-`pin_model`, `required_capabilities`, `min_context` and `context_reserve`. Other unknown fields have no effect.
+`pin_model`, `required_capabilities`, `min_context`, `context_reserve` and `load_model`. Other unknown fields have no effect.
 
 These are a `400` that names the field: `background`, `conversation`, `prompt`, `text.verbosity` other than `medium`,
 `input_file` and `item_reference`, tools of another type than below, and any other `include`.
@@ -1805,7 +1811,9 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
-a session that is open already keeps its model, and a key that may not switch models gets the loaded one.
+a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
+another LocaLM answers with: every key that may use the coder may name that one. When that LocaLM ends, such a session gets no
+answer until the model is there again; nothing is loaded for it.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).

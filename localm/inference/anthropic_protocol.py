@@ -37,7 +37,7 @@ CROSS_ORIGIN_OK_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 
 # localm chat fields a Messages request may carry; they are passed to the chat
 # route unchanged.
-CHAT_EXTRAS = ("cache_prompt", *samplers.NAMES)
+CHAT_EXTRAS = ("cache_prompt", "load_model", *samplers.NAMES)
 
 
 class AnthropicError(Exception):
@@ -91,7 +91,8 @@ class MessagesRequest(_Base):
 
 
 class CountTokensRequest(_Base):
-    """``POST /v1/messages/count_tokens``."""
+    """``POST /v1/messages/count_tokens``. *load_model* as in ``ChatRequest``."""
+    load_model: Optional[bool] = None
 
 
 def thinking_enabled(thinking: Optional[dict[str, Any]]) -> bool:

@@ -56,6 +56,7 @@ CHAT_EXTRAS = (
     "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed",
     "stop", "grammar", "grammar_lazy", "grammar_triggers", "required_capabilities",
     "pin_model", "min_context", "context_reserve", "chat_template_kwargs", "cache_prompt",
+    "load_model",
     *samplers.NAMES,
 )
 

@@ -401,10 +401,12 @@ def register(app: FastAPI, ctx) -> None:
                      "'localm key generate').")
 
     async def _load_or_unload(request: Request, name: str, unload: bool,
-                              kind: str, *, force: bool = False) -> JSONResponse:
+                              kind: str, *, force: bool = False,
+                              may_load: bool = True) -> JSONResponse:
         """Load model *name*, or unload it when *unload*. A busy model is
         unloaded only with *force*, which stops its requests in flight;
-        without it the unload answers 409 and leaves the model loaded."""
+        without it the unload answers 409 and leaves the model loaded. Without
+        *may_load* a model that is not loaded answers 409 instead of being loaded."""
         resolved = _canonical(name)
         peer_routed = peer_routing.get_route(resolved) is not None
         if unload:
@@ -423,7 +425,7 @@ def register(app: FastAPI, ctx) -> None:
                          "finish, or send \"force\": true to stop them and unload it")
         elif not peer_routed:
             try:
-                await _hs.get_engine(resolved)
+                await _hs.get_engine(resolved, only_loaded=not may_load)
             except HTTPException as exc:
                 if exc.status_code == 404:
                     raise P.OllamaError(404, f"model '{name}' not found") from None
@@ -525,7 +527,7 @@ def register(app: FastAPI, ctx) -> None:
         if not req.messages:
             return await _load_or_unload(
                 request, name, P.keep_alive_is_zero(req.keep_alive), "chat",
-                force=P.unload_forced(req))
+                force=P.unload_forced(req), may_load=req.load_model is not False)
         plan = P.plan_chat(req, _canonical(name))
         _note_ignored(plan, req)
         reply = await _run_chat(request, plan, "chat", name)
@@ -539,7 +541,7 @@ def register(app: FastAPI, ctx) -> None:
         if not req.prompt and not req.images:
             return await _load_or_unload(
                 request, name, P.keep_alive_is_zero(req.keep_alive), "generate",
-                force=P.unload_forced(req))
+                force=P.unload_forced(req), may_load=req.load_model is not False)
         plan = P.plan_generate(req, _canonical(name))
         _note_ignored(plan, req)
         if plan.raw:

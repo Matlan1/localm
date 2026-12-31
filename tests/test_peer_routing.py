@@ -1228,8 +1228,9 @@ class TestForwardBody:
             scheme="http", api_key="", peer_model="peer-name")
         import json as _json
         out = _json.loads(peer_routing.forward_body(
-            route, b'{"model": "localm", "messages": [], "pin_model": false}'))
+            route, b'{"model": "localm", "messages": [], "pin_model": false, "load_model": false}'))
         assert out["model"] == "peer-name"
+        assert "load_model" not in out
         assert out["pin_model"] is True
         assert out["messages"] == []
 

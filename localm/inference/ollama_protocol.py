@@ -62,6 +62,8 @@ class OllamaMessage(BaseModel):
 
 class _Base(BaseModel):
     model_config = ConfigDict(extra="allow")
+    # A LocaLM extension, as on ChatRequest.
+    load_model: Optional[bool] = None
     model: Optional[str] = None
     options: Optional[dict[str, Any]] = None
     stream: Optional[bool] = None
@@ -343,6 +345,8 @@ def _common_fields(req: _Base, resolved_model: str) -> tuple[dict[str, Any], Pla
         fields["stop"] = stop
     stream = True if req.stream is None else bool(req.stream)
     body = {"model": resolved_model, "stream": stream, **fields}
+    if req.load_model is not None:
+        body["load_model"] = req.load_model
     return body, Plan(body=body, stream=stream,
                       want_thinking=bool(enable_thinking),
                       ignored_options=ignored)

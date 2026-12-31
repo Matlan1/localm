@@ -3687,7 +3687,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      on_status: Optional[Callable[[str], None]] = None,
                      allow_embedding: bool = False,
                      spare_busy: bool = False,
-                     caller: Optional[Request] = None) -> Engine:
+                     caller: Optional[Request] = None,
+                     only_loaded: bool = False) -> Engine:
     """Resolve the engine for *model_name*, loading it if necessary. The 404 for
     an unknown name lists the registered ones only when *caller* is a request that
     may list models. An
@@ -3714,6 +3715,9 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     A resident model left partly on the CPU whose ``_placement_heal_due`` holds, and one
     whose cards are no longer the chosen ones (``_cards_moved``), is passed to switch_engine,
     which reloads it, instead of being returned as it is. *on_status* and *spare_busy* are passed to switch_engine.
+
+    With *only_loaded* (a request's ``load_model: false``) nothing is loaded or reloaded:
+    a resident model is returned as it is, and any other name gets a 409.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
@@ -3795,8 +3799,9 @@ async def get_engine(model_name: str | None, *, load: bool = True,
 
     if (name in _engines and _engines[name].loaded
             and getattr(_engines[name], "unloading", False) is not True
-            and not (load and (_placement_heal_due(name, _engines[name], protected)
-                               or _cards_moved(_engines[name])))):
+            and not (load and not only_loaded
+                     and (_placement_heal_due(name, _engines[name], protected)
+                          or _cards_moved(_engines[name])))):
         if name in _engines_lru:
             _engines_lru.remove(name)
         _engines_lru.append(name)
@@ -3805,6 +3810,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
             _engine = _engines[name]
             _inference_sem = _inference_sems.setdefault(name, InferenceGate())
         return _engines[name]
+
+    if only_loaded:
+        raise HTTPException(
+            409, f"'{name}' does not answer now: it is not loaded in this LocaLM, and no "
+            "other LocaLM answers with it. Nothing was loaded for this request.")
 
     if not load:
         # Return the engine object WITHOUT loading it: reuse a tracked (possibly

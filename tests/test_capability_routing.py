@@ -1031,6 +1031,81 @@ class TestAPeerRoutedModelIsARoutingTarget:
         assert blob["routed"] is True and blob["resolved"] == "tooly"
 
 
+class TestARequestThatLoadsNothing:
+    """``load_model: false``: only a loaded model answers, or another LocaLM's."""
+
+    def test_a_model_that_is_not_loaded_is_refused_and_stays_so(self, server):
+        client, engines = server
+        r = _ask(client, model="tooly", load_model=False)
+        assert r.status_code == 409, r.text
+        assert "Nothing was loaded" in r.json()["detail"] and "'tooly'" in r.json()["detail"]
+        assert "tooly" not in engines and _answering_model(engines) == []
+
+    ROUTES = {
+        "completions": ("/v1/completions", {"prompt": "x"}),
+        "messages": ("/v1/messages", {"max_tokens": 5, "messages": [{"role": "user", "content": "x"}]}),
+        "responses": ("/v1/responses", {"input": "x"}),
+        "ollama chat": ("/api/chat", {"messages": [{"role": "user", "content": "x"}], "stream": False}),
+        "ollama generate": ("/api/generate", {"prompt": "x", "stream": False}),
+        "ollama raw": ("/api/generate", {"prompt": "x", "raw": True, "stream": False}),
+        "ollama load": ("/api/chat", {}),
+    }
+
+    @pytest.mark.parametrize("name", sorted(ROUTES))
+    def test_every_route_that_answers_with_a_chat_model_obeys_it(self, server, name):
+        client, engines = server
+        path, body = self.ROUTES[name]
+        r = client.post(path, json={**body, "model": "tooly", "load_model": False})
+        assert r.status_code == 409 and "Nothing was loaded" in r.text, r.text
+        assert "tooly" not in engines
+        client.post(path, json={**body, "model": "tooly"})
+        assert "tooly" in engines, "without the field this route loads the model"
+
+    def test_a_loaded_model_answers(self, server):
+        client, engines = server
+        assert _ask(client, model="plain", load_model=False).status_code == 200
+        assert _answering_model(engines) == ["plain"]
+
+    def test_a_loaded_model_is_not_placed_anew_for_it(self, server, monkeypatch):
+        client, engines = server
+        placed = []
+
+        async def switch(name, *a, **kw):
+            placed.append(name)
+            return {"status": "loaded"}
+        monkeypatch.setattr(hs, "_cards_moved", lambda *a, **kw: True)
+        monkeypatch.setattr(hs, "switch_engine", switch)
+        assert _ask(client, model="plain", load_model=False).status_code == 200
+        assert placed == []
+        _ask(client, model="plain")
+        assert placed == ["plain"]
+
+    def test_an_unknown_name_is_still_a_404_and_localm_the_loaded_model(self, server):
+        client, engines = server
+        assert _ask(client, model="nobody", load_model=False).status_code == 404
+        assert _ask(client, model="localm", load_model=False).status_code == 200
+        r = client.post("/api/chat", json={"model": "localm", "load_model": False})
+        assert r.status_code == 200, r.text
+        assert _answering_model(engines) == ["plain"] and "tooly" not in engines
+
+    @pytest.mark.parametrize("more", [{}, {"route_without_asking": True}])
+    def test_a_gap_moves_it_to_no_model_that_would_be_loaded(self, server, more):
+        client, engines = server
+        r = _ask(client, model="plain", pin_model=False, load_model=False,
+                 required_capabilities=["tool_use"], **more)
+        assert r.status_code == 200, r.text
+        assert _answering_model(engines) == ["plain"] and "tooly" not in engines
+
+    def test_counting_tokens_loads_nothing_either(self, server):
+        client, engines = server
+        body = {"messages": [{"role": "user", "content": "hi"}], "load_model": False}
+        r = client.post("/v1/messages/count_tokens", json={**body, "model": "tooly"})
+        assert r.status_code == 409, r.text
+        assert "tooly" not in engines
+        assert client.post("/v1/messages/count_tokens",
+                           json={**body, "model": "plain"}).json()["input_tokens"] == 5
+
+
 class TestCoderRoutingNote:
     """An unpinned coder session is told which model answers its requests."""
 

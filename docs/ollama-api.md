@@ -72,6 +72,7 @@ In open mode (no key is set up) any program on this computer can use all routes 
 | `format` | `"json"` or a JSON schema, see [JSON output](#json-output). |
 | `think` | `true` or a level returns the reasoning in `thinking`. `false`, `"off"` or `"none"` turns reasoning off. |
 | `keep_alive` | See [Load and unload](#load-and-unload). |
+| `load_model` | LocaLM's own field. `false`: load nothing for this request, else a `409`, see [Which model answers](server-api.md#which-model-answers). |
 | `options` | See below. |
 
 These `options` are applied:
