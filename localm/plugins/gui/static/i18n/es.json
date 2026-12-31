@@ -1662,6 +1662,7 @@
   "knowledge.info.keyFileSent": "archivo con credenciales, solo pueden buscar en él tú y la clave de LocaLM con la que se subió",
   "knowledge.info.keysInside": "contiene archivos con credenciales, solo tú puedes buscar en él",
   "knowledge.info.keysInsideSent": "contiene archivos con credenciales, solo pueden buscar en él tú y la clave de LocaLM con la que se subió",
+  "knowledge.info.localmFile": "archivo propio de LocaLM; solo lo encuentran tú y la clave a la que pertenece",
   "knowledge.leftOut.add": "Añadir",
   "knowledge.leftOut.addAll.one": "Añadirlo",
   "knowledge.leftOut.addAll.other": "Añadir los {count}",

@@ -3200,6 +3200,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .kb-left > b { display: block; margin: 14px 0 6px; }
 .kb-left-head > b, .kb-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .kb-file-name { min-width: 45%; }
+.kb-file-note { display: block; }
 .kb-left .think-block { margin: 6px 0; overflow-wrap: anywhere; }
 .kb-folder { display: flex; align-items: flex-start; gap: 8px; }
 .kb-folder > details { flex: 1; min-width: 0; }

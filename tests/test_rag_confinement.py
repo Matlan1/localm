@@ -136,10 +136,10 @@ class TestBlacklist:
 
     def test_hard_floor_still_applies(self, home_env):
         # Credential folders are refused even in blacklist mode; the data dir is
-        # NOT part of the hard floor (it is not special-cased at all).
+        # NOT part of the hard floor (it is not special-cased for the owner).
         home, localm = home_env
         (localm / "registry.json").write_text("{}", encoding="utf-8")
-        assert confine_index_path(localm / "registry.json", _bl()) == \
+        assert confine_index_path(localm / "registry.json", {**_bl(), "owner": True}) == \
             (localm / "registry.json").resolve()
         ssh = home / ".ssh"
         ssh.mkdir()
@@ -170,12 +170,12 @@ class TestBlacklist:
 
 class TestHardFloor:
     def test_data_dir_not_blocked_by_role(self, home_env):
-        # The localm data directory is not special-cased: it indexes like any
-        # other file under an allowed root (here, the home folder).
+        # For the owner the localm data directory is not special-cased: it indexes like
+        # any other file under an allowed root (here, the home folder).
         home, localm = home_env
-        keyfile = localm / "keys.json"
+        keyfile = localm / "registry.json"
         keyfile.write_text("{}", encoding="utf-8")
-        assert confine_index_path(keyfile, _wl()) == keyfile.resolve()
+        assert confine_index_path(keyfile, {**_wl(), "owner": True}) == keyfile.resolve()
 
     def test_credential_dir_rejected(self, home_env):
         home, _ = home_env
@@ -611,8 +611,8 @@ class TestAddPathsConfinement:
 
     def test_nested_secret_is_skipped_but_data_dir_is_not(self, home_env, tmp_path):
         # Third-party credential folders (.ssh) are still skipped by a folder
-        # walk. The localm data dir is NOT: registry.json indexes like any
-        # other file under an allowed root - it is not special-cased.
+        # walk. The localm data dir is NOT for the owner: registry.json indexes like
+        # any other file under an allowed root.
         home, localm = home_env
         (home / "docs" / "good.txt").write_text(
             "ordinary indexable document", encoding="utf-8")
@@ -622,7 +622,7 @@ class TestAddPathsConfinement:
         (localm / "registry.json").write_text(
             '{"secret_model": true}', encoding="utf-8")
         c = Collection("kb", base=tmp_path / "rag").create()
-        c.add_paths([home], policy=_wl())
+        c.add_paths([home], policy={**_wl(), "owner": True})
         sources = " ".join(d["path"] for d in c.docs())
         assert "good.txt" in sources
         assert "id_rsa" not in sources

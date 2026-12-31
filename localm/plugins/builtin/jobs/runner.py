@@ -899,9 +899,12 @@ def _run_rag(job: Job) -> str:
 
     Privacy: a collection is explicit user data and is written in every session
     mode; this path adds no session trace of its own."""
+    from localm import models_folder
+    from localm.media import gallery
     from localm.rag import Collection, CollectionLockedError, NotThere
     from localm.rag.store import indexing_policy, may_use
 
+    models_folder.set_data_file_owners(gallery.DataFileOwners)
     name = (job.collection or "").strip()
     if not name:
         raise JobError("This rag job has no collection. Remove it and add it again with one.")
@@ -946,7 +949,7 @@ def _run_rag(job: Job) -> str:
     owner = _created_by_owner(job)
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots, owner=owner),
+                             policy=indexing_policy(key_roots=key_roots, owner=owner, sender=sender),
                              on_progress=_progress, sender=sender)
     except NotThere as e:
         raise JobError(none) from e
@@ -994,11 +997,11 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            + (f"{count_noun(result['chunks'], 'chunk')} over " if owner else "")
            + f"{len(result['roots'])} folder(s)"]
-    owner_only = result.get("owner_only") or set()
+    owner_only, shown = result.get("owner_only") or set(), result.get("shown") or set()
 
     def told(items: list, path=lambda item: item) -> list:
         """The *items* this text may name."""
-        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only)]
+        return [i for i in items if owner or not only_owner_is_told(path(i), owner_only, shown)]
 
     missing, restored, pruned = (told(result[k]) for k in ("missing", "restored", "pruned"))
     still_gone = sorted({*missing, *told(result.get("still_missing") or [])})

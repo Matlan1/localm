@@ -1085,13 +1085,15 @@ async function kbAddFromUpload(name, key, files) {
   return uploadAndIndexFiles(name, [file], true);
 }
 
-/** One row of the Info window: a file, its folder, *notes* and a button. */
+/** One row of the Info window: a file, its folder, *notes* and a button. A note with the
+ *  class kb-file-note stands on a line of its own under the name. */
 function kbFileRow(path, inside, notes, button, onclick) {
   const row = el("div", "log-entry kb-file");
   const label = el("span", "kb-file-name");
+  const under = (note) => note.classList.contains("kb-file-note");
   label.append(el("b", "", fileName(path) + (inside ? `: ${inside.join(", ")}` : "")),
-    el("span", "", ` ${folderName(path)}`));
-  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes);
+    el("span", "", ` ${folderName(path)}`), ...notes.filter(under));
+  row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes.filter((n) => !under(n)));
   if (!button) return row;
   const b = el("button", "btn-secondary btn-small", button);
   b.setAttribute("aria-label", `${button}: ${fileName(path)}, ${folderName(path)}`);
@@ -1366,9 +1368,9 @@ export async function kbInfoModal(name) {
     if (data.access) paintAccess(body.appendChild(el("div")), name, data.access);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
-      const kind = d.only_for_owner === "key" ? "keyFile" : "keysInside";
+      const kind = { key: "keyFile", localm: "localmFile" }[d.only_for_owner] || "keysInside";
       const notes = [!d.only_for_owner ? el("span", "t", tn("knowledge.chunksCount", d.chunks))
-        : el("span", "", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
+        : el("span", "kb-file-note", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
       if (d.missing) {
         const tag = el("span", "t", t("knowledge.info.fileMissing"));
         tag.style.color = "var(--yellow)";

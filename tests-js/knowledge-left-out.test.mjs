@@ -163,6 +163,14 @@ test("Remove says that the file stays out, but not of an upload; a key file some
   assert.deepEqual(win.__said, ["Removed. The file is left out when its folder is read again.", "Removed"]);
 });
 
+test("a file of LocaLM's own says who can search it", async () => {
+  const docs = [{ path: "D:\\localm\\home\\chats\\c1.json", chunks: 1, only_for_owner: "localm" }];
+  const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 1 } });
+  await info(win);
+  const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
+  assert.match(rows[0], /c1\.json.*a file of LocaLM's own; only you and the key it belongs to find it/);
+});
+
 test("over 20 files fold into a box per folder", async () => {
   const keys = [...Array.from({ length: 19 }, (_, i) => key(`${i}.pem`, "D:\\docs\\ca")),
                 key(".env"), key("id_rsa")];

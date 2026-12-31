@@ -206,8 +206,16 @@ To change this, open **Settings > Plugins > Knowledge (RAG)**:
 
 `localm rag add` in a terminal is not bound by these lists.
 
-LocaLM's own data folder is not excluded. If it lies in a folder you index, saved chats and the logs in it are indexed too, and the logs name your collections. Only the
-owner can index its `rag` folder, which holds the collections.
+LocaLM's own data folder is not excluded for you. If it lies in a folder you index, saved chats and the logs in it are indexed too.
+Only you can add and find what LocaLM keeps there for itself: chats, memory, logs, collections and the rest. A search with any
+other API key leaves them out. Such a key can add and find:
+
+- the pictures, music and videos it made itself,
+- files in `uploads` if it may change settings,
+- files from a folder in there that you gave it with `--rag-root`.
+
+Other files of your own in the data folder are like any others, unless they lie in a folder with the name of one of LocaLM's, such
+as `logs` or `models`.
 
 ### Per-key folder scoping
 
