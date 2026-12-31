@@ -20,6 +20,7 @@ import ipaddress
 import re
 import socket
 from typing import Optional
+from urllib.parse import urlsplit
 
 
 LOCAL_ORIGIN_PATTERN = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"
@@ -208,6 +209,17 @@ def is_own_address(host) -> bool:
     if addr.is_loopback:
         return True
     return addr in _interface_addresses()
+
+
+def is_this_machine(url: str) -> bool:
+    """True when the host of *url* is this machine: ``localhost``, a ``*.localhost`` name,
+    a loopback address, a wildcard, or an address of one of its network interfaces
+    (:func:`is_own_address`). Looks no name up."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    return is_loopback_name(host) or is_local_dial_host(host) or is_own_address(host)
 
 
 _HOST_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+(:\d{1,5})?$")

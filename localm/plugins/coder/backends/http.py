@@ -23,6 +23,7 @@ from urllib.parse import quote, urlencode
 import requests
 
 from localm import typedtext
+from localm.loopback_http import direct
 
 from .. import model_catalog, providers
 from . import anthropic_api, openai_responses
@@ -520,7 +521,8 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
             else:
                 resp = _interruptible_call(lambda: requests.post(
                     url, headers=headers, json=json_body, timeout=timeout,
-                    stream=stream, verify=verify, allow_redirects=False))
+                    stream=stream, verify=verify, allow_redirects=False,
+                    **direct(url)))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -1248,7 +1250,7 @@ class HTTPBackend(BaseLLMBackend):
         else:
             resp = requests.get(url, headers=headers, timeout=timeout,
                                 stream=stream, verify=self._verify,
-                                allow_redirects=False)
+                                allow_redirects=False, **direct(url))
         _raise_on_redirect(resp, url)
         return resp
 
@@ -1287,7 +1289,8 @@ class HTTPBackend(BaseLLMBackend):
                     verify=self._verify, allow_redirects=False)
             else:
                 resp = requests.get(url, headers=self._headers(), timeout=timeout,
-                                    verify=self._verify, allow_redirects=False)
+                                    verify=self._verify, allow_redirects=False,
+                                    **direct(url))
         except Exception as exc:                               # noqa: BLE001
             return {"url": url, "status": None, "models": None,
                     "error": f"{type(exc).__name__}: {exc}"}
@@ -1336,7 +1339,7 @@ class HTTPBackend(BaseLLMBackend):
             else:
                 resp = _interruptible_call(lambda: requests.post(
                     url, headers=headers, timeout=timeout, verify=self._verify,
-                    allow_redirects=False))
+                    allow_redirects=False, **direct(url)))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:

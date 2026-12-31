@@ -101,6 +101,8 @@ class _Lease:
 
     def _run(self) -> None:
         import requests
+
+        from localm.loopback_http import direct
         warned = False
         while not self._closed.is_set():
             try:
@@ -108,7 +110,7 @@ class _Lease:
                     self._host.url("/api/coder/jobs/lease"),
                     params={"owner": self._owner}, headers=self._host.headers(),
                     stream=True, verify=self._host.verify, allow_redirects=False,
-                    timeout=(5.0, _LEASE_READ_TIMEOUT_S))
+                    timeout=(5.0, _LEASE_READ_TIMEOUT_S), **direct(self._host.url("")))
                 with self._lock:
                     self._resp = resp
                 if resp.status_code == 404:
@@ -201,11 +203,13 @@ class RemoteJobs:
 
     def _call(self, method: str, path: str, *, timeout: Optional[float] = None, **kw):
         import requests
+
+        from localm.loopback_http import direct
         timeout = _TIMEOUT_S if timeout is None else timeout
         try:
             resp = requests.request(method, self.url(path), headers=self.headers(),
                                     verify=self.verify, timeout=timeout,
-                                    allow_redirects=False, **kw)
+                                    allow_redirects=False, **direct(self.url("")), **kw)
         except requests.ReadTimeout as e:
             raise JobsUnavailable(
                 f"{self.where} did not answer within {timeout:g}s",

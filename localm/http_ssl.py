@@ -157,6 +157,7 @@ def send(method: str, url: str, *, timeout, generic: bool = False, **kwargs):
     another origin is logged at WARNING. A 303, or a 301 or 302 answering a
     POST, is followed as a GET without the body. Calls ``requests.request``
     when *generic*, else ``requests.<method>``; *timeout* goes to every call.
+    An address of this machine is asked without a proxy.
 
     Returns the final response. Raises
     :class:`localm.credential_redirects.RedirectRefused` for a redirect off
@@ -168,15 +169,16 @@ def send(method: str, url: str, *, timeout, generic: bool = False, **kwargs):
     import requests
 
     from localm import credential_redirects as cr
+    from localm.loopback_http import direct
     current = credential_mode()
     kw: dict[str, Any] = {**kwargs, "allow_redirects": False}
     dropped = False
     hops = 0
     while True:
         if generic:
-            resp = requests.request(method, url, timeout=timeout, **kw)
+            resp = requests.request(method, url, timeout=timeout, **kw, **direct(url))
         else:
-            resp = getattr(requests, method.lower())(url, timeout=timeout, **kw)
+            resp = getattr(requests, method.lower())(url, timeout=timeout, **kw, **direct(url))
         status = getattr(resp, "status_code", None)
         headers = getattr(resp, "headers", None) or {}
         location = headers.get("Location") if status in (301, 302, 303, 307, 308) else None
@@ -305,8 +307,10 @@ class CredentialRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(req, timeout, context, handlers):
+    from localm.bindhost import is_this_machine
+    own = (urllib.request.ProxyHandler({}),) if is_this_machine(getattr(req, "full_url", req)) else ()
     opener = urllib.request.build_opener(
-        *handlers, urllib.request.HTTPSHandler(context=context))
+        *handlers, *own, urllib.request.HTTPSHandler(context=context))
     return opener.open(req, timeout=timeout)
 
 
@@ -338,7 +342,8 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
     A redirect off HTTPS is refused (:class:`HttpsOnlyRedirect`, raising
     :class:`RedirectDowngradeRefused`) unless *handlers* carries a redirect
     policy of its own. *handlers* are extra ``urllib.request`` handler classes
-    installed ahead of the HTTPS handler. Returns whatever the underlying open
+    installed ahead of the HTTPS handler. An address of this machine is asked without a
+    proxy. Returns whatever the underlying open
     call returns (a context-manager-compatible response).
     """
     handlers = _with_redirect_guard(handlers)
