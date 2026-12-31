@@ -241,6 +241,9 @@ def job_show(job_id):
     click.echo(f"  collection:  {d['collection'] or '-'}")
     click.echo(f"  allow_shell: {'yes' if d['allow_shell'] else 'no'}")
     click.echo(f"  allow_web:   {'yes' if d['allow_web'] else 'no'}")
+    if d.get("may"):
+        from localm.plugins.coder.schedules import rights_text
+        click.echo(f"  may do:      {rights_text(d['may'])}")
     click.echo(f"  prompt:      {d['prompt'] or '-'}")
     click.echo(f"  created:     {_fmt_ts(d['created'])}")
     last_run = _fmt_ts(d['last_run'])

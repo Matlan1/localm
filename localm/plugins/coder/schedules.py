@@ -337,6 +337,35 @@ def needs_programs(job) -> bool:
     return not job.allow_shell and schedule_rights.starts(job.prompt)
 
 
+def rights(job) -> dict:
+    """What *job*, a job of the coder, may do when it runs: ``programs``, whether it may start
+    programs (it was given the right, and the key it belongs to still has it), and ``asks``, the
+    tools for programs before which its project asks and which it therefore cannot use, all
+    of them when the project's settings cannot be read. Changes nothing."""
+    from .data_guard import project_path
+    from .demands import code_tools, project_demands
+    if not job.allow_shell or not _jobs("runner").shell_authorized(job)[0]:
+        return {"programs": False, "asks": []}
+    tools = code_tools()
+    try:
+        if not _jobs("store").cwd_unc_error(job.cwd):
+            tools &= project_demands(project_path(Path(job.cwd or ".").expanduser())).always_confirm
+    except (OSError, RuntimeError, ValueError) as e:
+        from localm.debuglog import logger
+        logger.debug("jobs: the project settings of job %s could not be read: %r", job.id, e)
+    return {"programs": True, "asks": sorted(tools)}
+
+
+def rights_text(may: dict) -> str:
+    """:func:`rights`'s answer as a sentence for the terminal."""
+    if not may["programs"]:
+        return "Only reads and changes files in its folder."
+    if not may["asks"]:
+        return "Can run programs."
+    return (f"Can run programs, but not {', '.join(may['asks'])}: this project asks first, "
+            "and in a job nobody answers.")
+
+
 def facts(job, stored: bool) -> dict:
     """What the card and the terminal say about *job*. *stored* False: it is only in
     the memory of its session."""
@@ -346,7 +375,7 @@ def facts(job, stored: bool) -> dict:
     running = store.claim_is_live(job.claim)
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
-        "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "scope": job.scope, **rights(job), "when": when(job),
         "needs_programs": needs_programs(job),
         "utc_offset": _jobs("scheduler").utc_offset(),
         "paid": _paid_by(job), "private": not mode_writes(job.session_mode),

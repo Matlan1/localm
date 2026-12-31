@@ -4270,6 +4270,12 @@ export function scheduleText(when) {
     : tn("coder.schedule.minutes", when.minutes);
 }
 
+/** What a job of the coder may do, from the server's `programs` and `asks`, as a sentence. */
+export function jobRightsText({ programs, asks }) {
+  if (!programs) return t("coder.schedule.files");
+  return asks?.length ? t("coder.schedule.programsBut", { tools: asks.join(", ") }) : t("coder.schedule.programs");
+}
+
 /** The line of a scheduled job the coder set up in this session: what will run, when
  *  and with what rights, and the buttons that turn it on or off or remove it. It is
  *  drawn from what the server says about the job, read again after every click and
@@ -4350,7 +4356,7 @@ export function buildScheduleCard(s, ev) {
       return;
     }
     what.textContent = [scheduleText(job.when), otherClock(job) ? t("coder.schedule.clock") : "",
-      t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
+      jobRightsText(job),
       job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
     if (job.on) {
       const time = job.next_run ? new Date(job.next_run * 1000).toLocaleString(dateLanguage(),

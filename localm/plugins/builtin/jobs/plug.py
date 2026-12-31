@@ -396,6 +396,9 @@ def _job_dict(job: Job) -> dict:
     d["when"] = time_of(job)
     d["utc_offset"] = utc_offset()
     d["next_run"] = next_run(job) if job.by_coder and job.enabled else None
+    if job.task_kind == "coder":
+        from localm.plugins.coder.schedules import rights
+        d["may"] = rights(job)
     return d
 
 

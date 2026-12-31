@@ -16,6 +16,17 @@ const JOB = {
 const NEXT = Date.UTC(2026, 11, 28, 8, 0) / 1000;
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
+test("what a job may do is one sentence, with the tools a project asks before", async () => {
+  const { window } = loadApp();
+  const say = (programs, asks) => window.jobRightsText({ programs, asks });
+  assert.equal(say(true, []), "Can run programs.");
+  assert.equal(say(false, ["run_shell"]), "Only reads and changes files in its folder.");
+  const but = "Can run programs, but not run_shell, run_tests: this project asks first, and in a job nobody answers.";
+  assert.equal(say(true, ["run_shell", "run_tests"]), but);
+  const { card } = await cardFor(() => ({ ...JOB, asks: ["run_shell", "run_tests"] }));
+  assert.ok(seen(card, ".sched-what").endsWith(but));
+});
+
 /** The card for a server that answers `answer(method, body)`: a job, or {status, detail}. */
 async function cardFor(answer) {
   const { window } = loadApp();

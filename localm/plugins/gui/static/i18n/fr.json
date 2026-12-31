@@ -919,6 +919,7 @@
   "coder.schedule.seconds.one": "Toutes les secondes.",
   "coder.schedule.seconds.other": "Toutes les {count} secondes.",
   "coder.schedule.programs": "Peut lancer des programmes.",
+  "coder.schedule.programsBut": "Peut lancer des programmes, mais pas {tools} : ce projet demande avant, et personne ne répond dans une tâche planifiée.",
   "coder.schedule.files": "Lit et modifie seulement les fichiers de son dossier.",
   "coder.schedule.needsPrograms": "Cette tâche doit lancer un programme, mais elle n'en a pas le droit. Elle n'irait pas au bout.",
   "coder.schedule.allowPrograms": "Autoriser les programmes",

@@ -33,6 +33,49 @@ def _job(**kwargs):
     return Job(name="n", prompt="p", task_kind="coder", cwd=".", **kwargs)
 
 
+@pytest.mark.parametrize("listed, asks", [
+    (None, []), ('["edit_file"]', []), ('["run_tests", "edit_file"]', ["run_tests"]),
+    ('["@executes_project_code"]', ["run_shell", "run_shell_background", "run_tests"]),
+    ("[", ["run_shell", "run_shell_background", "run_tests"])])
+def test_a_job_says_which_programs_its_project_keeps_from_it(tmp_path, listed, asks):
+    from localm.plugins.builtin.jobs.plug import _job_dict
+    from localm.plugins.coder.schedules import facts, rights_text
+    if listed:
+        (tmp_path / ".localcoder").mkdir()
+        (tmp_path / ".localcoder" / "config.toml").write_text(f"always_confirm = {listed}\n")
+    job = Job(name="n", prompt="p", task_kind="coder", cwd=str(tmp_path), allow_shell=True)
+    may = {"programs": True, "asks": asks}
+    assert _job_dict(job)["may"] == may
+    assert may.items() <= facts(job, stored=True).items()
+    said = rights_text(may)
+    assert said == ("Can run programs." if not asks else f"Can run programs, but not {', '.join(asks)}: "
+                    "this project asks first, and in a job nobody answers.")
+    JobStore().add(job)
+    from localm.plugins.builtin.jobs.cli import main
+    assert f"may do:      {said}" in CliRunner().invoke(main, ["show", job.id]).output
+
+
+def test_a_job_that_may_run_no_programs_says_so(tmp_path, monkeypatch):
+    from localm.plugins.builtin.jobs.plug import _job_dict
+    no = {"programs": False, "asks": []}
+    job = Job(name="n", prompt="p", task_kind="coder", cwd=str(tmp_path / "gone"))
+    assert _job_dict(job)["may"] == no
+    job.allow_shell, job.owner = True, "deadbeef" * 8
+    assert _job_dict(job)["may"] == no, "its key is gone"
+    assert "may" not in _job_dict(Job(name="n", prompt="p", task_kind="chat"))
+
+
+def test_looking_at_a_job_of_the_owner_key_writes_nothing(monkeypatch):
+    from localm.auth import _hash_key
+    from localm.plugins.builtin.jobs.plug import _job_dict
+    monkeypatch.setenv("LOCALM_API_KEY", "ownersecret")
+    job = JobStore().add(Job(name="n", prompt="p", task_kind="coder", cwd=".", allow_shell=True,
+                             owner=_hash_key("ownersecret")))
+    assert _job_dict(job)["may"]["programs"] is True
+    assert JobStore().get(job.id).owner_is_owner_key is False
+    assert runner._shell_still_authorized(job) and JobStore().get(job.id).owner_is_owner_key is True
+
+
 def _due(job, text):
     return JobScheduler(JobStore()).due(job, _at(text))
 

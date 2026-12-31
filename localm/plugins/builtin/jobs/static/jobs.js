@@ -385,13 +385,13 @@ export function register(ctx) {
     if (job.task_kind === "rag" && job.collection) {
       taskTd.appendChild(el("div", "sub", tr("jobs.collectionLine", { name: job.collection })));
     }
-    if (job.by_coder) {
-      const sub = el("div", "sub", tr("jobs.byCoder", { folder: job.cwd }));
-      const task = el("div", "sched-task", (job.prompt || "").trim().split(/\s+/).join(" "));
-      task.title = job.prompt || "";
-      sub.appendChild(task);
-      taskTd.appendChild(sub);
+    if (job.by_coder) taskTd.appendChild(el("div", "sub", tr("jobs.byCoder", { folder: job.cwd })));
+    if ((job.prompt || "").trim()) {
+      const task = el("div", "sched-task", job.prompt.trim().split(/\s+/).join(" "));
+      task.title = job.prompt;
+      taskTd.appendChild(task);
     }
+    if (job.may) taskTd.appendChild(el("div", "sub", window.jobRightsText(job.may)));
     if (job.allow_web) taskTd.appendChild(el("div", "sub", tr("jobs.mayUseWeb")));
     row.appendChild(taskTd);
 

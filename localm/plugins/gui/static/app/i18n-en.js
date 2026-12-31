@@ -1082,6 +1082,7 @@ export const I18N_EN = {
   "coder.schedule.seconds.one": "Every second.",
   "coder.schedule.seconds.other": "Every {count} seconds.",
   "coder.schedule.programs": "Can run programs.",
+  "coder.schedule.programsBut": "Can run programs, but not {tools}: this project asks first, and in a job nobody answers.",
   "coder.schedule.files": "Only reads and changes files in its folder.",
   "coder.schedule.needsPrograms": "This task needs to run a program, but the job may not run any. It would not finish.",
   "coder.schedule.allowPrograms": "Allow programs",
