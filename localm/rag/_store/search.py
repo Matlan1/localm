@@ -19,6 +19,7 @@ from localm.textlang import BEFORE_NOT, as_one
 
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
+from .confine import any_senders_own
 from .leftout import senders
 from .types import EmbedFn, RerankFn
 from .vectors import _cosine, _maxnorm, _vectors_finite, _warn_numpy_degrade
@@ -192,7 +193,8 @@ class _CollectionSearch:
                     extra += view._norm_matrix.nbytes
             return view, extra
 
-        if sender and any(sender in senders(e) for e in self._meta.get("docs", {}).values()):
+        docs = self._meta.get("docs", {})
+        if sender and (any(sender in senders(e) for e in docs.values()) or any_senders_own(docs, sender)):
             view = build(sender)[0]
             return copy.copy(view) if view else self
         snap = self._snapshot_ref() if self._snapshot_ref is not None else None

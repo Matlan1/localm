@@ -121,7 +121,7 @@ class _CollectionResync(_CollectionLeftOut):
         if self._forget_tried_gone(skipped_roots):
             self._save_meta()
 
-        owner_only = set() if by_owner(policy) else self.owner_only()
+        owner_only = set() if by_owner(policy) else self.hidden_from(sender or "")
         missing, restored, pruned = self._reconcile_missing(
             skipped_roots, was_missing=was_missing,
             prune_missing=prune_missing, say=say)

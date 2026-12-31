@@ -22,7 +22,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_credential_path, is_localm_file, is_own_secret
+from .confine import is_credential_path, is_localm_file, is_own_secret, is_senders_own
 from .names import Names
 
 
@@ -43,9 +43,8 @@ _REMOVED = "removed"
 _BY_KEY = "uploaded_by_key"
 _KEY_FILE = "key_file"
 
-# In the docs entry of a document only the owner may search: the keys (``principal_id``)
-# that may search it as well, of an upload those that sent exactly this content too, of a
-# file localm wrote for itself those that added it as their own.
+# In the docs entry of an upload only the owner may search: the keys (``principal_id``)
+# that sent exactly this content too and may search it as well.
 _SENT_BY = "sent_by"
 
 # In a docs entry: the key (``principal_id``) that brought the document, whether that key
@@ -86,11 +85,12 @@ def names_key_file(path: str) -> bool:
             or is_own_secret(path))
 
 
-def only_owner_is_told(path: str, owner_only: set) -> bool:
+def only_owner_is_told(path: str, owner_only: set, sender: Optional[str] = None) -> bool:
     """Whether nobody but the owner is told of the file *path*: a document of *owner_only*
     (``Collection.owner_only``), one with the name of a key file or in a credential folder, or
-    one localm wrote for itself."""
-    return path in owner_only or names_key_file(path) or is_credential_path(path) or is_localm_file(path)
+    one localm wrote for itself that is not the key *sender*'s own."""
+    return (path in owner_only or names_key_file(path) or is_credential_path(path)
+            or is_localm_file(path) and not is_senders_own(path, sender))
 
 
 def _below(path: str, root: str) -> bool:
@@ -556,9 +556,11 @@ class _CollectionLeftOut:
             return set()
         archives = tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
         docs = meta.get("docs")
-        return {source for source, entry in (docs if isinstance(docs, dict) else {}).items()
-                if isinstance(entry, dict) and sender not in senders(entry)
-                and only_for_owner(source, entry, archives.get(source)) in ("key", "localm")}
+        why = {source: only_for_owner(source, entry, archives.get(source))
+               for source, entry in (docs if isinstance(docs, dict) else {}).items()
+               if isinstance(entry, dict) and sender not in senders(entry)}
+        return {source for source, kind in why.items()
+                if kind == "key" or kind == "localm" and not is_senders_own(source, sender)}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
@@ -625,7 +627,8 @@ class _CollectionLeftOut:
                     or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
-                    or (not source.startswith("upload:") and (is_own_secret(source) or is_localm_file(source)))):
+                    or (not source.startswith("upload:") and (is_own_secret(source)
+                                                                 or is_localm_file(source) and not is_senders_own(source, sender)))):
                 closed.add(source)
         return closed
 

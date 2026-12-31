@@ -54,6 +54,11 @@ def init_app_state(app: FastAPI) -> None:
     # request.app.state.chat_pipeline. A pipeline with no hooks is a no-op.
     app.state.chat_pipeline = ChatPipeline()
 
+    # Whose a file in the data folder is, for what a key may add to and find in Knowledge.
+    from localm import models_folder
+    from localm.media import gallery
+    models_folder.set_own_data_files(gallery.is_own_data_file)
+
     # Per-process "shell token": in open mode the management routes require
     # this token, which the loopback GUI shell injects into the SPA (web.py
     # _gui_index). It gates the no-Origin local-client path that bearer auth /

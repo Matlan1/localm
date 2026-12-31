@@ -13,6 +13,7 @@ Stdlib and :mod:`localm.storekit` only at module level: configuration imports it
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import logging
 import os
@@ -102,6 +103,93 @@ def is_data_entry(name: str) -> bool:
                 name.startswith(f + ".") and name.endswith(".tmp")):
             return True
     return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_folder(path: str, dev: int, ino: int) -> bool:
+    """Whether *path* is the folder with this device and file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (dev, ino)
+
+
+def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
+    """*path* (resolved, or below no link) relative to *folder*, "" for the folder
+    itself, however the folder is spelled; None when it does not lie in it. *top*:
+    ``os.stat(folder)``, when it is there already."""
+    try:
+        top = top or os.stat(folder)
+    except OSError:
+        return None
+    for d in (Path(path), *Path(path).parents):
+        if _is_folder(str(d), top.st_dev, top.st_ino):
+            rel = os.path.relpath(path, d)
+            return "" if rel == "." else rel
+    return None
+
+
+# Folders of the data folder that plugins and the coder fill, besides DATA_DIRS.
+_FILLED_BY_OTHERS = frozenset({"plugin-data", "toolchains"})
+
+
+def data_parts(path, top: Optional[os.stat_result] = None) -> tuple:
+    """The parts of *path* below localm's data folder, the first in lower case, when that is
+    something localm or a plugin keeps there (``is_data_entry``, ``_FILLED_BY_OTHERS``, a file set
+    aside as unreadable); empty for any other path. *path* is resolved, or below no link; an
+    entry that is a link to another folder counts there too. *top*: ``os.stat`` of the data
+    folder, when it is there already."""
+    from localm.config import home_dir
+    home = home_dir()
+    rel = below(path, home, top)
+    if rel is None:
+        for name, target in _linked_entries(str(home), top.st_mtime_ns if top else _changed_at(home)):
+            inner = below(path, target)
+            if inner is not None:
+                return (name, *Path(inner).parts) if inner else (name,)
+        return ()
+    top, *rest = Path(rel).parts if rel else ("",)
+    low = top.lower()
+    kept = (is_data_entry(top) or is_data_entry(low) or low in _FILLED_BY_OTHERS
+            or any(low.startswith(f"{name}.unreadable-") for name in DATA_FILES))
+    return (low, *rest) if kept else ()
+
+
+def _changed_at(folder) -> int:
+    try:
+        return os.stat(folder).st_mtime_ns
+    except OSError:
+        return 0
+
+
+@functools.lru_cache(maxsize=8)
+def _linked_entries(home: str, _changed: int) -> tuple:
+    """``(name, target)`` of each folder in *home* that localm keeps and that is a link, the
+    models folder not among them. *_changed*: when *home* was changed."""
+    out = []
+    for name in sorted(DATA_DIRS | _FILLED_BY_OTHERS):
+        path = os.path.join(home, name)
+        if name != MODELS and (os.path.islink(path) or os.path.isjunction(path)):
+            out.append((name, os.path.realpath(path)))
+    return tuple(out)
+
+
+#: Says whether the file at these parts (``data_parts``) belongs to the key with this hash
+#: (``principal_id``); set by the server, which knows keys and galleries.
+_own_data_files: Optional[Callable[[str, tuple], bool]] = None
+
+
+def set_own_data_files(says: Callable[[str, tuple], bool]) -> None:
+    """Make *says* the answer of :func:`is_own_data_file`."""
+    global _own_data_files
+    _own_data_files = says
+
+
+def is_own_data_file(sender: str, parts: tuple) -> bool:
+    """Whether the file at *parts* (``data_parts``) belongs to the key *sender*. False in a
+    program without a server."""
+    return _own_data_files is not None and _own_data_files(sender, parts)
 
 
 def is_secret_entry(rel: str) -> bool:

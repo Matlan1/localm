@@ -16,6 +16,7 @@ file-serve route and never appears in a directory listing / history glob.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -339,28 +340,31 @@ def owner_of(media_kind: str, name: str) -> Optional[str]:
     return entries.get(name) or entries.get(media)
 
 
-def own_data_file(sender: Optional[str]) -> Callable[[tuple], bool]:
-    """A function that says whether the file at *parts*, its path below the data folder, is
-    one of the key *sender* (``principal_id``): a file of a gallery that this key made, or one
-    in ``uploads`` when the key may upload and delete there. False for a gallery whose owners
-    cannot be read, and for every file when *sender* is None."""
+def is_own_data_file(sender: str, parts: tuple) -> bool:
+    """Whether the file at *parts*, its path below the data folder (``models_folder.data_parts``),
+    is one of the key *sender* (``principal_id``) now: in a folder the key was given for
+    Knowledge that is such an entry or lies in one, a file of a gallery that this key made, or
+    one in ``uploads`` when the key may upload and delete there. False for a key that is gone
+    and for a gallery whose owners cannot be read."""
+    from localm import auth, models_folder, scopes
     from localm.media import paths
-    kinds = {paths.IMAGE_DIR_NAME: "image", paths.VIDEO_DIR_NAME: "video",
-             paths.MUSIC_DIR_NAME: "music"}
-
-    def own(parts: tuple) -> bool:
-        from localm import auth, scopes
-        if not sender or len(parts) != 2:
-            return False
-        if parts[0] == paths.UPLOADS_DIR_NAME:
-            grant = auth.grant_for_key_hash(sender)
-            return grant is not None and scopes.grants(grant.scopes, scopes.CONFIG_WRITE)
-        try:
-            return parts[0] in kinds and owner_of(kinds[parts[0]], parts[1]) == sender
-        except GalleryIndexUnreadable:
-            return False
-
-    return own
+    grant = auth.grant_for_key_hash(sender)
+    if grant is None:
+        return False
+    for root in grant.rag_roots:
+        given = models_folder.data_parts(os.path.realpath(os.path.expanduser(root)))
+        if given and [os.path.normcase(p) for p in parts[:len(given)]] == [os.path.normcase(p) for p in given]:
+            return True
+    if len(parts) != 2:
+        return False
+    if parts[0] == paths.UPLOADS_DIR_NAME:
+        return scopes.grants(grant.scopes, scopes.CONFIG_WRITE)
+    kind = {paths.IMAGE_DIR_NAME: "image", paths.VIDEO_DIR_NAME: "video",
+            paths.MUSIC_DIR_NAME: "music"}.get(parts[0])
+    try:
+        return kind is not None and owner_of(kind, parts[1]) == sender
+    except GalleryIndexUnreadable:
+        return False
 
 
 def rename_owner(media_kind: str, old_name: str, new_name: str) -> Optional[str]:

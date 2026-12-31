@@ -164,13 +164,11 @@ test("Remove says that the file stays out, but not of an upload; a key file some
 });
 
 test("a file of LocaLM's own says who can search it", async () => {
-  const docs = [{ path: "D:\\localm\\home\\chats\\c1.json", chunks: 1, only_for_owner: "localm" },
-                { path: "D:\\localm\\home\\uploads\\u.txt", chunks: 1, only_for_owner: "localm", sent_by: 1 }];
-  const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 2 } });
+  const docs = [{ path: "D:\\localm\\home\\chats\\c1.json", chunks: 1, only_for_owner: "localm" }];
+  const { win, body } = setup({ detail: { ...DETAIL, docs, n_docs: 1 } });
   await info(win);
   const rows = [...body.querySelectorAll(".kb-file")].map((r) => r.textContent);
-  assert.match(rows[0], /c1\.json.*a file of LocaLM's own, only you can search it/);
-  assert.match(rows[1], /u\.txt.*a file of LocaLM's own, only you and the API key that added it can search it/);
+  assert.match(rows[0], /c1\.json.*a file of LocaLM's own, only you and the key it belongs to can search it/);
 });
 
 test("over 20 files fold into a box per folder", async () => {

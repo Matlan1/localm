@@ -1299,13 +1299,11 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                                   ConfinementError)
     from localm.rag.extract import is_key_file
     from localm.inference.http_server import effective_rag_roots
-    from localm.media.gallery import own_data_file
     key_roots = effective_rag_roots(request)
     if who["limited"] and not key_roots:
         raise HTTPException(403, "This key can upload files. It has no folders on the "
                                  "computer LocaLM runs on.")
-    policy = indexing_policy(key_roots=key_roots, owner=owner,
-                             own_file=own_data_file(who["sender"]))
+    policy = indexing_policy(key_roots=key_roots, owner=owner, sender=who["sender"])
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
@@ -1715,17 +1713,16 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     """
     coll = await _get_collection_off_loop(name, request)
     key_roots = _require_rag_confinement(name, request, coll)
-    from localm.media.gallery import own_data_file
     from localm.rag.store import indexing_policy
     from localm.rag._store.leftout import only_owner_is_told
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     policy = None if owner else indexing_policy(
-        key_roots=key_roots, own_file=own_data_file(_caller(request)["sender"]))
+        key_roots=key_roots, sender=_caller(request)["sender"])
     owner_only = coll.hidden_from(_caller(request)["sender"])
 
     def told(path: str) -> bool:
-        return owner or not only_owner_is_told(path, owner_only)
+        return owner or not only_owner_is_told(path, owner_only, _caller(request)["sender"])
 
     docs = coll.documents()
     if owner_only.issuperset(docs):

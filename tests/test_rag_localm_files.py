@@ -5,13 +5,14 @@ Knowledge and found there by the owner only; a key adds what is its own."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from localm import auth, runtime_location
-from localm.media.gallery import own_data_file
-from localm.models_folder import DATA_DIRS
+from localm.media import gallery
+from localm.models_folder import DATA_DIRS, set_own_data_files
 from localm.rag._store.leftout import only_owner_is_told
 from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
 
@@ -30,10 +31,18 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "CONFIG_FILE", data / "config.json")
     (tmp_path / "install").mkdir()
     monkeypatch.setattr(runtime_location, "install_root", lambda: tmp_path / "install")
+    set_own_data_files(gallery.is_own_data_file)
     for rel, word in {**FILES, **OWN}.items():
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text(f"Something about {word}.", encoding="utf-8")
     return data
+
+
+def _galleries(home, **owners):
+    """The list of who made which picture: a=KEY for a.png."""
+    (home / "gallery_index").mkdir()
+    (home / "gallery_index" / "image.json").write_text(
+        json.dumps({f"{name}.png": key for name, key in owners.items()}), encoding="utf-8")
 
 
 def _key(scopes, **kw):
@@ -49,7 +58,7 @@ def _policy(folder, **kw):
 
 
 def _add(name, home, sender=None, roots=None):
-    policy = _policy(home, owner=sender is None, own_file=own_data_file(sender), key_roots=roots)
+    policy = _policy(home, owner=sender is None, sender=sender, key_roots=roots)
     collection = Collection(name)
     result = collection.add_paths(roots or [str(home)], policy=policy, sender=sender)
     return collection, result
@@ -76,13 +85,13 @@ def test_a_key_that_names_one_is_refused(home):
     key = _key(["rag"])
     for rel in FILES:
         with pytest.raises(ConfinementError) as refused:
-            confine_index_path(home / rel, _policy(home, own_file=own_data_file(key)))
+            confine_index_path(home / rel, _policy(home, sender=key))
         assert refused.value.reason == "secret_file", rel
 
 
-@pytest.mark.parametrize("name", sorted(DATA_DIRS - {"models"}))
+@pytest.mark.parametrize("name", sorted(DATA_DIRS - {"models"} | {"plugin-data", "toolchains"}))
 def test_every_folder_localm_makes_is_closed_and_another_is_not(home, name):
-    policy = _policy(home, own_file=own_data_file(_key(["rag"])))
+    policy = _policy(home, sender=_key(["rag"]))
     for folder, open_ in ((name, False), (f"{name} of mine", True)):
         path = home / folder / "inside" / "x.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,21 +115,21 @@ def test_another_key_finds_none_of_what_the_owner_added(home):
     assert marks["c1.json"] == marks["today.log"] == "localm" and marks["note.txt"] is None
 
 
-def test_what_a_key_added_of_them_before_is_closed_to_it(home):
-    """A collection made before: the entry says who added the chat, not that it is that key's."""
-    key = _key(["rag"])
+def test_of_what_a_key_added_before_only_its_own_stays_open_to_it(home):
+    """A collection made by a version that let the key add everything."""
+    key = _key(["rag", "image"])
+    _galleries(home, a=key)
     collection, _ = _add("old", home)
     for entry in collection._meta["docs"].values():
         entry["by"] = key
     collection._save()
-    assert _found("old", key) == {"palladium"}
+    assert _found("old", key) == {"palladium", "iridium"}
+    assert _listed("old", key) == {"note.txt", "a.png.json"}
 
 
 def test_a_key_adds_and_finds_what_is_its_own(home):
     media, setter = _key(["rag", "image"]), _key(["rag", "config:write"])
-    (home / "gallery_index").mkdir()
-    (home / "gallery_index" / "image.json").write_text(
-        json.dumps({"a.png": media, "b.png": setter}), encoding="utf-8")
+    _galleries(home, a=media, b=setter)
     _add("m", home, media)
     _add("s", home, setter)
     assert _found("m", media) == {"palladium", "iridium"}
@@ -129,12 +138,34 @@ def test_a_key_adds_and_finds_what_is_its_own(home):
     assert _found("m", None) == {"palladium", "iridium"}
 
 
-def test_the_key_s_own_stays_its_own_when_the_owner_reads_the_changed_file(home):
-    setter = _key(["rag", "config:write"])
+def test_a_key_that_loses_the_right_finds_its_uploads_no_more(home):
+    made = auth.create_key("k", ["rag", "config:write"], allow_privileged=True)
+    setter = auth.key_hash_of(made["id"])
     _add("s", home, setter)
-    (home / "uploads" / "u.txt").write_text("Now rhodium and more.", encoding="utf-8")
-    _add("s", home)
-    assert "rhodium" in _found("s", setter)
+    assert _found("s", setter) == {"palladium", "rhodium"}
+    auth.change_key(made["id"], scopes=["rag"])
+    assert _found("s", setter) == {"palladium"}
+    assert _listed("s", setter) == {"note.txt"}
+    auth.revoke_key(made["id"])
+    assert _found("s", setter) == {"palladium"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs rights on Windows")
+def test_a_folder_of_the_data_folder_that_is_a_link_is_closed_too(home):
+    elsewhere = home.parent / "elsewhere"
+    (home / "memory").rename(elsewhere)
+    (home / "memory").symlink_to(elsewhere, target_is_directory=True)
+    for path in (home / "memory" / "m.md", elsewhere / "m.md"):
+        with pytest.raises(ConfinementError):
+            confine_index_path(path, _policy(home.parent, sender=_key(["rag"])))
+    (elsewhere.parent / "free.txt").write_text("x", encoding="utf-8")
+    confine_index_path(elsewhere.parent / "free.txt", _policy(home.parent, sender=_key(["rag"])))
+
+
+def test_a_model_list_set_aside_is_closed(home):
+    (home / "registry.json.unreadable-20261231-120000").write_text("{}", encoding="utf-8")
+    with pytest.raises(ConfinementError):
+        confine_index_path(home / "registry.json.unreadable-20261231-120000", _policy(home, sender=_key(["rag"])))
 
 
 def test_a_key_gets_its_own_in_a_collection_where_the_owner_added_it(home):
@@ -170,6 +201,17 @@ def test_the_names_of_the_files_left_out_are_not_told_to_the_key(home):
     _, result = _add("mine", home, _key(["rag"]))
     assert result["not_indexed"] == [] and "refused" not in result
     assert only_owner_is_told(str(home / "chats" / "c1.json"), set())
+
+
+def test_a_key_is_told_of_its_own_file_that_is_gone(home):
+    from localm.plugins.builtin.jobs.runner import _format_rag_result
+    media = _key(["rag", "image"])
+    _galleries(home, a=media)
+    collection, _ = _add("m", home, media)
+    (home / "gui_images" / "a.png.json").unlink()
+    result = collection.resync(policy=_policy(home, sender=media), sender=media)
+    said = _format_rag_result("m", result, [], embedded=False, had_vectors=False, sender=media)
+    assert "a.png.json" in said and "c1.json" not in said
 
 
 def test_a_removed_one_is_not_kept_as_a_file_with_credentials(home):

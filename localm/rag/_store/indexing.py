@@ -27,7 +27,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file
 from .leftout import (_BY, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
-                      _SENT_BY, _CollectionLeftOut, is_key_name, senders)
+                      _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -544,11 +544,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                     and known.get("hash") == digest)
             only = (keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
                     if same else None)
-            own = [sender] if sender and is_localm_file(f) else []
             if same and only is None:
-                if own and sender not in senders(known):
-                    known[_SENT_BY] = [*senders(known), sender]
-                    meta_dirty = True
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
@@ -618,7 +614,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
-                **({_SENT_BY: sent} if (sent := list(dict.fromkeys([*senders(known or {}), *own]))) else {}),
                 **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
