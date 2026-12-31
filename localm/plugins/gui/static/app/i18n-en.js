@@ -6127,7 +6127,7 @@ export const I18N_EN = {
   "said.runtimeBroken": "The runtime could not be loaded: {any}.",
   "said.speechModel": "The speech model {name} could not be loaded: {any}. It is downloaded when it is used for the first time, so check the network.",
   "said.comfyStarts": "LocaLM then starts ComfyUI from there.",
-  "said.comfyYourself": "Or start ComfyUI yourself first.",
+  "said.comfyYourself": "Or start ComfyUI yourself first. If it runs elsewhere, enter its address as \"ComfyUI API URL\" in Settings > Media.",
   "said.notLoaded": "{name} was not loaded.",
   "said.onlyTrusted": "Only do that for a model from a source you trust.",
   "said.needsFile": "This workflow needs a file for: {any}. Choose it in the field of that name.",

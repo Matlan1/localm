@@ -895,35 +895,46 @@ def sanitize_comfy_url_checked(url: str) -> tuple:
     return url, None
 
 
+def configured_api_url(cfg: dict, plugin_url: Optional[str] = None) -> str:
+    """The ComfyUI address the settings in *cfg* give, not yet screened
+    (``sanitize_comfy_url``): *plugin_url* (a media plugin's ``comfy.api_url``),
+    else ``comfy_api_url``. "" when neither is set, and while localm's own
+    ComfyUI is active; ``default_api_url`` answers then."""
+    from localm.media.managed_comfy import managed_comfy_active
+    if managed_comfy_active(cfg):
+        return ""
+    return str(plugin_url or cfg.get("comfy_api_url") or "")
+
+
 def default_api_url() -> str:
-    """ComfyUI base URL: FLUX_API_URL env override, then a localm-MANAGED
-    instance when one is installed and selected, then the ``comfy_api_url``
-    config key, else the ComfyUI default port. A link-local / cloud-metadata
-    target is refused and falls back to loopback.
+    """ComfyUI base URL when no media plugin's own address applies. While a
+    localm-MANAGED instance is installed and selected: ``FLUX_API_URL``, else
+    that instance. Otherwise the ``comfy_api_url`` config key, else
+    ``FLUX_API_URL``, else the ComfyUI default port. A link-local /
+    cloud-metadata target is refused and falls back to loopback.
 
     The managed-ComfyUI hook is the ONLY managed touch in this module and is
     confined to TARGET RESOLUTION (never the launch/spawn path): it returns None
     until a managed instance actually exists on disk."""
     env = os.environ.get("FLUX_API_URL")
-    if env:
-        return sanitize_comfy_url(env.rstrip("/"))
     try:
         from localm.media.managed_comfy import managed_comfy_api_url_if_active
         managed = managed_comfy_api_url_if_active()
         if managed:
-            return managed
+            return sanitize_comfy_url(env.rstrip("/")) if env else managed
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("managed-ComfyUI URL lookup failed; falling back to the configured "
                      "/ default ComfyUI URL: %s", e)
+    configured = ""
     try:
         from localm.config import load_config
-        cfg_url = load_config().get("comfy_api_url")
-        if cfg_url:
-            return sanitize_comfy_url(str(cfg_url).rstrip("/"))
-    except Exception:
-        pass
-    return _COMFY_LOOPBACK_DEFAULT
+        configured = str(load_config().get("comfy_api_url") or "")
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("comfy_api_url cannot be read; using FLUX_API_URL or the default: %s", e)
+    chosen = configured or env
+    return sanitize_comfy_url(chosen.rstrip("/")) if chosen else _COMFY_LOOPBACK_DEFAULT
 
 
 def free_comfy_vram(api_url: Optional[str] = None) -> bool:
@@ -1741,7 +1752,8 @@ def comfy_port_held_message(api_url: str, holder: dict, *,
         f"Port {holder['port']} at {api_url} is held by {who}, which accepts "
         "connections but does not answer as ComfyUI (a ComfyUI that hung after "
         f"a GPU crash looks like this). {started}: end that process yourself, or "
-        "point localm at another port with FLUX_API_URL.", public)
+        "point localm at another port: enter its address as \"ComfyUI API URL\" in "
+        "Settings > Media.", public)
 
 
 # ---------------------------------------------------------------------------
@@ -2723,8 +2735,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             "launch-comfyui.bat, or the stock comfyui.bat / run.bat).\n"
             "To name a specific launcher instead of auto-detecting:\n"
             '  localm config comfy_launch_cmd "<path>\\launch-comfyui.bat"\n'
-            "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or "
-            "set the FLUX_API_URL environment variable if it runs elsewhere.",
+            "Or start ComfyUI yourself first (default http://127.0.0.1:8188); if it "
+            "runs elsewhere, enter its address as \"ComfyUI API URL\" in Settings > Media.",
             "noStart", api_url, folder=str(workdir or ""), no_file=bool(workdir),
             starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 
