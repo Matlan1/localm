@@ -23,6 +23,7 @@ GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
 REAL_UPDATE = {("real-update", WINDOWS), ("real-update", LINUX)}
 LINT = ("lint", LINUX)
+WINDOW = ("window-tests", LINUX)
 EVENT = {"pull_request": {"head": {"sha": "h" * 40, "ref": "topic"}, "labels": []}}
 
 
@@ -40,7 +41,9 @@ def _never(wanted):
 
 
 def _systems(decisions, answer="run"):
-    return {(key, system) for key, systems in decisions.items() for system, a in systems.items() if a == answer}
+    """The jobs of ci_scope.JOBS with *answer*; the Python gate has tests of its own."""
+    return {(key, system) for key, systems in decisions.items() for system, a in systems.items()
+            if a == answer and key != "python-pr-gate-plan"}
 
 
 @pytest.mark.parametrize("changed,expected", [
@@ -48,7 +51,10 @@ def _systems(decisions, answer="run"):
     (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", LINUX)}), (["scripts/page_tests.py"], set()),
     (["CHANGELOG.md"], {("gui-tests", LINUX)}), (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX), LINT}),
     (["package.json"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([".github/images/chat.png"], set()), ([], set()), (["x/package.json"], set()),
+    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([".github/images/chat.png"], set()), ([], set()),
+    ([".github/dependabot.yml"], set()), ([".github/workflows/docs.yml"], set()), (["tests/_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
+    ([".github/basedpyright-baseline.json"], {LINT}), (["localm/appface.py"], {LINT, WINDOW}), (["tests/test_gui_ctrl_c_window.py"], {WINDOW}),
+    (["x/package.json"], set()),
     ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX), LINT}),
     (["tests/test_abort_callback_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
     (["localm/voice.py"], {("voice-stack", LINUX), LINT}), (["localm/plugins/builtin/voice/a.py"], {("voice-stack", LINUX), LINT}),
@@ -56,7 +62,7 @@ def _systems(decisions, answer="run"):
     (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX), LINT}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
     (["tests/fixtures/bugreport_contract/a.json"], {("proxy-tests", LINUX)}),
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
-                   ("optional-stacks", LINUX), LINT, *REAL_UPDATE}),
+                   ("optional-stacks", LINUX), LINT, WINDOW, *REAL_UPDATE}),
     (["localm/update_mechanism/packages.py"], {LINT, *REAL_UPDATE}), (["localm/updater_components.py"], {LINT, *REAL_UPDATE}),
     (["localm/cli/update_prepare.py"], {LINT, *REAL_UPDATE}), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
 ])
@@ -75,8 +81,49 @@ def test_the_workflow_and_this_script_need_every_job_and_end_every_green(cs, pat
 
 def test_the_label_needs_its_jobs_and_counts_no_earlier_green(cs):
     decisions = cs.decide(["localm/config.py"], True, _never)
-    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX),
+    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX), WINDOW,
                                    *REAL_UPDATE}
+
+
+@pytest.mark.parametrize("path", [
+    ".github/images/chat.png", ".github/images/new/a.svg", ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/DISCUSSION_TEMPLATE/q-a.yml", ".github/PULL_REQUEST_TEMPLATE.md", ".github/CONTRIBUTING.md",
+    ".github/CODEOWNERS", ".github/CODE_OF_CONDUCT.md"])
+def test_files_nothing_reads_start_no_job_at_all(cs, path):
+    decisions = cs.decide([path], False, _never)
+    assert {a for systems in decisions.values() for a in systems.values()} == {"not needed"}
+    assert set(cs.outputs(decisions, [path])[:-1]) == {
+        *(f"{key.replace('-', '_')}=[]" for key in (*cs.JOBS, cs.PLAN)), *(f"{step}=false" for step in cs.STEPS)}
+
+
+@pytest.mark.parametrize("changed", [
+    ["README.md"], ["docs/jobs.md"], ["a/file/nobody/knows.bin"], [".github/images.md"], [".github/dependabot.yml"],
+    ["x/.github/images/chat.png"], [".github/images/chat.png", "localm/config.py"]])
+def test_any_other_file_starts_the_python_gate(cs, changed):
+    assert cs.decide(changed, False, lambda wanted: {})[cs.PLAN] == {LINUX: "run"}
+
+
+def test_no_test_and_no_script_names_a_file_nothing_reads(cs):
+    """A file somebody starts to read has to leave NOTHING_READS."""
+    tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", ".github"], capture_output=True, text=True,
+                             encoding="utf-8", check=True).stdout.splitlines()
+    unread = [path for path in tracked if cs.NOTHING_READS.match(path)]
+    assert len(unread) >= 10
+    readers = [REPO_ROOT / f for f in subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "*.py", "*.mjs", "*.toml", "mkdocs.yml", ".github/workflows"],
+        capture_output=True, text=True, encoding="utf-8", check=True).stdout.splitlines()]
+    texts = {f.relative_to(REPO_ROOT).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in readers
+             if f.is_file() and f.name not in ("test_ci_scope.py", "ci_scope.py")}
+    assert {path: [f for f, text in texts.items() if path in text] for path in unread} == {path: [] for path in unread}
+
+
+@pytest.mark.parametrize("changed,true", [
+    (["localm/a.py"], {"ruff"}), (["tests/x.pyw"], {"ruff"}), (["uv.lock"], {"ruff", "lock"}), (["docs/a.md"], set()),
+    (["pyproject.toml"], {"ruff", "lock"}), ([".github/workflows/docs.yml"], {"workflows"}), (["a.pyc"], set())])
+def test_a_step_of_the_python_gate_runs_for_the_files_it_reads(cs, changed, true):
+    lines = dict(line.split("=", 1) for line in cs.outputs({}, changed))
+    assert {step for step in cs.STEPS if lines[step] == "true"} == true
+    assert all(lines[step] in ("true", "false") for step in cs.STEPS)
 
 
 def _job(name, step, conclusion="success", step_conclusion="success"):
@@ -165,8 +212,7 @@ def test_one_system_red_does_not_cost_the_other_its_green(cs):
 
 @pytest.mark.parametrize("path", [
     "localm/a.py", ".github/basedpyright-baseline.json",
-    ".github/requirements/torch-cpu.txt", ".github/workflows/docs.yml", "pyproject.toml", "uv.lock",
-    "tests/conftest.py", "tests/_real_gguf.py"])
+    ".github/requirements/torch-cpu.txt", ".github/workflows/ci.yml", "pyproject.toml", "uv.lock"])
 def test_what_the_lint_job_reads_ends_its_green(cs, path):
     assert cs.JOBS["lint"].ends_a_green(path, LINUX)
 
@@ -178,7 +224,7 @@ def _steps(key):
 
 def test_every_test_file_a_job_names_ends_its_green(cs):
     named = {key: re.findall(r"(?:tests|tests-js|tools)/[\w./-]+\.(?:py|mjs)", _steps(key)) for key in cs.JOBS}
-    assert len(named["lint"]) >= 2 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
+    assert len(named["window-tests"]) == 2 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
     # The optional stacks run whatever test file needs a package; they are needed for the packages alone.
     missed = [(key, path) for key, paths in named.items() for path in paths
               if not cs.JOBS[key].ends_a_green(path, LINUX)]
@@ -225,9 +271,10 @@ def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeyp
     status, out = _main(cs, monkeypatch, tmp_path, changed=f"{GUI}\0docs/a.md\0")
     assert status == 0
     decisions = json.loads(out.pop("decisions"))
+    assert {step: out.pop(step) for step in cs.STEPS} == dict.fromkeys(cs.STEPS, "false")
     assert {k: json.loads(v) for k, v in out.items()} == {
         "gui_tests": [LINUX], "lint": [], "native_decode": [], "optional_stacks": [],
-        "proxy_tests": [], "real_update": [], "voice_stack": []}
+        "proxy_tests": [], "real_update": [], "voice_stack": [], "window_tests": [], "python_pr_gate_plan": [LINUX]}
     assert decisions["gui-tests"] == {WINDOWS: "not needed", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
 
 
@@ -262,7 +309,9 @@ def test_every_job_in_the_table_is_the_one_in_the_workflow(cs):
     assert scope["steps"][0]["with"]["fetch-depth"] == 0
     assert scope["outputs"]["decisions"] == "${{ steps.jobs.outputs.decisions }}"
     behind = {name for name, job in jobs.items() if "mutation-scope" in job.get("needs", [])}
-    assert behind == set(cs.JOBS) | {"mutation-run", "mutation-test", "merge-policy"}
+    assert behind == set(cs.JOBS) | {"mutation-run", "mutation-test", "merge-policy", cs.PLAN}
+    assert {name: scope["outputs"][name] for name in ("python_pr_gate_plan", *cs.STEPS)} == {
+        name: f"${{{{ steps.jobs.outputs.{name} }}}}" for name in ("python_pr_gate_plan", *cs.STEPS)}
     for key, entry in cs.JOBS.items():
         job, output = jobs[key], key.replace("-", "_")
         assert job["name"] == entry.name.replace("{os}", "${{ matrix.os }}")

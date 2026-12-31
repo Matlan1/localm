@@ -1221,8 +1221,14 @@ def _norm(expr):
 
 
 _GATE_IF = _norm("""
-    github.event_name == 'pull_request' &&
-    !contains(github.event.pull_request.labels.*.name, 'full-ci')""")
+    !cancelled() && github.event_name == 'pull_request' &&
+    !contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+    needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.python_pr_gate_plan != '[]'""")
+#: The steps of the plan job that run only for a change of the files they read.
+_PLAN_STEPS = {
+    "Install uv (for the lockfile check)": "ruff workflows", "Install": "ruff workflows",
+    "Create the project venv": "ruff workflows", "Put the venv on PATH": "ruff workflows", "Lint (ruff)": "ruff",
+    "Verify uv.lock matches pyproject (no silent drift)": "lock", "Lint workflows (zizmor)": "workflows"}
 
 
 # Only a branch of this repository reaches the runner the repository variable names.
@@ -1235,12 +1241,13 @@ def _by_name(job, name):
     return hits[0]
 
 
-def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled_pull_request():
+def test_the_plan_job_runs_the_checks_once_and_the_selection_on_an_unlabelled_pull_request():
     ci = _load_workflow(_CI)
     job = ci["jobs"]["python-pr-gate-plan"]
     assert job["runs-on"] == _OWN_LINUX + " || 'ubuntu-latest' }}"
     assert _norm(job["if"]) == _GATE_IF, (
-        "every unlabelled PR, and never a labelled one, whose whole suite the matrix runs")
+        "an unlabelled PR that changes a file somebody reads, never a labelled one, whose whole suite the matrix runs")
+    assert job["needs"] == ["mutation-scope"]
     assert isinstance(job.get("timeout-minutes"), int)
     assert "strategy" not in job, "the checks and the selection run once"
 
@@ -1264,7 +1271,10 @@ def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled
     for step in job["steps"]:
         assert not step.get("continue-on-error"), f"{step.get('name')} must be able to fail the job"
         if step is not upload:
-            assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
+            read = _PLAN_STEPS.get(step.get("name"))
+            assert step.get("if") == (read and " || ".join(
+                f"needs.mutation-scope.outputs.{name} == 'true'" for name in read.split())), step.get("name")
+    assert set(_PLAN_STEPS) <= {step.get("name") for step in job["steps"]}
     plan_step = job["steps"][positions[-1]]
     assert plan_step["id"] == "plan"
     assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards", "systems")}
@@ -1281,7 +1291,7 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
     job = ci["jobs"]["python-pr-gate-shard"]
     assert job["needs"] == ["python-pr-gate-plan"]
     assert _norm(job["if"]) == _norm(
-        "${{ needs.python-pr-gate-plan.result == 'success' && "
+        "${{ !cancelled() && needs.python-pr-gate-plan.result == 'success' && "
         "needs.python-pr-gate-plan.outputs.run == 'true' }}")
     matrix = job["strategy"]["matrix"]
     assert matrix["shard"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.shards) }}"

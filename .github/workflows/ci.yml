@@ -682,12 +682,15 @@ jobs:
       # package: ruff, zizmor, and the selector, which maps a changed dependency to
       # its import names through the installed distributions. The hygiene gate
       # and the selector need nothing but Python otherwise.
+      - name: Create the project venv
+        if: needs.mutation-scope.outputs.ruff == 'true' || needs.mutation-scope.outputs.workflows == 'true'
+        run: python -m venv .venv
+      - name: Put the venv on PATH
+        if: needs.mutation-scope.outputs.ruff == 'true' || needs.mutation-scope.outputs.workflows == 'true'
+        run: echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Install
         if: needs.mutation-scope.outputs.ruff == 'true' || needs.mutation-scope.outputs.workflows == 'true'
         run: |
-          python -m venv .venv
-          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
           pip install --require-hashes --no-deps -r .github/requirements/editable.txt
           uv export --quiet --locked --no-emit-project --extra dev --extra rag -o "$RUNNER_TEMP/requirements.txt"
           pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"

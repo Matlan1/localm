@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The nightly and weekly crons of .github/workflows/ci.yml.
 
-The nightly cron runs exactly test, gui-tests, optional-stacks, lint,
+The nightly cron runs exactly test, gui-tests, optional-stacks, lint, window-tests,
 voice-stack, proxy-tests, native-decode and real-update, behind the changes job that
 may skip them; it fires on every day but Monday, when the weekly cron runs them. A pull request
 without a label runs no pin-currency check. Each job's `if:` is evaluated here, from
@@ -25,8 +25,8 @@ NIGHTLY = "7 0 * * 0,2-6"
 WEEKLY = "7 0 * * 1"
 
 #: The jobs a pull request starts only when scripts/ci_scope.py says so.
-SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "voice-stack", "proxy-tests", "native-decode", "real-update"}
-NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
+SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "window-tests", "voice-stack", "proxy-tests", "native-decode", "real-update"}
+NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "window-tests", "voice-stack",
                 "proxy-tests", "native-decode", "real-update"}
 GATE = "changes"
 WEEKLY_JOBS = NIGHTLY_JOBS | {
@@ -144,7 +144,7 @@ def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool 
               nightly: str = "", needed: str = '["ubuntu-latest"]') -> dict:
     """*needed*: what scripts/ci_scope.py wrote for each job on a pull request."""
     return {
-        **{f"needs.mutation-scope.outputs.{job.replace('-', '_')}": needed for job in SCOPED_JOBS},
+        **{f"needs.mutation-scope.outputs.{job.replace('-', '_')}": needed for job in (*SCOPED_JOBS, "python-pr-gate-plan")},
         "github.event_name": event,
         "github.event.schedule": schedule,
         "github.event.pull_request.labels.*.name": list(labels),
@@ -287,9 +287,10 @@ def test_pull_request_behaviour_is_unchanged_by_the_schedule_split(labels, expec
 def test_a_pull_request_starts_no_job_it_does_not_need():
     everything = _jobs_that_run(_scenario("pull_request"))
     assert SCOPED_JOBS <= everything
-    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == everything - SCOPED_JOBS
+    assert "python-pr-gate-plan" in everything
+    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == {"mutation-scope", "merge-policy"}
     for needed in ("", '["ubuntu-latest"]'):
-        assert not SCOPED_JOBS & _jobs_that_run(_scenario("pull_request", needed=needed), failed="mutation-scope")
+        assert not {*SCOPED_JOBS, "python-pr-gate-plan"} & _jobs_that_run(_scenario("pull_request", needed=needed), failed="mutation-scope")
 
 
 @pytest.mark.parametrize("start", sorted(_DAILY_STARTS))
