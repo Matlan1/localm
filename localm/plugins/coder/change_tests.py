@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from . import languages
 from .which_tests import FEW_TEST_FILES
@@ -43,11 +43,6 @@ class Chosen:
     without: tuple[str, ...] = ()
     outside: tuple[str, ...] = ()
     cut: dict = field(default_factory=dict)
-
-    @property
-    def others(self) -> int:
-        """How many test files are not among the chosen ones."""
-        return max(0, self.every - len(self.files))
 
 
 def names(files, most: int = _NAMED) -> str:
@@ -174,7 +169,7 @@ def run_chosen(tests, chosen: Chosen, folder: str, extra_args: str, cancel: Opti
     status = {"passed": "passed", "failed": "failed (exit 1)", "unfinished": "did not finish"}.get(outcome.state, "no tests found")
     left = "".join(f"\n{file}: {why or 'did not run'}" for file, why in outcome.why.items())
     output, cut = _truncate(printed or "(no output)")
-    facts = _test_facts(status, printed, 1) if outcome.state != "unfinished" else {"why": because("time_limit")}
+    facts: dict[str, Any] = _test_facts(status, printed, 1) if outcome.state != "unfinished" else {"why": because("time_limit")}
     return ToolResult(
         ok=outcome.state == "passed", summary=f"tests {status}", tests_ran=whole, truncated=cut, test_output=printed,
         shown=f"{said}\n\n{printed}".strip(),

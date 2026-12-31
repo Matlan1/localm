@@ -3471,7 +3471,7 @@ class _ExecutionMixin:
         from .. import change_tests, which_tests
         path, extra, runner = (str(args.get(key) or other) for key, other in (("path", "."), ("extra_args", ""), ("runner", "auto")))
         if (args.get("tests") or self.patch_mode or self.dry_run or not (self.cwd / path).is_dir()
-                or which_tests.choice(self.cwd, which_tests.WORKING).value != which_tests.CHANGED):
+                or which_tests.choice(self._root_agent().cwd, which_tests.WORKING).value != which_tests.CHANGED):
             return None
         chosen = change_tests.of_the_change(self._session_tests, path, runner)
         return None if chosen is None or change_tests.picks_tests(self.cwd, chosen, extra) else chosen

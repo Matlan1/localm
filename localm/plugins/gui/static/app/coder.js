@@ -915,7 +915,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating, of_change: ofChange = [], others = 0 } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating, of_change: ofChange = [], others = 0, every = 0 } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -928,7 +928,9 @@ export function finalLine(ev) {
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
   if (ev.ok && !parts.length && (passed || why)) {
     const key = `coder.why.${why?.group}`;
-    parts.push(passed && ofChange.length ? t(unnamed ? "coder.final.changeNoneFailed" : "coder.final.changePass", { files: fewNames(ofChange.map((f) => f.split("/").pop())) })
+    parts.push(passed && every && !unnamed ? tn("coder.final.allPass", every, { count: every })
+      : !passed && why.group === "off" ? t("coder.why.off")
+      : passed && ofChange.length ? t(unnamed ? "coder.final.changeNoneFailed" : "coder.final.changePass", { files: fewNames(ofChange.map((f) => f.split("/").pop())) })
       : passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
@@ -952,7 +954,7 @@ export function finalLine(ev) {
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
   if (ev.ok && passed && ofChange.length && others) details.unshift(tn("coder.final.others", others, { count: others }));
   if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
-  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || taken.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || taken.length || (why && !passed && why.group !== "off");
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1033,6 +1035,13 @@ export function feedInfoOnce(s, text) {
   (s.shownInfo = s.shownInfo || new Set()).add(key);
   feedAppend(s, el("div", "feed-info", key));
   return true;
+}
+
+/** Put the *command* that the line *line* is about behind it, folded away. */
+function foldCommand(line, command) {
+  const fold = el("details", "info-command");
+  fold.append(el("summary", "", line.textContent), el("code", "", command));
+  line.replaceChildren(fold);
 }
 
 /** *text* without each already-shown info text that stands as its own lines in
@@ -1706,7 +1715,10 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
       } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
-      } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());
+      } else if (ev.text && feedInfoOnce(s, infoText(ev))) {
+        s.shownInfo.add(ev.text.trim());
+        if (ev.command && hasKey(`coder.info.${ev.code}`)) foldCommand(s.feedEl.lastElementChild, ev.command);
+      }
       break;
     }
     case "episodes_recalled": {
@@ -3604,7 +3616,7 @@ function _applyPendingModel(s) {
 /** The card with the two choices of the tests that run for the project of the session *s*, *chosen* as its info has them. */
 function testsCard(s, chosen) {
   const card = el("div", "card");
-  card.append(el("b", "", t("coder.controls.testsTitle")), el("div", "sub", t("coder.controls.testsHint")), ...[["working", "coderTestsWhileWorking", ["changed", "all"]], ["end", "coderTestsAtEnd", ["changed", "all", "none"]]].flatMap(([when, field, values]) => {
+  card.append(el("b", "", t("coder.controls.testsTitle")), el("div", "sub", `${t("coder.controls.testsHint")} ${t("coder.controls.testsNow")}`), ...[["working", "coderTestsWhileWorking", ["changed", "all"]], ["end", "coderTestsAtEnd", ["changed", "all", "none"]]].flatMap(([when, field, values]) => {
     const word = (value) => t(`settings.field.${field}.option.${value}`);
     const label = el("label", "", t(`settings.field.${field}.label`)), pick = document.createElement("select");
     pick.id = `ctl-tests-${when}`;

@@ -48,7 +48,7 @@ REASONS = {
     "proved nothing": ("none", "{}"),
     "uncovered": ("uncovered", "no test found for {}"),
     "changed": ("changed", "{} changed after the last test run began"),
-    "off": ("off", "no tests ran at the end"),
+    "off": ("off", "no tests ran"),
     "late": ("late", "no test ran after the last change"),
     "partial": ("unsure", "the last test run is not known to cover {}"),
     "own run": ("unsure", "nothing is known of {}"),
@@ -102,7 +102,8 @@ class Facts:
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
     the changed code, *unnamed* is True when the tests ran without a word which of them passed, *of_change* names the test files of the
-    change when only these ran, and *others* says how many did not. *never_written* names the files whose writing was cut off and
+    change when only these ran, and *others* says how many did not. *every* is
+    the number of test files after the person let all tests run and all of them passed. *never_written* names the files whose writing was cut off and
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
@@ -137,6 +138,7 @@ class Facts:
     unnamed: bool = False
     of_change: tuple[str, ...] = ()
     others: int = 0
+    every: int = 0
     touched: tuple[str, ...] = ()
     unneeded: tuple[str, ...] = ()
     by_check: tuple[tuple[str, bool, tuple[str, ...]], ...] = ()
@@ -200,7 +202,7 @@ class RunEnd:
             if facts.tests_pass:
                 said.append(_tests_said(facts))
             elif facts.not_tested:
-                said.append(f"not tested: {facts.not_tested}")
+                said.append(str(facts.not_tested) if getattr(facts.not_tested, "group", "") == "off" else f"not tested: {facts.not_tested}")
         if self.end == FINISHED and facts.taken and not said:
             said.append(checks_taken(facts.taken))
         elif self.end == FINISHED and said and (facts.weaker or facts.taken):
@@ -235,7 +237,7 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "taken": list(facts.taken), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
-                "of_change": list(facts.of_change), "others": facts.others,
+                "of_change": list(facts.of_change), "others": facts.others, "every": facts.every,
                 "repeating": facts.broke_off == REPEATING, "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job), "not_built": bool(facts.not_built),
                 "not_checked": list(dict.fromkeys(re.split(" did not check | was not started", said)[0] for said in facts.not_checked)),
                 "unneeded": list(facts.unneeded), "by_check": list(dict.fromkeys(file for *_, files in facts.by_check for file in files)),
@@ -273,6 +275,8 @@ def verdict(end: str) -> str:
 
 def _tests_said(facts: Facts) -> str:
     """The words for tests that passed: all of them, or those of the changed files."""
+    if facts.every and not facts.unnamed:
+        return f"all tests pass ({facts.every} test file{'s' if facts.every != 1 else ''})"
     if not facts.of_change:
         return NONE_FAILED if facts.unnamed else "tests pass"
     from .change_tests import names

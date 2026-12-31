@@ -1323,11 +1323,13 @@ class _LoopMixin:
             self._only_tests = False
 
     def may_run_all_tests(self) -> bool:
-        """Whether the last run finished with the tests of the changed files alone, so that :meth:`run_all_tests_now` can run
-        the others too."""
+        """Whether the last run finished with the tests of the changed files alone, or with none by the person's choice or
+        because no test was found for the change, so that :meth:`run_all_tests_now` can run all of them."""
         end = self._run_end
-        return bool(end is not None and self.parent is None and end.end == FINISHED and end.facts.of_change and end.facts.others
-                    and self._predone_checks_apply() and not self.run_nothing)
+        if end is None or self.parent is not None or end.end != FINISHED or not self._predone_checks_apply() or self.run_nothing:
+            return False
+        left = getattr(end.facts.not_tested, "group", "") in ("off", "uncovered")
+        return bool(end.facts.of_change and end.facts.others or left and self._session_tests._own_tests())
 
     def run_all_tests_now(self, *, interactive: bool = False) -> str:
         """Run all tests of the project once, without a turn of the model, whatever the choice for the end of a task is."""
@@ -3930,7 +3932,10 @@ class _LoopMixin:
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed, cut = tests.passes(), cut_short(tests.last_run)
-        chosen = of_the_change(tests) if passed and not tests.all_green() else None
+        # What a command of the person's own ran is not known file by file.
+        own_check = self._last_verify_state == "passed" and self.verify_cmd is not None and not self.check_was_found()
+        chosen = of_the_change(tests) if passed and not own_check else None
+        others = tests.not_run() if chosen else 0
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
@@ -3956,7 +3961,8 @@ class _LoopMixin:
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
-                     of_change=chosen.files if chosen else (), others=chosen.others if chosen else 0, touched=tests.touched(),
+                     of_change=chosen.files if chosen and others else (), others=others,
+                     every=len(tests._own_tests()) if self._every_test and passed and not tests.not_run() else 0, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
@@ -4021,7 +4027,7 @@ class _LoopMixin:
         if run.why:
             return
         said = f"running the {'failed ' if run.state == 'failed' else ''}tests again: {run.command()}"
-        self._emit("info", text=said)
+        self._emit("info", text=said, code="tests_again", command=run.command())
         if interactive:
             print_info(f"({said})")
         denied = len(self._denied_unconfirmed)
@@ -4299,7 +4305,7 @@ class _LoopMixin:
     def tests_at_end(self):
         """The choice for the tests at the end of a task (``which_tests.Choice``)."""
         from .. import which_tests
-        return which_tests.Choice(which_tests.ALL, True) if self._every_test else which_tests.choice(self.cwd, which_tests.AT_END)
+        return which_tests.Choice(which_tests.ALL, True) if self._every_test else which_tests.choice(self._root_agent().cwd, which_tests.AT_END)
 
     def _of_the_change(self):
         """``change_tests.of_the_change`` for the files as they are now, looked at again after each write and command."""
@@ -4330,8 +4336,9 @@ class _LoopMixin:
         value = self.tests_at_end().value
         if value == which_tests.ALL and command is None and not (
                 self.verify_off or self.restricted or self.goal_running is not None):
-            if self.__dict__.get("_found_for_all", (None,))[0] != self.cwd:
-                self._found_for_all = self.cwd, detect_verify_command(self.cwd, self.language_context)
+            now = self.cwd, self._work_done()
+            if self.__dict__.get("_found_for_all", (None, None))[0] != now:
+                self._found_for_all = now, detect_verify_command(self.cwd, self.language_context)
             return self._found_for_all[1]
         if command is None or value == which_tests.NONE:
             return None
@@ -4393,6 +4400,8 @@ class _LoopMixin:
 
         from .. import own_run, verify as _verify
         cmd = self.check_at_end()
+        if cmd is None:
+            return None
         label = _verify.command_text(cmd)
         refusal = self._verify_refusal(label, interactive)
         if refusal is not None:
@@ -4402,7 +4411,7 @@ class _LoopMixin:
                 f"verification not run: `{label}` runs code the project "
                 f"controls and {refusal} - nothing was actually verified"))
             return None
-        self._emit("info", text=f"verification: running `{label}`")
+        self._emit("info", text=f"verification: running `{label}`", code="check_running", command=label)
         began = self._session_tests.look()
         new = own_run.fetch_anew(self.cwd, [f["path"] for f in self._files_changed_this_task(st)], lambda rel: self._start_text_of(st, rel))
         if interactive:
@@ -4438,7 +4447,7 @@ class _LoopMixin:
                 return None
             self._writes_were_tested()
             self._last_verify_state = "passed"
-            self._emit("info", text=f"verification passed: `{label}` exited 0")
+            self._emit("info", text=f"verification passed: `{label}` exited 0", code="check_passed", command=label)
             if interactive:
                 print_success(f"Verification passed: `{label}` exited 0.")
             return None
@@ -4455,7 +4464,7 @@ class _LoopMixin:
             msg = (f"verification inconclusive: `{label}` "
                    f"{missing or _verify.inconclusive_reason(cmd, code, did_not_start)} "
                    f"(exit {code}) - nothing was actually verified")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="check_nothing", command=label)
             _agent.print_warning(msg)
             return None
 
@@ -4475,7 +4484,7 @@ class _LoopMixin:
                                     + self._session_tests.old_failures_note())
             msg = (f"verification failed (exit {code}); asking for a fix "
                    f"(round {st.verify_retries})")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="check_failed", command=label, round=st.verify_retries)
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
@@ -4497,7 +4506,7 @@ class _LoopMixin:
         st.check_silence_told, st.asked_at = True, self._work_done()
         self._add_gate_feedback(response, _verify.stopped_feedback(cmd, output))
         msg = f"verification: `{label}` {why}; telling the agent that this is no failure"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="check_silent", command=label)
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, "")
@@ -4509,12 +4518,13 @@ class _LoopMixin:
         if getattr(st, "check_silent", False):
             self._last_verify_state = "inconclusive"
             self._emit("info", text=(f"verification inconclusive: `{st.check_label}` did not "
-                                     "finish - nothing was actually verified"))
+                                     "finish - nothing was actually verified"),
+                       code="check_nothing", command=st.check_label)
             return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
         self._last_verify_state = "failed"
         self._emit("info", text=(
             f"verification FAILED: `{st.check_label}` still exits {st.check_code} after "
-            f"{st.verify_retries} fix attempt(s)"))
+            f"{st.verify_retries} fix attempt(s)"), code="check_still", command=st.check_label, count=st.verify_retries)
         return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
 
     def _note_check_run(self, cmd, outcome, began: dict) -> bool:
@@ -4567,7 +4577,7 @@ class _LoopMixin:
         self._verify_unproven = why if isinstance(why, Said) else reason("proved nothing", f"`{label}` exited 0, but {said}")
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
-        self._emit("info", text=f"verification: {self._verify_unproven}")
+        self._emit("info", text=f"verification: {self._verify_unproven}", code="check_nothing", command=label)
         _agent.print_warning(self._verify_unproven)
 
     def _writes_were_tested(self) -> None:
@@ -4686,7 +4696,7 @@ class _LoopMixin:
             if not reds:
                 return None
         elif files:
-            self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
+            self._emit("info", text=f"running the tests of this run: {', '.join(files)}", code="tests_running", files=", ".join(files))
             began = tests.look()
             if interactive:
                 print_info(f"(running the tests of this run: {', '.join(files)})")
@@ -4724,7 +4734,7 @@ class _LoopMixin:
                 self._add_gate_feedback(response, unfinished_feedback(outcome))
                 msg = ("the tests of this run were stopped by the tool before they "
                        "finished: telling the agent it is a tool limit, not a failure")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, code="tests_cut")
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
@@ -4733,7 +4743,8 @@ class _LoopMixin:
             if outcome.others and not getattr(st, "other_failures_told", False) and self._task_turns_left():
                 st.other_failures_told, st.asked_at = True, self._work_done()
                 self._add_gate_feedback(response, others_feedback(outcome))
-                self._emit("info", text="tests of other files fail: telling the agent that they may have failed before")
+                self._emit("info", text="tests of other files fail: telling the agent that they may have failed before",
+                           code="tests_others")
                 return (False, "")
             if outcome.state == "inconclusive":
                 st.session_tests_settled = True
@@ -4754,12 +4765,13 @@ class _LoopMixin:
             self._add_gate_feedback(response, tests_feedback(outcome) + tests.old_failures_note())
             msg = (f"the tests of this run failed; asking for a fix "
                    f"(round {rounds.asked}, {len(failing)} failing)")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="tests_failed", round=rounds.asked, count=len(failing))
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
         st.session_tests_settled = True
-        self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}")
+        self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}", code="tests_still",
+                   files=", ".join(outcome.files))
         return self._finish_answer(response, interactive, st)
 
     def _predone_checks_apply(self) -> bool:
@@ -4902,7 +4914,7 @@ class _LoopMixin:
         job = self._job_hint(st.answer_before, st)
         self._add_user(question(left) + (f"\n\n{job}" if job else ""))
         msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="left_open", places=", ".join(name for source in left for name in in_short(source.places)))
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, ""), response
@@ -4928,7 +4940,7 @@ class _LoopMixin:
         self._add_assistant(response)
         self._add_user(scratch_feedback(files))
         msg = f"the run left new untracked files nothing refers to: {', '.join(files)}"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="new_files", files=", ".join(files))
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, "")
@@ -5064,7 +5076,7 @@ class _LoopMixin:
             if asked is None:
                 msg = ("the task's requirements could not be reviewed against the "
                        "diff: the model gave no usable answer")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, code="needs_unread")
                 _agent.print_warning(msg)
             else:
                 st.requirements_model_advice = asked
@@ -5079,7 +5091,7 @@ class _LoopMixin:
                 told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
-                self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
+                self._emit("info", text=msg, code="needs_failed", count=len(checked), round=rounds.asked, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
@@ -5090,7 +5102,7 @@ class _LoopMixin:
             self._add_gate_feedback(response, requirements_feedback(advice))
             msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
-            self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
+            self._emit("info", text=msg, code="needs_told", count=len(advice), doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")

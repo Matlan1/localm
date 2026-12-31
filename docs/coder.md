@@ -369,7 +369,8 @@ next.
 
 After a change in a project with more than 30 test files, only the tests of the changed files run: those named after a file or
 using it, at most 15 for each file. In a smaller project all tests run. All of them also run when a file changed that every test
-may depend on, such as `conftest.py` or the settings of the test tool, and when the tool cannot run single files.
+may depend on, such as `conftest.py` or the settings of the test tool, and when the tool cannot run single files. At the end of a single task
+LocaLM keeps to the tests of the changed files then, and the last line says what they may not cover.
 
 You can choose, in Settings > Plugins > Coder for all projects and for one project under **controls** on the page or on the terminal:
 

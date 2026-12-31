@@ -89,7 +89,7 @@ def _drawn(events: list[dict]) -> list[dict]:
             event = event if event.get("kept") else _without_the_change(event)
         if kind == "keep_fixing" and event.get("started"):
             out.append({"type": "user", "text": "Run all tests" if event.get("all") else "Run the tests", "keep_fixing": True, "run_tests": True,
-                        "run_all": bool(event.get("all"))} if event.get("tests")
+                        **({"run_all": True} if event.get("all") else {})} if event.get("tests")
                        else {"type": "user", "text": "Keep fixing", "keep_fixing": True})
         if kind == "confirm_request":
             place: dict = {}

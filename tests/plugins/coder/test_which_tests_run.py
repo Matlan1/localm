@@ -3,7 +3,9 @@
 person chose. Whole sessions over real pytest runs, only the replies of the model are scripted."""
 
 import json
+import sys
 from collections import Counter
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -85,7 +87,7 @@ def test_after_a_change_the_tests_of_the_changed_files_run(tmp_path, args):
 @pytest.mark.parametrize("args, ran", [
     ({"tests": "all"}, ALL_OF_THEM), ({"tests": ["ALL "]}, ALL_OF_THEM), ({"path": "tests/", "tests": "all"}, ALL_OF_THEM),
     ({"path": "tests/test_mod7.py"}, Counter({"mod7": 1, "mod3": 1})), ({"extra_args": "tests/test_mod7.py"}, Counter({"mod7": 1, "mod3": 1})),
-    ({"extra_args": "-k mod3"}, Counter({"mod3": 2}))])
+    ({"extra_args": "-k mod8"}, Counter({"mod8": 1, "mod3": 1}))])
 def test_a_call_that_says_which_tests_gets_these(tmp_path, args, ran):
     root = _project(tmp_path)
     answer, _ = _run(_agent(root, page=False), _change(), _call("run_tests", **args))
@@ -149,8 +151,8 @@ def test_a_file_that_every_test_may_depend_on(tmp_path, name, before, after, eve
 
 @pytest.mark.parametrize("choice, page, ran, said", [
     (None, True, ONE, PASS_ONE), (None, False, ONE, PASS_ONE), ("all", True, ALL_OF_THEM, "[tests pass]"),
-    ("all", False, ALL_OF_THEM, "[tests pass]"), ("none", True, Counter(), "[not tested: no tests ran at the end]"),
-    ("none", False, Counter(), "[not tested: no tests ran at the end]")])
+    ("all", False, ALL_OF_THEM, "[tests pass]"), ("none", True, Counter(), "[no tests ran]"),
+    ("none", False, Counter(), "[no tests ran]")])
 def test_the_choice_for_the_end_of_a_task(tmp_path, choice, page, ran, said):
     root = _project(tmp_path)
     which_tests.choose(root, AT_END, choice)
@@ -163,7 +165,7 @@ def test_none_holds_in_a_small_project_and_a_run_of_the_coder_counts(tmp_path):
     root = _project(tmp_path, 3)
     config.update_config(lambda c: c.update(coder_tests_at_end="none"))
     answer, _ = _run(_agent(root), _change("mod2.py", "    return 2", "    return 1 + 1"))
-    assert not _ran(root) and "[not tested: no tests ran at the end]" in answer
+    assert not _ran(root) and "[no tests ran]" in answer
     answer, _ = _run(_agent(root), _change("mod2.py", "    return 1 + 1", "    return 2 + 0"), _call("run_tests"))
     assert _ran(root) == Counter({"mod0": 1, "mod1": 1, "mod2": 1}) and "[tests pass]" in answer
 
@@ -186,8 +188,32 @@ def test_all_tests_run_once_on_a_click(tmp_path):
     assert agent.may_run_all_tests()
     answer = agent.run_all_tests_now()
     assert _ran(root) == ONE + ALL_OF_THEM
-    assert "[tests pass]" in answer and not agent.may_run_all_tests()
+    assert f"[all tests pass ({MANY} test files)]" in answer and not agent.may_run_all_tests()
     assert agent.tests_at_end().value == "changed"
+
+
+@pytest.mark.parametrize("choice, rel, offered", [("none", "mod3.py", True), (None, "lonely.py", True), ("all", "mod3.py", False)])
+def test_all_tests_are_offered_where_none_ran(tmp_path, choice, rel, offered):
+    root = _project(tmp_path)
+    (root / "lonely.py").write_text("def value():\n    return 3\n", encoding="utf-8")
+    which_tests.choose(root, AT_END, choice)
+    agent = _agent(root)
+    _run(agent, _change(rel))
+    assert agent.may_run_all_tests() is offered
+
+
+def test_a_whole_run_the_model_typed_counts_as_all(tmp_path):
+    root = _project(tmp_path)
+    answer, _ = _run(_agent(root), _change(), _call("run_shell", command=f'"{Path(sys.executable).as_posix()}" -m pytest -q tests/'))
+    assert _ran(root) == ALL_OF_THEM and "[tests pass]" in answer
+
+
+def test_a_sub_agent_in_a_copy_keeps_to_the_choice_of_the_project(tmp_path):
+    root = _project(tmp_path)
+    which_tests.choose(root, AT_END, "none")
+    child = _agent(_project(tmp_path / "copy"))
+    child.parent = _agent(root)
+    assert child.tests_at_end() == ("none", True)
 
 
 def test_a_red_whole_run_from_before_the_change_is_repeated_whole(tmp_path):
