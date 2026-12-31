@@ -4,9 +4,10 @@
 scripts/affected_tests.py selects a test file for a change in the folder it looks through.
 JUDGES names, for a file whose other tests only try the check on samples of their own, the
 tests whose result can change with the folder. When nothing but the folder selects the
-file, those run and the others do not. A changed file the test file also reads by its name,
-or that ALSO_READS gives it, runs the whole test file. A file without an entry runs every
-test that can reach the checkout (tests/_tree_walks.py reading_tests).
+file, those run and the others do not. A changed file the test file also spells by its name
+(but one of affected_tests._READ_BY, whose names are common samples), or that ALSO_READS gives
+it, runs the whole test file. A file without an entry runs every test that can reach the
+checkout (tests/_tree_walks.py reading_tests).
 
 tests/test_tree_scanners_registered.py holds the names to the test files, and refuses a
 test that walks the checkout itself and is not named. Every test runs in the night.

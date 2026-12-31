@@ -1504,6 +1504,21 @@ def test_a_scan_that_also_reads_the_changed_file_runs_whole(repo, monkeypatch, t
             assert (look in scanned) is not found
 
 
+def test_a_scan_that_spells_a_common_name_stays_a_scan(repo, monkeypatch):
+    """README.md in a test is a sample more often than the file, unless ALSO_READS gives it."""
+    mod, root = repo
+    look = "tests/test_look.py"
+    (root / look).write_text("def test_look():\n    assert 'README.md'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {look: (("*",), "reads all")})
+    monkeypatch.setattr(mod.judging_tests, "JUDGES", {look: ("test_look",)})
+    for common, also, scan in (({"README.md": ()}, (), True), ({}, (), False), ({"README.md": ()}, ("README.md",), False)):
+        monkeypatch.setattr(mod, "_READ_BY", common)
+        monkeypatch.setattr(mod.judging_tests, "ALSO_READS", {look: also})
+        selected = mod.select(["README.md"], mod.Graph(), scanned=(scanned := set()))
+        assert look in selected and (look in scanned) is scan
+
+
 def test_a_common_name_selects_only_the_tests_that_read_the_file(repo, monkeypatch):
     mod, root = repo
     (root / "tests/test_sample.py").write_text("def test_s():\n    assert 'README.md'\n", encoding="utf-8")

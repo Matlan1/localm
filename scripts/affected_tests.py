@@ -2344,7 +2344,7 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
                 add(t, f"{why} under {under[0]}: {rel} changed")
                 scans[t] = scans.get(t, 0) + 1
                 if t in judging_tests.JUDGES and (rel in judging_tests.ALSO_READS.get(t, ())
-                                                  or _whole_file_name(Path(rel).name).search(test_text(t))):
+                                                  or rel not in _READ_BY and _whole_file_name(Path(rel).name).search(test_text(t))):
                     add(t, f"{_BY_NAME}{rel}, which changed")
 
     changed_modules: set[str] = set()
