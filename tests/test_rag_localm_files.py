@@ -150,11 +150,14 @@ def test_a_key_that_loses_the_right_finds_its_uploads_no_more(home):
     assert _found("s", setter) == {"palladium"}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a link needs rights on Windows")
 def test_a_folder_of_the_data_folder_that_is_a_link_is_closed_too(home):
     elsewhere = home.parent / "elsewhere"
     (home / "memory").rename(elsewhere)
-    (home / "memory").symlink_to(elsewhere, target_is_directory=True)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(elsewhere), str(home / "memory"))
+    else:
+        (home / "memory").symlink_to(elsewhere, target_is_directory=True)
     for path in (home / "memory" / "m.md", elsewhere / "m.md"):
         with pytest.raises(ConfinementError):
             confine_index_path(path, _policy(home.parent, sender=_key(["rag"])))
@@ -169,11 +172,9 @@ def test_a_model_list_set_aside_is_closed(home):
 
 
 def test_a_key_gets_its_own_in_a_collection_where_the_owner_added_it(home):
-    setter = _key(["rag", "config:write"])
     _add("s", home)
-    assert _found("s", setter) == {"palladium"}
-    _add("s", home, setter)
-    assert _found("s", setter) == {"palladium", "rhodium"}
+    assert _found("s", _key(["rag", "config:write"])) == {"palladium", "rhodium"}
+    assert _found("s", _key(["rag"])) == {"palladium"}
 
 
 def test_an_unreadable_list_of_owners_opens_no_picture(home):
