@@ -768,6 +768,13 @@ def _comfy_extra_changes(tree: Path, root: Path) -> Optional[tuple]:
     return out, kept
 
 
+def plan_comfy(tree, *, home=None) -> dict:
+    """The managed ComfyUI's entry of :func:`plan` for the tree at *tree*, as the
+    disk is now."""
+    tree = Path(tree)
+    return _plan_comfy(staged_pins(tree)["comfyui"], _home(home), tree, True)
+
+
 def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
     out = _new("comfyui")
     root = comfy_root(home)
