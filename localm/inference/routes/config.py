@@ -84,6 +84,18 @@ def _merge_blocks(stored: dict, sent: dict) -> None:
             stored[key] = value
 
 
+def _unchanged_echo(key: str, value, stored: dict) -> bool:
+    """Whether *value* is the stored value of *key* sent back and saving it would
+    change or refuse it: a key localm keeps itself, or one of another version."""
+    if key not in stored or value != stored[key]:
+        return False
+    from localm.settings_schema import validate_update
+    try:
+        return validate_update({key: value})[key] != value
+    except ValueError:
+        return True
+
+
 def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
     """Remove from ``cfg["plugins"]``, in place, what a caller that is not the
     owner may not read. A media, text-to-speech or ``add_settings()`` plugin's
@@ -312,7 +324,7 @@ def register(app: FastAPI, ctx) -> None:
         readonly = {"effective_mode", "effective_chat_mode", "effective_coder_mode",
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
-                    "effective_ctx_model_key", "instance_id", "config_version",
+                    "effective_ctx_model_key", "instance_id",
                     "instance_port", "tool_format", "chat_template_reasoning",
                     "tool_call_markers", "sampler_start"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
@@ -353,6 +365,10 @@ def register(app: FastAPI, ctx) -> None:
                     "plugin's own endpoint (/v1/tts/config, /v1/media/config/"
                     "<plugin>, /api/plugins/<name>/enable), which validates the "
                     "value and enforces its own permission.")
+        # Sending back what GET returned leaves such a value as it is.
+        from localm.config import load_config as _read_stored
+        as_stored = await run_in_threadpool(_read_stored)
+        body = {k: v for k, v in body.items() if not _unchanged_echo(k, v, as_stored)}
         # Stored credentials (CREDENTIAL_KEYS: tokens and API keys) are not in
         # DEFAULT_CONFIG and must never reach config.json: popped out of body and
         # validated here, then written to their own owner-only file after

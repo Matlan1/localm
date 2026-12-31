@@ -1980,6 +1980,10 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_background_value(key, val)
         if key == "user_name":
             return _validate_user_name(key, val)
+        if key == "llama_runtime_history":
+            if not isinstance(val, list) or not all(isinstance(entry, dict) for entry in val):
+                raise ValueError(f"{key}: expected a list of objects")
+            return val
         # plugins_enabled (list) / plugins (dict): managed by the engine, not the
         # settings form, but accepted with the right container type for the
         # GET->PATCH round-trip the GUI does.

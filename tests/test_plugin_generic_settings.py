@@ -606,3 +606,47 @@ def test_a_secret_field_of_a_switched_off_picture_plugin_is_left_out(env, monkey
     shown = "".join(info.output.split())
     assert "hosted-secret" not in shown and "north" in shown
     assert _stored_blocks()["image"]["cloud"]["key"] == "hosted-secret"
+
+
+def test_sending_the_settings_back_keeps_what_localm_wrote_itself(env):
+    from localm.config import load_config, update_config
+
+    client, owner = _owner_with_plugin_blocks(env)
+    update_config(lambda c: c.update(
+        llama_runtime_history=[{"backend": "vulkan", "tag": "b100"}],
+        plugins_first_use_done=["myplug"], from_a_newer_version={"x": 1}))
+    before = load_config()
+    read = client.get("/v1/config", headers=owner).json()
+
+    saved = client.patch("/v1/config", headers=owner, json=read)
+
+    assert saved.status_code == 200, saved.text
+    after = load_config()
+    for key in ("llama_runtime_history", "plugins_first_use_done", "from_a_newer_version"):
+        assert after[key] == before[key], key
+
+
+def test_a_changed_runtime_history_stays_a_list_of_objects(env):
+    from localm.config import load_config
+
+    client, owner = _owner_with_plugin_blocks(env)
+    history = [{"backend": "vulkan", "tag": "b101"}]
+
+    saved = client.patch("/v1/config", headers=owner, json={"llama_runtime_history": history})
+    refused = client.patch("/v1/config", headers=owner,
+                           json={"llama_runtime_history": ["b102"]})
+
+    assert saved.status_code == 200, saved.text
+    assert refused.status_code == 400, refused.text
+    assert load_config()["llama_runtime_history"] == history
+
+
+def test_an_unknown_key_with_another_value_is_still_refused(env):
+    from localm.config import update_config
+
+    client, owner = _owner_with_plugin_blocks(env)
+    update_config(lambda c: c.__setitem__("from_a_newer_version", 1))
+
+    refused = client.patch("/v1/config", headers=owner, json={"from_a_newer_version": 2})
+
+    assert refused.status_code == 400, refused.text
