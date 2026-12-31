@@ -6673,6 +6673,12 @@ def in_torch_numbers(cfg: dict, gpus: list) -> dict:
                 main_gpu_index=number(cfg.get("main_gpu_index")))
 
 
+def card_is_chosen(card: object) -> bool:
+    """``card_use.is_chosen``: whether *card*, a ``card_use.identity``, is one of the chosen cards."""
+    from localm import card_use
+    return card_use.is_chosen(card)
+
+
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
     """The card the person chose for a media engine of *maker* (``"cuda"``, ``"rocm"``, ``"torch"`` for
     either, ``"vulkan"``): of several ticked ones the one with the most free memory, one *engine*

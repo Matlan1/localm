@@ -905,10 +905,9 @@ def _may_lie_on_a_chosen_card(key: str) -> bool:
     """Whether the native runtime *key* may lie on a graphics card a job or load started now uses:
     False only when it is restricted to a card that is not chosen (``card_use.is_chosen``).
     Never raises."""
-    from localm import card_use
     try:
         card = _runtime_ops(key).card()
-        return card is None or card_use.is_chosen(card)
+        return card is None or _discover().card_is_chosen(card)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("media: could not tell which card the %s is on (%s)", _NATIVE_RUNTIME_NAME[key], e)
