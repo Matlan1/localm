@@ -538,7 +538,8 @@ def test_when_only_a_file_went_away_the_run_says_so(home, docs):
     (mine / "a.txt").write_text("pears", encoding="utf-8")
     _collection_with(home, docs)
     key = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(mine)])["key"]
-    (mine / "a.txt").rename(mine / "a.exe")
+    (mine / "an empty folder").mkdir()
+    (mine / "a.txt").unlink()
     result = run_job(_keyed_job(key), engine=None)
     assert result["status"] == "ok" and "papers/mine/a.txt" in result["output"], result
 
