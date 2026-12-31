@@ -2236,6 +2236,15 @@ def _outside(allowed: _Allowed, cwd: Path, path: Path, folder: bool = False) -> 
         str(path.relative_to(cwd) if path.is_relative_to(cwd) else path), folder)
 
 
+def _by_scope(allowed: _Allowed, cwd: Path) -> Callable[[str], object]:
+    """The *group* of ``data_guard.near_glob`` for *allowed*: two names of a folder count as one
+    only when the scope says the same of every file below them (``place`` of *allowed*)."""
+    place = getattr(allowed, "place", None)
+    if place is None:
+        return lambda folder: _outside(allowed, cwd, Path(folder), True)
+    return lambda folder: place(_os_path.relpath(folder, cwd))
+
+
 def _outside_note(count: int) -> str:
     """The line that says how many files or folders the scope left out."""
     return f"\n[{count} outside this session's scope, left out]" if count else ""
@@ -2566,12 +2575,13 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
     # A separator at the end of the pattern names no folder of its own.
     walked = pattern.rstrip("/\\") or pattern
     try:
-        matches = set(_data_guard.near_glob(base, walked, cwd, far))
+        group = _by_scope(_allowed, cwd)
+        matches = set(_data_guard.near_glob(base, walked, cwd, far, group=group))
         # Bare filename patterns match only the top level, so subdirectories are
         # searched as well.
         if not Path(pattern).is_absolute() and "/" not in pattern \
                 and "\\" not in pattern and "**" not in pattern:
-            matches |= set(_data_guard.near_glob(base, "**/" + walked, cwd, far))
+            matches |= set(_data_guard.near_glob(base, "**/" + walked, cwd, far, group=group))
         matches = sorted(matches)
     except Exception as e:
         return ToolResult.error(str(e))
@@ -2784,7 +2794,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     pruned: list[str] = []      # noise directories the walk did not enter
     candidates = (sorted(Path(m) for m in _data_guard.near_glob(
                       base, file_glob, cwd, far, like_pathlib=True,
-                      prune=frozenset(prune_dirs), pruned=pruned))
+                      prune=frozenset(prune_dirs), pruned=pruned, group=_by_scope(_allowed, cwd)))
                   if base.is_dir() else [base])
 
     try:
@@ -3043,7 +3053,7 @@ def tool_search_replace(
     cwd_resolved = cwd.resolve()
     far: set[str] = set()
     candidates = sorted(
-        p for p in map(Path, _data_guard.near_glob(cwd, glob, cwd, far, like_pathlib=True))
+        p for p in map(Path, _data_guard.near_glob(cwd, glob, cwd, far, like_pathlib=True, group=_by_scope(_allowed, cwd)))
         if p.is_file() and p.resolve().is_relative_to(cwd_resolved)
     )
     if _overlay is not None:

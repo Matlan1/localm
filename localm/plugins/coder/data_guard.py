@@ -39,7 +39,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from localm.models_folder import SECRET_ENTRIES
 
@@ -135,10 +135,10 @@ def _is_link(path: str) -> bool:
     return os.path.islink(path) or bool(isjunction and isjunction(path))
 
 
-def _first_link_target(path: str) -> Optional[str]:
-    """*path* with its first symlink or junction component replaced by that
-    link's target (read with ``os.readlink``, which does not open the target),
-    or None when no existing component is a link."""
+def _first_link(path: str) -> Optional[tuple[str, int, str]]:
+    """The first symlink or junction on the way of *path*, how many parts of *path* stand behind
+    it, and *path* with it replaced by its target (read with ``os.readlink``, which does not open
+    the target); None when no existing component is a link."""
     parts = Path(path).parts
     if not parts:
         return None
@@ -153,8 +153,14 @@ def _first_link_target(path: str) -> Optional[str]:
                 target = target[4:]
             if not os.path.isabs(target):
                 target = os.path.join(os.path.dirname(current), target)
-            return os.path.abspath(os.path.join(target, *parts[i + 1:]))
+            return current, len(parts) - i - 1, os.path.abspath(os.path.join(target, *parts[i + 1:]))
     return None
+
+
+def _first_link_target(path: str) -> Optional[str]:
+    """*path* with its first link replaced by the link's target (:func:`_first_link`), or None."""
+    found = _first_link(path)
+    return found[2] if found else None
 
 
 def _local_realpath(path: str) -> Optional[str]:
@@ -213,8 +219,8 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     """``(real, away)`` of *path* for the project at *root*, every link on the way read before
     anything follows it. *real* is where the path ends up, with *away* None. *real* is None when
     a link leads to the network or device path or mapped network drive *away* (a mapped drive is
-    followed with *mapped*), and both are None when more than *hops* links are on the way, as in a circle. The drives and
-    shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
+    followed with *mapped*), and both are None when a link leads back to itself or more than *hops* links are on the
+    way. The drives and shares of :func:`_near_drives`, those in *allowed* (lower case) and the one a project folder
     holding *path* lies on itself (:func:`project_path`) are followed."""
     near = _near_drives(root)
     allowed = allowed | _own_shares(path)
@@ -222,13 +228,20 @@ def follow_links(path: str, root: str, allowed: frozenset = frozenset(),
     def away(one: str) -> bool:
         return _leads_away(one, near, mapped) and share_of(one).lower() not in allowed
 
+    # The links whose targets are being followed, each with the number of parts behind it.
+    inside: list[tuple[str, int]] = []
     for _hop in range(hops):
         if away(path) or away(path := os.path.abspath(path)):
             return None, path
-        target = _first_link_target(path)
-        if target is None:
+        found = _first_link(path)
+        if found is None:
             return path, None
-        path = target
+        link, behind, path = found
+        while inside and inside[-1][1] > behind:
+            inside.pop()
+        if any(link == one for one, _behind in inside):
+            return None, None
+        inside.append((link, behind))
     return None, None
 
 
@@ -455,13 +468,16 @@ def listed_as_folder(link) -> bool:
 
 def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False,
               recursive: bool = True, prune: frozenset = frozenset(),
-              pruned: Optional[list] = None) -> list[str]:
+              pruned: Optional[list] = None, group: Callable[[str], object] = lambda path: None) -> list[str]:
     """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
     and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
     is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
-    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder. Without
+    ``Path.glob`` does: names starting with a dot count, ``**`` enters no symlinked folder, and a pattern of
+    dots alone is a ValueError. Without
     *recursive*, ``**`` matches as ``*`` does. A path is listed once. ``**`` does not
-    enter a folder below *base* whose name is in *prune*; its path is added to *pruned*."""
+    enter a folder below *base* whose name is in *prune*; its path is added to *pruned*. ``**`` looks into
+    each folder once, under its own path before a link to it: what is found there is not listed again under
+    the names of links. *group* tells paths apart for that: a folder is looked into once for each of its answers."""
     if os.path.isabs(pattern):
         if like_pathlib:
             raise NotImplementedError("Non-relative patterns are unsupported")
@@ -470,7 +486,11 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
     parts = re.split(r"[\\/]", str(pattern))
     if len(parts) > _MAX_GLOB_PARTS:
         raise RecursionError(f"a pattern of more than {_MAX_GLOB_PARTS} parts is not walked")
+    if like_pathlib and not any(part.strip(".") for part in parts):
+        raise ValueError(f"the pattern {pattern!r} names a folder and no files")
     found: list[str] = []
+    entered: set[tuple] = set()
+    links: list[tuple[str, list[str]]] = []         # local links to folders, for after the folders themselves
 
     def note(path: str) -> None:
         refused.add(os.path.relpath(path, str(root)).replace(os.sep, "/"))
@@ -497,7 +517,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
         except OSError:
             return False
 
-    def step(folder: str, left: list[str]) -> None:
+    def step(folder: str, left: list[str], real: str = "") -> None:
         if not left:
             found.append(folder)
             return
@@ -506,7 +526,14 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
             if os.path.isdir(folder):
                 step(os.path.join(folder, ""), rest)
         elif part == "**" and recursive:
-            step(folder, rest)
+            if not rest:
+                found.append(folder)
+            real = real or os.path.realpath(folder)
+            if (key := (real, len(left), group(folder))) in entered:
+                return
+            entered.add(key)
+            if rest:
+                step(folder, rest)
             for entry in entries(folder):
                 if not like_pathlib and entry.name.startswith("."):
                     continue
@@ -519,8 +546,10 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
                     if entry.name in prune:
                         if pruned is not None:
                             pruned.append(entry.path)
+                    elif entry.is_symlink() or entry.is_junction():
+                        links.append((entry.path, left))
                     else:
-                        step(entry.path, left)
+                        step(entry.path, left, os.path.join(real, entry.name))
                 elif not rest and not like_pathlib:
                     found.append(entry.path)
         elif any(char in part for char in "*?["):
@@ -528,7 +557,9 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
             for entry in entries(folder):
                 if (not hidden and entry.name.startswith(".")) or not fnmatch.fnmatch(entry.name, part) or linked_away(entry):
                     continue
-                if not rest or is_folder(entry):
+                if rest and is_folder(entry) and (entry.is_symlink() or entry.is_junction()):
+                    links.append((entry.path, rest))
+                elif not rest or is_folder(entry):
                     step(entry.path, rest)
         else:
             child = os.path.join(folder, part)
@@ -539,16 +570,31 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
         note(str(base))
     elif os.path.isdir(base):
         step(str(base), parts)
+        for path, left in links:        # grows while it is walked
+            step(path, left)
     return list(dict.fromkeys(found))
 
 
 def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
     """``os.walk`` of *top*, top down, that looks through no link to another computer: such a link
     is in neither list. A folder that cannot be listed is left out. A folder that is a symlink is
-    entered only with *followlinks*."""
-    folders = [os.fspath(top)]
-    while folders:
-        folder = folders.pop()
+    entered only with *followlinks*. Links to folders come last. A folder is entered once under
+    its own path and once for each name of a link to it, and through no link that leads to a
+    folder it lies in."""
+    folders = [(os.fspath(top), os.path.realpath(top), "")]
+    links: list[tuple[str, str]] = []           # each link, and the folder it lies in
+    entered: set[tuple[str, str]] = set()       # each folder, and the name of the link that led there
+    while folders or links:
+        if folders:
+            folder, real, name = folders.pop()
+        else:
+            folder, inside = links.pop(0)
+            real, name = os.path.realpath(folder), os.path.basename(folder)
+            if os.path.join(inside, "").startswith(os.path.join(real, "")):
+                continue
+        if (real, name) in entered:
+            continue
+        entered.add((real, name))
         dirs: list[str] = []
         names: list[str] = []
         try:
@@ -564,8 +610,12 @@ def walk_near(top, followlinks: bool = False) -> Iterator[tuple[str, list[str], 
         except OSError:
             continue
         yield folder, dirs, names
-        below = [os.path.join(folder, name) for name in reversed(dirs)]
-        folders.extend(path for path in below if followlinks or not os.path.islink(path))
+        for child in reversed(dirs):
+            path = os.path.join(folder, child)
+            if not _is_link(path):
+                folders.append((path, os.path.join(real, child), name))
+            elif followlinks or not os.path.islink(path):
+                links.append((path, real))
 
 
 def near_path(path) -> Path:
