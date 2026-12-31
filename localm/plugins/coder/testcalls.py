@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
 from .run_end import reason
-from .testresults import _ANSI, test_program
+from .testresults import _ANSI, called, test_program
 
 PASSED = "passed"
 RED = "failed"
@@ -57,7 +57,7 @@ _STARTERS: dict[str, frozenset] = {
     "bundle": frozenset({"exec"}),
     **{n: frozenset() for n in ("npx", "bunx", "pnpx", "uvx", "env", "cross-env", "time", "nice",
                                 "sudo", "winpty", "xvfb-run", "timeout", "nohup", "stdbuf",
-                                "ionice", "wsl", "php")},
+                                "ionice", "wsl", "php", "ruby")},
     "npm": frozenset({"exec", "x"}), "pnpm": frozenset({"exec", "dlx"}),
     "yarn": frozenset({"exec", "dlx"}), "bun": frozenset({"x"}),
 }
@@ -66,6 +66,8 @@ _JS_RUNNERS = frozenset({"jest", "vitest", "mocha", "ava", "jasmine"})
 _RUNNERS = _JS_RUNNERS | {"pytest", "py.test", "tox", "nox", "nosetests", "nose2",
                           "ctest", "rspec", "phpunit"}
 _MODULES = frozenset({"pytest", "unittest", "tox", "nox", "nose2"})
+# The programs that run the script named after them, so that a run is known by that script.
+INTERPRETERS = frozenset({"php", "ruby", "bundle"})
 _MAKES = frozenset({"make", "gmake", "mingw32-make", "just"})
 # Options whose next word is their value.
 _VALUE_OPTIONS = frozenset({
@@ -244,7 +246,7 @@ def _direct_runner(words: list[str]) -> Optional[str]:
         return name
     if name in _MAKES:
         return _make_runner(name, rest)
-    return test_program(" ".join(words))
+    return called(" ".join(words))
 
 
 def _shell_text(name: str, words: list[str]) -> str:
@@ -263,6 +265,27 @@ def _shell_text(name: str, words: list[str]) -> str:
     return ""
 
 
+# A test file of Ruby, and code for ``-e`` that loads such files.
+_RUBY_TEST = re.compile(r"(?:^|[/\\])(?:tests?|test_[^/\\]*|[^/\\]*_(?:test|spec))\.rb$", re.IGNORECASE)
+_LOADS_TESTS = re.compile(r"(?=.*\b(?:require|load)\b).*(?:test|spec)")
+
+
+def _ruby_script(words: list[str]) -> Optional[list[str]]:
+    """The command that ruby runs with the arguments *words*: the program behind ``-S`` or behind ``bundled.rb`` and its gem,
+    the script, or ``ruby_test_file`` in front of a test file. None for other code."""
+    at = 0
+    while at < len(words) and words[at].startswith("-") and words[at] != "--":
+        if words[at] == "-S":
+            return words[at + 1:]
+        if words[at] == "-e":
+            return ["ruby_test_file", *words[at + 2:]] if _LOADS_TESTS.search(" ".join(words[at + 1:at + 2])) else None
+        at += 2 if words[at] in ("-I", "-r", "-C", "-E") else 1
+    script = words[at + (words[at:at + 1] == ["--"]):]
+    if script and _name(script[0]) == "bundled.rb":
+        return script[2:]
+    return ["ruby_test_file", *script] if script and _RUBY_TEST.search(script[0].strip("\"'")) else script or None
+
+
 def _started_program(words: list[str]) -> Optional[list[str]]:
     """The command that the program *words* starts with runs in its turn, None
     when it runs none (``uv run pytest`` runs ``pytest``)."""
@@ -278,6 +301,8 @@ def _started_program(words: list[str]) -> Optional[list[str]]:
         return _skip_options(after[2:])
     if _PYTHON.fullmatch(name) and "-m" in rest[:-1] and rest[rest.index("-m") + 1] == "coverage":
         return ["coverage", *rest[rest.index("-m") + 2:]]
+    if name == "ruby":
+        return _ruby_script(rest)
     if name in _STARTERS:
         if not _STARTERS[name]:
             return after[1:] if name == "timeout" else after
@@ -289,13 +314,14 @@ def _started_program(words: list[str]) -> Optional[list[str]]:
     return None
 
 
-def started(command: Union[list, tuple, str]) -> Union[list, tuple, str]:
+def started(command: Union[list, tuple, str], through: frozenset = INTERPRETERS) -> Union[list, tuple, str]:
     """*command*, or the argument list of the program that the last part of a typed one starts through others
-    (``timeout 60 go test``, ``php vendor/bin/phpunit``, ``CI=1 npx jest``)."""
-    if not isinstance(command, str):
+    (``timeout 60 go test``, ``php vendor/bin/phpunit``, ``CI=1 npx jest``), and an argument list only when it starts with
+    one of the programs *through*."""
+    if not isinstance(command, str) and (not command or _name(str(command[0])) not in through):
         return command
-    words = typed = _WORD.findall(_without_redirect(_split(command)[0][-1]))
-    while words and not test_program(" ".join(words)) and _name(words[0]) not in _SHELLS:
+    words = typed = [str(word) for word in command] if not isinstance(command, str) else _WORD.findall(_without_redirect(_split(command)[0][-1]))
+    while words and not called(" ".join(words)) and _name(words[0]) not in _SHELLS:
         inner = words[1:] if _ASSIGNMENT.match(words[0]) else _started_program(words)
         if not inner:
             return command

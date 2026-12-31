@@ -100,16 +100,32 @@ _MESON = TestTool(
 )
 
 _RSPEC = TestTool(
-    name="rspec", labels="rspec", covers=(".rb",), programs={"rspec": "rspec"}, asks="name",
+    name="rspec", labels="rspec", covers=(".rb",), programs={"rspec": "rspec"}, asks="name", counts=True,
+    without=_NOT_STARTED,
+)
+
+# minitest and test-unit, started by themselves, by rake and by Rails. ``ruby_test_file`` stands for ruby with a test file.
+_MINITEST = TestTool(
+    name="minitest", labels="minitest", covers=(".rb",), asks="own", counts=True,
+    programs={name: name for name in ("minitest", "rake", "rails", "ruby_test_file")}, without=_NOT_STARTED,
+)
+
+_PEST = TestTool(
+    name="pest", labels="pest", covers=(".php",), programs={"pest": "pest", "artisan": "artisan"}, asks="own", counts=True,
     without=_NOT_STARTED,
 )
 
 _PHPUNIT = TestTool(
-    name="phpunit", labels="phpunit", covers=(".php",), programs={"phpunit": "phpunit"}, asks="name",
+    name="phpunit", labels="phpunit", covers=(".php",), programs={"phpunit": "phpunit"}, asks="name", counts=True,
     without=_NOT_STARTED,
 )
 
-_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _PHPUNIT)
+# The test script of composer.json, which can start any tool.
+_COMPOSER = TestTool(
+    name="composer", labels="composer", covers=(".php",), programs={"composer": "composer"}, asks="own", without=_NOT_STARTED,
+)
+
+_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER)
 # Its tests can be of any language.
 _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
@@ -123,4 +139,4 @@ _MAKE = TestTool(
 # The tools run_tests starts, in the order a project is asked for them.
 STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _MAKE)
 # Those only a typed command starts.
-TYPED = (_RSPEC, _PHPUNIT)
+TYPED = (_RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER)

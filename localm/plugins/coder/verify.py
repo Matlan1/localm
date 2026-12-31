@@ -172,7 +172,7 @@ def run_verify(command: VerifyCommand, work_dir: Path,
         return VerifyOutcome(125, "failed to run verification command: %s" % (
             result.error or "command not found"), launch_failed=True)
     output = f"{result.stdout or ''}{result.stderr or ''}"
-    if own and result.returncode and own_run.NOT_FETCHED.search(output) and not own_run.failed(tool, output, work_dir, work_dir, ()):
+    if own and result.returncode and (own_run.NOT_FETCHED.search(output) or own_run.not_in_project(output, work_dir)) and not own_run.failed(tool, output, work_dir, work_dir, ()):
         return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
     return VerifyOutcome(result.returncode, output)
 

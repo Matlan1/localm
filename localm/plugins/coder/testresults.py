@@ -23,6 +23,7 @@ NONE = "none"        # no test ran
 FAILED = "failed"    # tests failed although the program ended with exit code 0
 UNREAD = "unread"    # the output does not tell
 UNSURE = "unsure"    # the output casts doubt on the exit code 0
+STOPPED = "stopped"    # an error ended the run before a test ran
 NOT_BUILT = "not built"    # the code does not compile
 SKIPPED = "every test was skipped"
 NO_SCRIPT = "package.json has no test script yet"
@@ -46,7 +47,14 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     """The test tool (``TestTool.called`` in ``languages/testtools.py``: ``go``,
     ``maven``, ``ctest``, ``js`` for npm and yarn ...) whose tests *command*, an
     argument list or a typed command line, runs; None for any other command. Of
-    a line joined with ``&&`` the last part counts."""
+    a line joined with ``&&`` the last part counts. What php, ruby and ``bundle exec`` start counts as the program."""
+    from .testcalls import INTERPRETERS, _name, started
+    last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
+    return called(started(command, INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
+
+
+def called(command: Union[list, tuple, str, None]) -> Optional[str]:
+    """:func:`test_program` for the program *command* itself starts with."""
     if isinstance(command, (list, tuple)):
         if not command:
             return None
@@ -107,7 +115,23 @@ def _asks_make(name: str, words: list[str]) -> bool:
     return _make_runner(name, words) is not None
 
 
-_OWN = {"maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make,
+def _asks_ruby(name: str, words: list[str]) -> bool:
+    """A test task of rake or Rails, or a program that runs nothing but tests."""
+    return name not in ("rake", "rails") or any(re.fullmatch(r"(?:tests?|specs?)(?::(?!prepare|load)[\w:-]+)?|t", word) for word in (
+        words[:1] if name == "rails" else words)) and not {"-n", "--dry-run", "-T", "-AT", "-P", "--tasks"} & set(words if name == "rake" else ())
+
+
+def _asks_pest(name: str, words: list[str]) -> bool:
+    return name == "pest" or words[:1] == ["test"]
+
+
+def _asks_composer(name: str, words: list[str]) -> bool:
+    """The ``test`` script of composer.json, or one named like it."""
+    named = [word for word in words if not word.startswith("-")]
+    return bool(re.match(r"tests?(?:$|[:._-])", next(iter(named[1:] if named[:1] in (["run"], ["run-script"]) else named), "")))
+
+
+_OWN = {"minitest": _asks_ruby, "pest": _asks_pest, "composer": _asks_composer, "maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make,
         "deno": lambda name, words: words[:1] == ["test"] or words[:2] == ["task", "test"]}
 _BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
 
@@ -393,7 +417,7 @@ def _by_any_tool(text: str) -> tuple[str, str]:
     from .testcalls import PASSED, RED, verdict
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items()
-             if name not in ("js", "make") and (name != "dotnet" or "dotnet test" in text)]
+             if name not in ("js", "make", "composer") and (name != "dotnet" or "dotnet test" in text)]
     said = verdict(_LOOSE_LINE.sub("", _LOG_LINE.sub("", text)))
     ran = any(state == RAN for state, _ in found)
     if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or _FAILED_COUNT.search(text) or said == RED or (
@@ -464,6 +488,8 @@ def read_run(command: Union[list, tuple, str], output: str, cwd: Optional[Path] 
     from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
     command = started(command)
     program = test_program(command)
+    if why := _only_lists(program, command, cwd):
+        return NONE, why
     state, why = read_tests(program, output)
     text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program is None and (_JS_NONE.search(text) and _js(text)[0] == NONE or _ALL_SKIPPED.search(text) and all_skipped(text)):
@@ -506,6 +532,24 @@ _ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
 _GRADLE_NO_MATCH = re.compile(r"^(Execution failed for task .*)\n> No tests found for given includes", re.M)
 _NO_MATCH = re.compile(r"No tests matching pattern (?:(?!No tests matching pattern ).)* were executed|^> No tests found for given includes"
                        r"|^> There are test sources present and .* did not discover any tests|^Test run summary: Zero tests ran", re.M)
+
+
+# An option with which RSpec, Pest or PHPUnit name tests and run none.
+_LISTS = re.compile(r"(?<!\S)--(?:dry-run|list-tests|list-tests-xml|list-suites|list-groups)\b")
+
+
+def _only_lists(program: Optional[str], command: Union[list, tuple, str], cwd: Optional[Path]) -> str:
+    """Why a run of the PHP or Ruby tests *program* by *command* in *cwd* runs no test, "" when nothing says so: an option of
+    the command, of RSpec's own files and variable, or of the script that composer or rake starts."""
+    from .testrunners import _read
+    if not program or _BY_NAME[program].covers not in ((".php",), (".rb",)):
+        return ""
+    words = command if isinstance(command, str) else " ".join(map(str, command))
+    if _LISTS.search(words) or program in ("rspec", "minitest") and _LISTS.search(os.environ.get("SPEC_OPTS", "")):
+        return "with these options no test runs"
+    names = {"composer": ("composer.json",), "minitest": ("Rakefile", ".rspec", ".rspec-local"), "rspec": (".rspec", ".rspec-local")}.get(program, ())
+    found = next((name for name in names if cwd is not None and _LISTS.search(re.sub(r"(?m)^\s*#.*$", "", _read(near_path(cwd) / name)).replace('"', " ").replace("'", " "))), "")
+    return f"{found} has the tests only listed" if found else ""
 
 
 # How pytest and Meson say that a test they were asked for is not there; they then run none.
@@ -552,12 +596,13 @@ def not_shown(output: str, names: list[str]) -> list[str]:
     return [name for name in names if said and not {name, re.sub(r"\s", "_", name)} & said and not re.fullmatch(r"\S+\.[mc]?[jt]sx?", name)]
 
 
-def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Path] = None) -> tuple[str, str]:
+def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Path] = None, project: Optional[Path] = None) -> tuple[str, str]:
     """``(state, reason)`` of the *output* of *command*, which ended with an exit
-    code other than 0 in the folder *cwd*: ``not built`` when the code or a part of it does not
+    code other than 0 in the folder *cwd*: ``stopped`` when an error ended a run of PHP or Ruby tests before a test ran, ``not built`` when the code or a part of it does not
     compile, ``none`` when no test ran, ``ran`` when the chosen tests of a Gradle build passed and only its other modules
     have none of them, ``("", "")`` for any other failure, and
-    when another program stands before the test run in a command line."""
+    when another program stands before the test run in a command line. What a run of Ruby tests lacks is looked up in *project*,
+    the folder it ran in."""
     from .testcalls import _split, started
     if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
         return "", ""
@@ -572,6 +617,8 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
         return NONE, "no test matches"
     if program == "gradle" and cwd is not None and _GRADLE_NO_MATCH.findall(text) == re.findall(r"^Execution failed for task .*$", text, re.M) != []:
         return NONE if (state := _gradle_reports(text, cwd, True)[0]) != RAN else state, "no test matches" if state != RAN else ""
+    if program and _BY_NAME[program].covers in ((".php",), (".rb",)):
+        return _stopped(program, text, project or cwd)
     if program not in _NOT_BUILT:
         return "", ""
     broken, tested, failed = _NOT_BUILT[program]
@@ -584,20 +631,63 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
                        + ("and other tests failed" if failed and failed.search(text) else "its tests did not run"))
 
 
-def _rspec(text: str) -> tuple[str, str]:
-    totals = [(int(ran), int(failed), int(pending or 0)) for ran, failed, pending in re.findall(
-        r"^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?", text, re.M)]
-    if any(failed for _, failed, _ in totals):
+# What PHP and Ruby say when a package or a program of one is not there.
+_LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<gems>\S+-\d\S*?),? .*in (?:locally installed gems|any of the sources)"
+                      r"|can't find (?:gem|executable) (?P<named>\S+)|^Could not open input file: (?:\S*[/\\])?(?P<file>[\w-]+)$", re.M)
+
+
+def _stopped(program: str, text: str, cwd: Optional[Path]) -> tuple[str, str]:
+    """:func:`read_failed` for the test programs of PHP and Ruby."""
+    from .own_run import not_in_project
+    state, why = _READERS[program](text)
+    if state in (FAILED, RAN):
+        return "", ""
+    if state == NONE:
+        return NONE, why
+    if lacks := _LACKING.search(text):
+        return NONE, f"{next(filter(None, lacks.groups()))} is not installed"
+    if cwd is not None and (lacks := not_in_project(text, cwd)):
+        return NONE, f"{lacks} is not installed"
+    return (STOPPED, "an error stopped it before a test ran") if _BY_NAME[program].counts else ("", "")
+
+
+# The totals of RSpec as text and as JSON, of minitest and of test-unit: how many tests, then those that failed and those left out.
+_RSPEC_TOTAL = re.compile(r"^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?(?:, (\d+) errors? occurred outside of examples)?"
+                          r"|\"example_count\":(\d+),\"failure_count\":(\d+),\"pending_count\":(\d+),\"errors_outside_of_examples_count\":(\d+)", re.M)
+_MINITEST_TOTAL = re.compile(r"^(\d+) (?:runs|tests), \d+ assertions, (\d+) failures, (\d+) errors, (\d+) (?:skips|pendings)(?:, (\d+) omissions)?\b", re.M)
+
+
+def _ruby(text: str) -> tuple[str, str]:
+    """RSpec, minitest and test-unit; rake can run each of them, and several times."""
+    totals = [tuple(int(n or 0) for n in found) for found in _RSPEC_TOTAL.findall(text)]
+    totals = [tuple(a + b for a, b in zip(found[:4], found[4:], strict=True)) for found in totals]
+    counted = [(ran, failed, pending) for ran, failed, pending, _ in totals]
+    counted += [(int(ran), int(failed) + int(errors), int(left) + int(more or 0)) for ran, failed, errors, left, more in _MINITEST_TOTAL.findall(text)]
+    if any(failed for _, failed, _ in counted):
         return FAILED, _ALLOWED
-    if any(ran > pending for ran, _, pending in totals):
+    if any(ran > left for ran, _, left in counted):
         return RAN, ""
-    if not totals:
+    if not counted or any(outside for *_, outside in totals):
         return UNREAD, ""
-    return NONE, ("every example is pending" if any(ran for ran, _, _ in totals)
-                  else "rspec found no examples")
+    if any(ran for ran, _, _ in counted):
+        return NONE, "every example is pending" if totals else SKIPPED
+    return NONE, "rspec found no examples" if totals else "no test matches" if "Nothing ran for filter: " in text else "the test files hold no tests"
 
 
-def _phpunit(text: str) -> tuple[str, str]:
+# "  Tests:    2 failed, 1 skipped, 3 passed (4 assertions)"
+_PEST_TOTAL = re.compile(r"^[ \t]*Tests:[ \t]+((?:\d+ [a-z]+(?:, )?)+) \(\d+ assertions?\)", re.M)
+
+
+def _php(text: str) -> tuple[str, str]:
+    """PHPUnit, Pest and what prints like them."""
+    for found in _PEST_TOTAL.findall(text):
+        counts = {word: int(n) for n, word in re.findall(r"(\d+) ([a-z]+)", found)}
+        left = sum(counts.pop(word, 0) for word in ("skipped", "todo", "todos", "incomplete", "notes"))
+        if counts.get("failed"):
+            return FAILED, _ALLOWED
+        return (RAN, "") if any(counts.values()) else (NONE, SKIPPED if left else "Pest found no tests")
+    if re.search(r"^[ \t]*INFO[ \t]+No tests found\.", text, re.M):
+        return NONE, "Pest found no test that matches"
     skipped = False
     if re.search(r"^OK \([1-9]\d* tests?, ", text, re.M):
         return RAN, ""
@@ -612,9 +702,14 @@ def _phpunit(text: str) -> tuple[str, str]:
     return (NONE, "phpunit found no tests") if "No tests executed!" in text else (UNREAD, "")
 
 
+def _composer(text: str) -> tuple[str, str]:
+    said = _php(text)
+    return _by_any_tool(text) if said[0] == UNREAD else said
+
+
 _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
             "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "deno": _deno, "make": _make,
-            "rspec": _rspec, "phpunit": _phpunit}
+            "rspec": _ruby, "minitest": _ruby, "phpunit": _php, "pest": _php, "composer": _composer}
 
 
 def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
@@ -629,6 +724,8 @@ def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
     if program not in ("js", "make") and text.strip() in ("", "(no output)"):
         return UNSURE, "it showed no output"
     state, why = reader(text)
+    if state == UNREAD and _BY_NAME[program or ""].counts:
+        return UNSURE, "it shows no count of tests"
     if state == NONE and "bytes not kept" in text:
         return UNREAD, ""
     return state, why
