@@ -29,15 +29,17 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import socket
+import ssl
 import threading
 import time
-from typing import Callable, Iterator, Optional, Sequence, TypeVar, Union
+from typing import Any, Callable, Iterator, Optional, Sequence, TypeVar, Union
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+from urllib3.exceptions import SSLError as UrllibSSLError
 from urllib3.poolmanager import PoolManager
 
 
@@ -286,6 +288,77 @@ def _leave_redirect_body(resp: requests.Response, **_kwargs) -> None:
     if resp.is_redirect:
         resp.close()
         resp._content, resp._content_consumed = b"", True
+
+
+class _RoutedMixin:
+    """Connection that asks ``_localm_route`` for its socket. An https one lets the route
+    judge the server after the TLS handshake, before anything of a request is sent."""
+
+    _localm_route: Any = None
+
+    def _new_conn(self):
+        timeout = self.timeout if isinstance(self.timeout, (int, float)) else None
+        return self._localm_route.open(self._dns_host, self.port, timeout)
+
+
+class _RoutedHTTPConnection(_RoutedMixin, _PinnedHTTPConnection):
+    pass
+
+
+class _RoutedHTTPSConnection(_RoutedMixin, _PinnedHTTPSConnection):
+    def connect(self):
+        try:
+            super().connect()
+        except (ssl.SSLError, UrllibSSLError) as exc:
+            self._localm_route.distrusted(exc)
+            raise
+        try:
+            self._localm_route.judge(self.sock)
+        except BaseException:
+            self.close()
+            raise
+
+
+class _RoutedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _RoutedHTTPConnection
+
+
+class _RoutedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _RoutedHTTPSConnection
+
+
+class RoutedAdapter(HTTPAdapter):
+    """A ``requests`` transport adapter whose connections come from *route*:
+    ``route.open(host, port, timeout)`` returns a connected socket, ``route.judge(sock)``
+    raises when the server behind a finished TLS handshake is not to be used, and
+    ``route.distrusted(exc)`` may raise its own error for a failed one. *context* holds the
+    certificates to trust."""
+
+    def __init__(self, route: Any, context: Any):
+        self._route, self._context = route, context
+        super().__init__()
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        manager = PoolManager(num_pools=connections, maxsize=maxsize, block=block,
+                              ssl_context=self._context, **pool_kwargs)
+        route = self._route
+        manager.pool_classes_by_scheme = {
+            scheme: type(pool.__name__, (pool,), {"ConnectionCls": type(
+                pool.ConnectionCls.__name__, (pool.ConnectionCls,), {"_localm_route": route})})
+            for scheme, pool in (("http", _RoutedHTTPPool), ("https", _RoutedHTTPSPool))}
+        self.poolmanager = manager
+
+
+def routed_session(route: Any, context: Any) -> requests.Session:
+    """A ``requests.Session`` whose http(s) traffic goes the way *route* opens (see
+    ``RoutedAdapter``). ``trust_env`` is off as in ``pinned_session``: *route* alone
+    decides about proxies."""
+    session = requests.Session()
+    session.trust_env = False
+    adapter = RoutedAdapter(route, context)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
 
 
 def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:

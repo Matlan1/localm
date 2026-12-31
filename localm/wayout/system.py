@@ -415,3 +415,51 @@ def ways(found: Any, scheme: str, host: str, port: int) -> list:
     url = _url_for(scheme, host, port)
     ask = _mac_ways if found[0] == "macos" else _linux_ways
     return _within_limit(lambda: ask(url), "")
+
+
+@functools.lru_cache(maxsize=1)
+def own_domains() -> tuple:
+    """The domains this computer belongs to: its Windows domain, the domain of its full
+    name and the DNS suffixes of its network. Lower case, without the leading dot."""
+    import os
+    import socket
+    found = [os.environ.get("USERDNSDOMAIN", ""), socket.getfqdn().partition(".")[2]]
+    if sys.platform == "win32":
+        found += _windows_domains()
+    else:
+        try:
+            with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as text:
+                for line in text:
+                    words = line.split()
+                    if words and words[0] in ("search", "domain"):
+                        found += words[1:]
+        except OSError:
+            pass                               # no such file: the other sources stand
+    names = (name.strip().strip(".").lower() for name in found)
+    return tuple(dict.fromkeys(n for n in names if "." in n and not n.endswith(".arpa")))
+
+
+def _windows_domains() -> list:
+    import winreg
+    root = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+    found = []
+
+    def read(path, names):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+                for name in names:
+                    try:
+                        found.extend(str(winreg.QueryValueEx(key, name)[0]).split(","))
+                    except OSError:
+                        pass                   # not set
+        except OSError:
+            pass                               # no such key
+
+    read(root, ("Domain", "DhcpDomain", "SearchList"))
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root + r"\Interfaces") as cards:
+            for index in range(winreg.QueryInfoKey(cards)[0]):
+                read(root + "\\Interfaces\\" + winreg.EnumKey(cards, index), ("Domain", "DhcpDomain"))
+    except OSError:
+        pass                                   # no list of network cards
+    return found

@@ -319,7 +319,11 @@ def is_search_backend_origin(url: str, cfg: dict) -> bool:
             and _origin(url) == mine)
 
 
-_METADATA_V4_NETS = (ipaddress.ip_network("100.100.100.200/32"),)
+_METADATA_V4_NETS = (ipaddress.ip_network("100.100.100.200/32"),
+                     ipaddress.ip_network("168.63.129.16/32"))
+#: Names under which clouds give the secrets of a machine to programs on it.
+_METADATA_NAMES = ("metadata.google.internal", "metadata.goog", "metadata.tencentyun.com",
+                   "instance-data", "instance-data.ec2.internal", "metadata.azure.internal")
 _METADATA_V6_NETS = (ipaddress.ip_network("fd00:ec2::/32"),)
 _NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 _IPV4_COMPATIBLE_NET = ipaddress.ip_network("::/96")
@@ -606,7 +610,7 @@ def _is_blocked_ip(ip: ipaddress._BaseAddress) -> bool:
     ``64:ff9b::127.0.0.1`` is not."""
     if ip.version == 6 and ip in _NAT64_WELL_KNOWN_NET:
         return _is_blocked_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    return bool(not ip.is_global
+    return bool(not ip.is_global or is_link_local_or_metadata_ip(ip)
                 or ip.is_loopback or ip.is_private or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified
                 or any(ip.version == net.version and ip in net
@@ -880,6 +884,161 @@ class UnresolvableHost(NetworkPolicyError):
     no connection was opened."""
 
 
+class NotReached(UnresolvableHost):
+    """The way through a proxy did not lead to the host. The message is a sentence for the
+    person. *plain* is what a model or a page is told: the same for every failure behind
+    the proxy, so that nobody can find out with it what the network holds."""
+
+    def __init__(self, message: str, plain: str = ""):
+        super().__init__(message)
+        self.plain = plain or message
+
+
+class ServerNotProven(NetworkPolicyError):
+    """Behind the proxy, LocaLM cannot tell whether the server is one of the person's own
+    network. *plain* as in ``NotReached``."""
+
+    def __init__(self, message: str, plain: str):
+        super().__init__(message)
+        self.plain = plain
+
+
+def told(exc: BaseException) -> str:
+    """What a model or a page is told about *exc*. The person's sentence goes to the log
+    where the two differ."""
+    plain = getattr(exc, "plain", None)
+    if plain is None:
+        return str(exc)
+    if plain != str(exc):
+        logger.info("network: %s", exc)
+    return plain
+
+
+def _behind_proxy(host: str) -> str:
+    return f"LocaLM could not open {host} through the proxy."
+
+
+class _Route:
+    """The connections of one session to one host when a proxy is on the way (see
+    ``netpin.RoutedAdapter``). Each way is tried with its own check: the direct one dials
+    *pinned*, the addresses that may be dialled; a proxy is given the name for https,
+    whose server ``judge`` then checks, and for http one of the *looked_up* addresses."""
+
+    def __init__(self, scheme: str, host: str, ways: list, pinned: list, looked_up: list,
+                 inside_too: bool):
+        self.scheme, self.host, self.ways = scheme, host, ways
+        self.pinned, self.looked_up, self.inside_too = pinned, looked_up, inside_too
+        self._way = None
+
+    def open(self, _host: str, port: int, timeout):
+        from localm.wayout import routes, tunnel
+        failed = None
+        for way in self.ways:
+            try:
+                sock = (self._direct(port, timeout) if way.direct
+                        else self._through(way, port, timeout))
+            except tunnel.ProxySilent as exc:
+                routes.did_not_answer(way)
+                failed = failed or NotReached(str(exc))
+            except tunnel.ProxySignIn as exc:
+                raise NotReached(str(exc)) from exc
+            except tunnel.ProxyFault as exc:
+                raise NotReached(str(exc), _behind_proxy(self.host)) from exc
+            except OSError as exc:
+                failed = failed or NotReached(f"Could not connect to {self.host} ({exc}).",
+                                              f"LocaLM could not connect to {self.host}.")
+            else:
+                self._way = way
+                return sock
+        raise failed or UnresolvableHost(_not_found(self.host))
+
+    def _direct(self, port: int, timeout):
+        failed: Optional[OSError] = None
+        for address in self.pinned:
+            try:
+                return socket.create_connection((address, port), timeout)
+            except OSError as exc:
+                failed = exc
+        raise failed or OSError("its name did not resolve on this computer")
+
+    def _through(self, way, port: int, timeout):
+        from localm.wayout import tunnel
+        if self.scheme == "https":
+            return tunnel.open_tunnel(way, self.host, port, timeout)
+        failed: Optional[BaseException] = None
+        for address in self.looked_up:
+            try:
+                return tunnel.open_tunnel(way, address, port, timeout)
+            except (tunnel.ProxySilent, tunnel.ProxySignIn):
+                raise
+            except tunnel.ProxyFault as exc:
+                failed = exc
+        raise NotReached(
+            f"{self.host} has no encrypted version. Behind the proxy LocaLM cannot check where "
+            "the plain one leads, so it was not opened.", _behind_proxy(self.host)) from failed
+
+    def judge(self, sock) -> None:
+        """Raise ServerNotProven when a proxy led to *sock* and its server does not show
+        that it is the one asked for."""
+        if self._way is None or self._way.direct or self.inside_too:
+            return
+        from localm.wayout import proof
+        try:
+            proof.check(sock, self._way, self.host)
+        except proof.NotProven as exc:
+            raise ServerNotProven(str(exc), _behind_proxy(self.host)) from exc
+
+    def distrusted(self, exc: BaseException) -> None:
+        """Raise NotReached with the name of the authority when a proxy led to a server
+        whose certificate this computer does not trust; return for the direct way."""
+        if self._way is None or self._way.direct:
+            return
+        from localm.wayout import proof
+        issuer = proof.issuer_shown(self._way, self.host)
+        raise NotReached(
+            f"The connection to {self.host} through the proxy {self._way.label} is signed by "
+            f"'{issuer}', which this computer does not trust." if issuer else
+            f"The connection to {self.host} through the proxy {self._way.label} is not secure "
+            f"({exc}).", _behind_proxy(self.host)) from exc
+
+
+def _not_found(host: str) -> str:
+    return (f"Could not resolve '{host}' to an address; refusing the "
+            "request rather than connecting through an unvalidated re-resolution.")
+
+
+def _refuse_inside_name(host: str, inside_too: bool) -> None:
+    """Refuse *host*, a name only the proxy can look up, when it names something inside by
+    its form or by this computer's own domain. With *inside_too* only the names of cloud
+    secrets are refused."""
+    if host in _METADATA_NAMES:
+        raise NetworkPolicyError(_link_local_refusal(host))
+    if inside_too or _literal_ip(host) is not None:
+        return
+    from localm.wayout import system
+    if (_is_local_name_or_literal(host) or host.endswith(".svc")
+            or any(_host_matches(host, domain) for domain in system.own_domains())):
+        raise ServerNotProven(
+            f"'{host}' is a name of your own network by its form or its domain. Requests to "
+            "local/private networks are blocked (set net_allow_private true to permit them).",
+            _behind_proxy(host))
+
+
+def _routed_session(scheme: str, host: str, ways: list, pinned: list):
+    """The session to *host* when *ways* holds a proxy, or None when the way is direct
+    after all: a server at a private address the settings allow is never asked for
+    through a proxy."""
+    from localm import netpin
+    from localm.wayout import proof
+    inside_too = bool(_config().get("net_allow_private", False))
+    if any(_is_blocked_ip(ipaddress.ip_address(ip)) for ip in pinned):
+        return None
+    if not pinned:
+        _refuse_inside_name(host, inside_too)
+    return netpin.routed_session(_Route(scheme, host, ways, pinned, pinned, inside_too),
+                                 proof.tls_context())
+
+
 def _session_for(url: str, *, search_backend: bool = False,
                  ipv4_only: bool = False):
     """A ``requests.Session`` whose socket is pinned to *url*'s pre-validated
@@ -896,6 +1055,11 @@ def _session_for(url: str, *, search_backend: bool = False,
     private A record at connect time (TTL-0 DNS rebinding) would otherwise
     reach an internal service unvalidated.
 
+    When the way to *url* leads through a proxy (:mod:`localm.wayout`), the session goes
+    through it instead (``_Route``): https by name, with the server's certificate as the
+    proof, http only to an address looked up and checked here. It raises ``NotReached``
+    or ``ServerNotProven`` when it connects.
+
     *search_backend*: see :func:`check_url`. It permits a private address only
     when *url* is on the configured ``net_search_url`` origin. With *ipv4_only*
     no IPv6 address is dialled but one under ``64:ff9b::/96``, which leads to an
@@ -908,10 +1072,18 @@ def _session_for(url: str, *, search_backend: bool = False,
     if ipv4_only:
         ips = [ip for ip in ips
                if ":" not in ip or ipaddress.ip_address(ip) in _NAT64_WELL_KNOWN_NET]
+    if not exempt:
+        from localm.wayout import routes
+        try:
+            ways = routes.ways(url)
+        except routes.WayUnknown as exc:
+            raise NotReached(str(exc)) from exc
+        if any(not way.direct for way in ways):
+            session = _routed_session(parsed.scheme, host, ways, ips)
+            if session is not None:
+                return session
     if not ips:
-        raise UnresolvableHost(
-            f"Could not resolve '{parsed.hostname}' to an address; refusing the "
-            "request rather than connecting through an unvalidated re-resolution.")
+        raise UnresolvableHost(_not_found(parsed.hostname or ""))
     return netpin.pinned_session(ips)
 
 

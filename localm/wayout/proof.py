@@ -138,6 +138,26 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
     return wanted in keys
 
 
+def issuer_shown(way: Way, host: str) -> str:
+    """The name of the authority in the certificate *host* shows through *way*, "" when it
+    cannot be read. Nothing is verified and nothing is sent."""
+    from cryptography import x509
+
+    from localm.wayout.tunnel import open_tunnel
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    try:
+        with open_tunnel(way, host, 443, _LEARN_TIMEOUT_S) as plain:
+            with context.wrap_socket(plain, server_hostname=host) as sock:
+                shown = sock.getpeercert(binary_form=True)
+        issuer = x509.load_der_x509_certificate(shown or b"").issuer
+        names = issuer.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+        return " ".join(str(names[0].value if names else issuer.rfc4514_string()).split())[:80]
+    except (OSError, ValueError) as exc:
+        logger.debug("proof: the certificate of %s could not be read: %s", host, exc)
+        return ""
+
+
 def check(sock: Any, way: Way, host: str) -> None:
     """Return when the server at the other end of *sock*, a TLS connection to *host*
     through the proxy *way*, is the one asked for; else raise NotProven."""
