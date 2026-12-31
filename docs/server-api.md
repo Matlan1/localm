@@ -1788,9 +1788,10 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 `POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (else what the project says, else 40; 0 for no limit), `scope`, `dry_run`, `patch_mode`,
 `verify`, `auto_verify`, `verify_max_retries`, `language`, `toolchains`, `temperature`, `max_tokens`, `seed`, `resume`,
 `resume_checkpoint_id`, `custom_instructions`, `interactive_confirm` and `native_tools`. For another model server use `backend`
-(`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`. With `pin: false`, `model` is only
-preferred: another installed model may answer ([Which model answers](#which-model-answers)), a session that is open already keeps
-its model, and a key that may not switch models gets the loaded one.
+(`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
+
+With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
+a session that is open already keeps its model, and a key that may not switch models gets the loaded one.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).
