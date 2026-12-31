@@ -265,3 +265,10 @@ def test_a_file_changed_twice_is_judged_by_its_captured_text(project):
     agent = _agent(project)
     assert _run(agent, "write_file", path="new.py", content="def f(:\n").ok
     assert _run(agent, "patch_file", path="new.py", diff="@@ -1,1 +1,2 @@\n def f(:\n+x = 1\n").ok
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows drops a blank at the end of a name")
+def test_a_file_is_judged_by_the_name_it_gets(project):
+    agent = _agent(project)
+    result = _run(agent, "write_file", path="new.py ", content="x = (1,\n")
+    assert not result.ok and "was never closed" in result.output and agent.current_patch() == ""

@@ -3618,9 +3618,8 @@ class _ExecutionMixin:
             return None
         if call.name in ("write_file", "patch_file"):
             from ..tools.files import broken_result
-            target = (self.cwd / str(path_arg)).resolve()
-            exists = overlay.current(path_arg) is not None or target.is_file()
-            broken = broken_result(call.name, str(path_arg), target, old_text if exists else None, new_text)
+            exists = overlay.current(path_arg) is not None or (self.cwd / str(path_arg)).is_file()
+            broken = broken_result(call.name, self.cwd, str(path_arg), old_text if exists else None, new_text)
             if broken:
                 raise _CaptureRefused(broken)
         return self._capture_changes([(path_arg, new_text)])
