@@ -509,6 +509,11 @@ def test_a_session_scoped_behind_a_link_is_told_that_it_was_left_out(traced):
 
     assert "another computer: src." in listed.output
 
+    # Any folder may hold files of this scope; a link to a file is judged by its own name.
+    files_only = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg", _allowed=lambda name, folder=False: folder)
+
+    assert "package.json" not in files_only.output
+
 
 def test_a_circle_of_links_is_said_to_be_left_out(traced):
     proj, _trace = traced

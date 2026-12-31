@@ -2238,10 +2238,16 @@ def _far_note(allowed: _Allowed, cwd: Path, names: Iterable[str]) -> str:
     *cwd*, those the session may be told of. Nothing is asked about a link itself that would
     follow it."""
     in_scope = getattr(allowed, "in_scope", allowed)
+
+    def scoped(name: str) -> bool:
+        if in_scope is None:
+            return True
+        # A link that stands for a folder may hold files of the scope.
+        link = cwd / name
+        return in_scope(name, _data_guard.far_share(link.parent, cwd) is None and _data_guard.listed_as_folder(link))
+
     told = {name: _data_guard.far_share(cwd / name, cwd) for name in set(names)
-            if not _in_data(allowed, cwd, (cwd / name).parent)
-            # A link to a folder may hold files of the scope.
-            and (in_scope is None or in_scope(name, True))}
+            if not _in_data(allowed, cwd, (cwd / name).parent) and scoped(name)}
     return _data_guard.far_note((name for name, share in told.items() if share),
                                 (name for name, share in told.items() if share == ""))
 

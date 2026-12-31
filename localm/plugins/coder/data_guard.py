@@ -436,12 +436,15 @@ def far_note(names: Iterable[str], unfollowed: Iterable[str] = ()) -> str:
 _MAX_GLOB_PARTS = 100
 
 
-def _listed_as_folder(entry: os.DirEntry) -> bool:
-    """Whether the link *entry* stands for a folder, told without following it; True where the system
-    does not say."""
+def listed_as_folder(link) -> bool:
+    """Whether the link at the path *link* stands for a folder, told without following it; True where the
+    system does not say. No folder on the way to it may be a link that is not followed."""
     if os.name != "nt":
         return True
-    return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+    try:
+        return bool(os.lstat(link).st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+    except OSError:
+        return True
 
 
 def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False,
@@ -501,7 +504,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
                     continue
                 if (entry.is_symlink() or entry.is_junction()) and is_far_link(entry.path, root):
                     # A file is named by the part of the pattern that would have matched it.
-                    if not rest or _listed_as_folder(entry):
+                    if not rest or listed_as_folder(entry.path):
                         note(entry.path)
                     continue
                 if is_folder(entry) and not (like_pathlib and entry.is_symlink()):
@@ -983,8 +986,10 @@ class HiddenFilter:
     def __call__(self, path: Path) -> bool:
         full = os.path.join(str(self._cwd), str(path))
         # A link that is not followed, and what lies behind it, is judged by the folder the link stands in.
-        while far_share(full, self._cwd) is not None:
-            full = os.path.dirname(full)
+        # What is no link and lies in a folder already judged is behind none.
+        if full not in self._folders and (os.path.dirname(full) not in self._folders or _is_link(full)):
+            while far_share(full, self._cwd) is not None:
+                full = os.path.dirname(full)
         if full in self._folders or os.path.isdir(full) or _is_link(full):
             return self._folder(full)
         return self._folder(os.path.dirname(full))
