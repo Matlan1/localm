@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm.memory.compare import misses_nothing_telling, says_all
+from localm.memory.compare import misses_nothing_telling, says_more, says_the_same
 from localm.memory.wordings import same_words
 
 # (what is stored, the new sentence, whether the stored one says all of it)
@@ -64,8 +64,22 @@ PAIRS = [
 
 @pytest.mark.parametrize("stored, new, whole", PAIRS)
 def test_whether_a_stored_sentence_says_all_of_a_new_one(stored, new, whole):
-    assert says_all(stored, new) is whole
-    assert says_all(stored, stored) and says_all(new, new)
+    assert says_more(stored, new) is whole
+    assert says_the_same(stored, new) is False and says_the_same(new, new)
+
+
+@pytest.mark.parametrize("stored, new", [
+    ("User lives in Linz", "User currently lives in Linz."), ("Mila is 7", "Mila is 7 years old"),
+    ("Der Nutzer wohnt in Kiel", "Der Nutzer wohnt jetzt in Kiel"), ("Zoé a 5 ans", "Zoé a 5"),
+    ("El usuario vive en Sevilla", "El usuario vive ahora en Sevilla")])
+def test_fillers_do_not_make_a_difference(stored, new):
+    assert says_the_same(stored, new) and says_the_same(new, stored)
+
+
+@pytest.mark.parametrize("word", ["scarcely", "allegedly", "vormals", "guère", "dizque"])
+@pytest.mark.parametrize("stored, new", [("User {} eats meat", "User eats meat"), ("User eats meat {}", "User eats meat")])
+def test_a_word_no_list_knows_never_makes_two_sentences_the_same(word, stored, new):
+    assert not says_the_same(stored.format(word), new) and not says_the_same(new, stored.format(word))
 
 
 @pytest.mark.parametrize("stored, new, whole", [
@@ -80,6 +94,8 @@ def test_whether_a_stored_sentence_says_all_of_a_new_one(stored, new, whole):
     ("Ich wohne in Kiel", "Der Nutzer wohnt in Kiel", True),
     ("Ich wohne in Kiel", "Der Nutzer wohnt in Lübeck", False),
     ("Ich esse kein Fleisch", "Der Nutzer isst Fleisch", False),
+    ("Ich liebe Lena", "Der Nutzer liebt Anna", False),
+    ("Ich habe einen Hund", "Der Nutzer hat einen Dackel", True),
     ("J'habite à Lyon", "L'utilisateur habite à Lyon", True),
     ("J'habite à Lyon", "L'utilisateur habite à Lille", False),
     ("Vivo en Sevilla", "El usuario vive en Málaga", False),

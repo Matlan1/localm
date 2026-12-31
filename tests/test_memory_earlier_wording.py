@@ -71,10 +71,18 @@ def test_the_new_sentence_stands_on_top_and_the_old_one_below_it(home, decision)
     assert now.created >= before and now.last_used >= before
 
 
-def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home):
+@pytest.mark.parametrize("decision", ["UPDATE", "NO_OP"])
+def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home, decision):
     _add(home, MILA)
-    assert _learn(home, "User has a daughter named Mila who is 7 years old.")["noop"] == 1
-    assert _held(home) == {MILA: []}
+    _learn(home, "User has a daughter named Mila who is 7 years old.", decision)
+    assert _held(home) == {MILA: ["User has a daughter named Mila who is 7 years old."]}
+
+
+@pytest.mark.parametrize("stored", ["User scarcely eats meat", "User eats meat, allegedly"])
+def test_a_word_no_list_knows_costs_a_wording_too_many_and_never_the_sentence(home, stored):
+    _add(home, stored)
+    _learn(home, "User eats meat", "NO_OP")
+    assert _held(home) == {stored: ["User eats meat"]}
 
 
 def test_nothing_new_counts_only_when_no_word_is_lost(home):
@@ -144,9 +152,9 @@ def test_the_person_deletes_the_fact_while_the_model_decides(home):
     assert _held(home) == {"User lives in Munich": []}
 
 
-def test_a_fact_deleted_meanwhile_does_not_come_back_in_fewer_words(home):
-    fact = _add(home, MILA)
-    _learn(home, "User has a daughter named Mila who is 7 years old.", during=lambda: _open(home).delete(fact.id))
+def test_a_fact_deleted_meanwhile_does_not_come_back_in_the_same_words(home):
+    fact = _add(home, "User lives in Linz")
+    _learn(home, "User currently lives in Linz.", during=lambda: _open(home).delete(fact.id))
     assert _held(home) == {}
 
 

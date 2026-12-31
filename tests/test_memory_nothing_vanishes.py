@@ -7,10 +7,11 @@ from __future__ import annotations
 import json
 import random
 import re
+from collections import Counter
 
 import pytest
 
-from localm.memory import MemoryRecord, MemoryStore, run_consolidation
+from localm.memory import MemoryRecord, MemoryStore, consolidate, run_consolidation
 from localm.memory.wordings import earlier
 
 SENTENCES = [
@@ -28,7 +29,7 @@ SENTENCES = [
 ]
 NOTS = {"not", "no", "longer", "nicht", "plus", "n"}
 #: German words with a capital letter that are no names.
-NOUNS = {"nutzer", "hebamme", "rauchen", "sohn", "jahre"}
+NOUNS = {"nutzer", "rauchen", "sohn"}
 VERDICTS = ["UPDATE", "DELETE", "NO_OP", "ADD", "MAYBE"]
 
 
@@ -53,11 +54,12 @@ def _stands(sentence: str, texts: list[str]) -> bool:
 class _Run:
     """One memory with a random model and a random person; *log* tells what happened."""
 
-    def __init__(self, seed: int, root) -> None:
+    def __init__(self, seed: int, root, acts: Counter | None = None) -> None:
         self.dice, self.root, self.log = random.Random(seed), root, [f"seed {seed}"]
         self.learned: list[str] = []
         self.apart: list[tuple[str, str]] = []
         self.now = 1_800_000_000.0
+        self.acts = Counter() if acts is None else acts
 
     def store(self) -> MemoryStore:
         return MemoryStore("owner", "chat", root=self.root)
@@ -76,9 +78,9 @@ class _Run:
             text = self.dice.choice(SENTENCES)
             store.add(MemoryRecord(text=text, source="user", created=self.now, last_used=self.now))
         elif act in ("accept", "reject"):
-            for card in store.corrections()[:1]:
-                store.resolve_correction(card.id, act == "accept", now=self.now)
-                # The text that was there stays in the archive; a suggestion turned down is gone.
+            if not (cards := store.corrections()):
+                return
+            store.resolve_correction(cards[0].id, act == "accept", now=self.now)
         elif records:
             fact = self.dice.choice(records)
             text = fact.text
@@ -92,6 +94,7 @@ class _Run:
                     self.apart.append((fact.text, text))
         else:
             return
+        self.acts[act] += 1
         self.log.append(f"    the person: {act} {text if act not in ('accept', 'reject') else ''}")
         texts = _texts(self.store())
         self.learned = [s for s in self.learned if _stands(s, texts)]
@@ -123,14 +126,29 @@ def _writes(monkeypatch):
     monkeypatch.setattr("localm.memory.consolidate.writes_allowed", lambda surface: True)
 
 
-@pytest.mark.parametrize("seed", range(60))
-def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, seed):
-    run = _Run(seed, tmp_path)
-    for _ in range(14):
-        run.now += run.dice.choice([60, 86_400])
-        run.read(run.dice.sample(SENTENCES, run.dice.randint(1, 5)), again=run.dice.random() < 0.3,
-                 said_at=run.dice.choice([None, run.now]))
-        run.check()
+@pytest.mark.parametrize("block", range(6))
+def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypatch, block):
+    """10 memories of 14 passes each per block. Every kind of step has to come up in every block."""
+    steps: Counter = Counter()
+    land = consolidate._land
+
+    def counted(records, step, now, cards):
+        waiting = len(cards)
+        outcome = land(records, step, now, cards)
+        steps[step.kind, "card" if len(cards) > waiting else outcome] += 1
+        return outcome
+    monkeypatch.setattr(consolidate, "_land", counted)
+    acts: Counter = Counter()
+    for seed in range(block * 10, block * 10 + 10):
+        run = _Run(seed, tmp_path / str(seed), acts)
+        for _ in range(14):
+            run.now += run.dice.choice([60, 86_400])
+            run.read(run.dice.sample(SENTENCES, run.dice.randint(1, 5)), again=run.dice.random() < 0.3,
+                     said_at=run.dice.choice([None, run.now]))
+            run.check()
+    assert {("new", "added"), ("same", "noop"), ("changed", "updated"), ("changed", "added"), ("changed", "card"),
+            ("below", "updated")} <= steps.keys(), steps
+    assert acts.keys() >= {"delete", "edit", "both", "accept", "reject", "type"}, acts
 
 
 @pytest.mark.parametrize("seed", range(20))

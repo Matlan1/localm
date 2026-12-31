@@ -42,7 +42,7 @@ from localm.textlang import SMALL_WORDS, foreign_language, telling_words
 from localm.textnorm import strip_think
 
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
-from .compare import misses_nothing_telling, says_all
+from .compare import misses_nothing_telling, says_more, says_the_same
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import SYNTH_IMP_CAP, MemoryRecord, _new_id, synth_importance
@@ -740,7 +740,7 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
     gone, long by now, split by "Both are true", or has no room) is a fact of its own."""
     target = next((r for r in records if r.id == step.target), None)
     if step.kind in ("changed", "below"):
-        if says_all(target.text if target else step.before, step.text):
+        if says_the_same(target.text if target else step.before, step.text):
             step = step._replace(kind="same")
         elif target is None or len(target.text) > SHORT_TEXT_LEN:
             pass
@@ -750,7 +750,9 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
             return "noop"
         elif not any(r is not target and r.meta.get(SPLIT) == target.meta[SPLIT] for r in records
                      if SPLIT in target.meta):
-            if (put_below if step.kind == "below" else put_on_top)(target, step.text, now):
+            # The richer one of two sentences stays on top.
+            below = step.kind == "below" or says_more(target.text, step.text)
+            if (put_below if below else put_on_top)(target, step.text, now):
                 target.importance = min(SYNTH_IMP_CAP, max(target.importance, synth_importance(step.confidence)))
                 return "updated"
     if step.kind != "same":
@@ -829,7 +831,7 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         decision, sure = _decide(complete, text, matched.text, unread="ADD")
         if decision == "NO_OP":
             whole = (misses_nothing_telling(matched.text, text) if trusted
-                     else any(says_all(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))))
+                     else any(says_the_same(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))))
             return "same" if whole else "changed", matched, sure
         if decision != "ADD" and sure >= (SUPERSEDE_MIN_CONF if trusted else UPDATE_MIN_CONF):
             return "below" if again and earlier(matched) else "changed", matched, sure
