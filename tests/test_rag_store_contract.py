@@ -103,7 +103,6 @@ def _observe(c: Collection) -> dict:
         "vector_dim": c.vector_dim(),
         "embedding_model": c.embedding_model(),
         "embedding_model_mixed": c.embedding_model_mixed(),
-        "is_confined_to_nothing": c.is_confined_to([]),
         "queries": queries,
     }
     return json.loads(json.dumps(obs))
@@ -693,7 +692,6 @@ class TestCorruptFiles:
         assert not c.exists() and c.corrupt is False and c._chunks == []
         assert collection_names(base) == []
         assert Collection.peek_stats("kb", base) is None
-        assert Collection.confined_to("kb", ["x"], base) is None
         assert delete_collection("kb", base) is False
 
     @pytest.mark.parametrize("raw", [b"{not json", b"[1, 2]", b"\xff\xfe\x00bad"],
@@ -709,9 +707,6 @@ class TestCorruptFiles:
         assert c._meta["name"] == "kb" and "created" not in c._meta
         assert Collection.peek_stats("kb", base) is None
         assert Collection.peek_detail("kb", base) is None
-        assert Collection.confined_to("kb", [str(tmp_path)], base) is None
-        assert c.is_confined_to([str(tmp_path)]) is False
-        assert c.is_confined_to([]) is True
         c.add_uploads([])
         fixed = Collection("kb", base=base)
         assert fixed.corrupt is False and fixed._meta_unreadable is False
@@ -994,20 +989,6 @@ class TestConfinement:
         c.add_paths([allowed], policy=policy)
         assert [Path(p).name for p in c.documents()] == ["a.txt"]
 
-    def test_confined_to_reads_meta_only(self, base, folder, tmp_path):
-        c = Collection("kb", base=base).create()
-        c.add_paths([folder])
-        c.add_uploads(_uploads({"u.txt": "upload"}))
-        assert Collection.confined_to("kb", [str(folder)], base) is True
-        assert Collection.confined_to("kb", [str(folder / "sub")], base) is False
-        assert Collection.confined_to("kb", [], base) is True
-        assert c.is_confined_to([str(folder)]) is True
-        assert c.is_confined_to([str(tmp_path / "elsewhere")]) is False
-
-
-# --------------------------------------------------------------------------- #
-#  Relabel and provenance                                                     #
-# --------------------------------------------------------------------------- #
 
 class TestRelabelAndProvenance:
     def test_relabel(self, base):
@@ -1322,9 +1303,7 @@ COLLECTION_METHODS = {
     '_atomic_write': ('function', "(self, filename: 'str', content: 'str | Iterable[str]') -> 'None'"),
     '_dim_mismatch_message': ('function', "(self, new_dim: 'int') -> 'str'"),
     '_discard_rejected_vectors': ('function', "(self, why: 'str') -> 'None'"),
-    '_doc_is_host_path': ('staticmethod', "(doc_key: 'str') -> 'bool'"),
     '_docs_from_meta': ('staticmethod', "(meta: 'dict') -> 'list[dict]'"),
-    '_docs_within_roots': ('classmethod', "(doc_keys, key_roots: 'list') -> 'bool'"),
     '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None, not_indexed: 'Optional[list]' = None, keys: 'Optional[KeyRun]' = None) -> 'list[Path]'"),
     '_file_fingerprint': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_fingerprint_matches': ('staticmethod', "(coll_dir: 'Path', recorded) -> 'bool'"),
@@ -1345,7 +1324,7 @@ COLLECTION_METHODS = {
     '_rejected_vector_files': ('function', "(self) -> 'list'"),
     '_relevant': ('function', "(self, text: 'str', order: 'list[int]', index: 'BM25', cosines: 'Optional[list[float]]', conversational: 'bool', measured: 'Optional[int]' = None) -> 'list[int]'"),
     '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None, transcribe_audio_fn=None, prepared=None, scan=None, sender=None) -> 'dict'"),
-    '_resyncable_files': ('function', "(self, skipped_roots: 'list', policy: 'Optional[dict]', say: 'ProgressFn', kept: 'Optional[list]' = None) -> 'list'"),
+    '_resyncable_files': ('function', "(self, skipped_roots: 'list', policy: 'Optional[dict]', say: 'ProgressFn', kept: 'Optional[list]' = None, blocked: 'tuple' = ()) -> 'list'"),
     '_roots_from_meta': ('staticmethod', "(meta: 'dict') -> 'list'"),
     '_save': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),
     '_save_meta': ('function', "(self) -> 'None'"),
@@ -1359,14 +1338,12 @@ COLLECTION_METHODS = {
     '_write_lock': ('function', "(self, op: 'str', on_progress: 'Optional[ProgressFn]' = None)"),
     'add_paths': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None, key_files: 'bool' = False, named_keys: 'Iterable[str]' = (), known_only: 'bool' = False, sender: 'Optional[str]' = None, limited: 'bool' = False) -> 'dict'"),
     'add_uploads': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None, owner: 'bool' = True, key_files: 'bool' = False, sender: 'Optional[str]' = None, limited: 'bool' = False, may_replace: 'Optional[dict]' = None) -> 'dict'"),
-    'confined_to': ('classmethod', "(name: 'str', key_roots: 'list', base: 'Optional[Path]' = None, *, sender: 'Optional[str]' = None) -> 'Optional[bool]'"),
     'create': ('function', "(self, sender: 'Optional[str]' = None) -> 'Collection'"),
     'docs': ('function', "(self) -> 'list[dict]'"),
     'documents': ('function', "(self) -> 'list'"),
     'embedding_model': ('function', "(self) -> 'Optional[str]'"),
     'embedding_model_mixed': ('function', "(self) -> 'bool'"),
     'exists': ('function', "(self) -> 'bool'"),
-    'is_confined_to': ('function', "(self, key_roots: 'list', sender: 'Optional[str]' = None) -> 'bool'"),
     'left_out': ('function', "(self) -> 'dict'"),
     'load_and_maybe_backfill': ('classmethod', "(name: 'str', base: 'Optional[Path]' = None) -> 'Collection'"),
     'look': ('function', "(self, *, policy: 'Optional[dict]' = None, on_progress: 'Optional[ProgressFn]' = None) -> 'dict'"),

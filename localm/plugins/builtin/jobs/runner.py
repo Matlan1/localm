@@ -893,8 +893,8 @@ def _run_rag(job: Job) -> str:
     (``indexing_policy(key_roots=...)``: the global policy for the owner and for a
     key without ``rag_roots``), so it never indexes a path an interactive add by
     that key would refuse, including a root that has since fallen outside the
-    allowed folders. Only the owner's job reads key and password files again. A job whose creating key has ``rag_roots`` that do not cover
-    the collection raises PermissionError and is not run. Deletion is non-destructive by design (see
+    allowed folders; what was indexed from there stays as it is. Only the owner's job reads
+    key and password files again. Deletion is non-destructive by design (see
     ``Collection.resync``).
 
     Privacy: a collection is explicit user data and is written in every session
@@ -919,12 +919,6 @@ def _run_rag(job: Job) -> str:
         raise JobRefused(
             "The key that created this job could not be re-confirmed at run "
             "time, so the job was not run")
-    if key_roots and not Collection.confined_to(name, key_roots, sender=sender):
-        logger.warning("jobs: job %s was not run: its key's RAG folders do not "
-                       "cover collection %s", job.id, name)
-        raise JobRefused(
-            f"The key that created this job is confined to RAG folders that do "
-            f"not cover every document in '{name}', so the job was not run")
     docs = coll.documents()
     if not docs and not coll.roots() or docs and coll.hidden_from(sender).issuperset(docs):
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "
@@ -964,7 +958,8 @@ def _run_rag(job: Job) -> str:
     for kind in ("unavailable_roots", "blocked_roots"):
         result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
-    if result["roots"] and len(skipped) >= len(result["roots"]):
+    looked_at = any(result[k] for k in ("added", "updated", "skipped", "failed", "not_indexed"))
+    if result["roots"] and len(skipped) >= len(result["roots"]) and not looked_at:
         why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
                 "on the Knowledge page.") if result["unavailable_roots"] else ""
@@ -1024,9 +1019,10 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         out.append(f"{len(pruned)} document(s) removed from the index "
                    f"(file gone, or under a credential folder):")
         out.extend(f"  pruned: {name_of(p)}" for p in pruned[:10])
-    for r in result["unavailable_roots"] + result["blocked_roots"]:
-        out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} "
-                   f"(nothing under it was indexed or flagged)")
+    for kind, left in (("unavailable_roots", "nothing under it was indexed or flagged"),
+                       ("blocked_roots", "no new file was taken from it")):
+        for r in result[kind]:
+            out.append(f"skipped folder {name_of(r['root'])}: {said(r['reason'])} ({left})")
     not_indexed = told(result.get("not_indexed") or [], lambda i: i["path"])
     failed = told(result["failed"], lambda f: f["path"])
     if not_indexed:

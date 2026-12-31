@@ -47,7 +47,7 @@ test("the form shows the key, a right without a box too, and Save keeps what was
   assert.equal(p.el("key-name").value, "phone");
   assert.deepEqual(p.ticked(), ["chat", "image", "gone:plugin"]);
   assert.equal(p.el("key-expiry").value, "keep");
-  assert.deepEqual([p.el("key-create").hidden, p.el("key-owner-block").hidden], [true, true]);
+  assert.deepEqual([p.el("key-create").hidden, p.el("key-owner-block").hidden], [true, false]);
   await p.el("key-change-save").onclick();
   assert.deepEqual(p.sent(), [["PATCH", "/v1/keys/a", { name: "phone" }]]);
   assert.deepEqual([p.el("key-change-title").hidden, p.el("key-create").hidden, p.el("key-name").value], [true, false, ""]);
@@ -194,4 +194,115 @@ test("removing a key deletes what it remembered only with the box ticked", async
   };
   assert.equal(await revoke(false), "/v1/keys/a?last_key=ask");
   assert.equal(await revoke(true), "/v1/keys/a?last_key=ask&forget=true");
+});
+
+// ---- what a key reaches ----
+
+const REACH = { id: "c", name: "helper", scopes: ["rag", "coder"], can_chat: false, expires: null,
+  fs_access: "host", rag_roots: ["D:\\docs", "D:\\notes"], owner_provider_keys: true };
+
+async function openReach(key = REACH, opts = {}) {
+  const p = await open(opts);
+  p.keys.push({ ...key });
+  await p.window.refreshKeysPanel();
+  p.change(2).click();
+  const fields = () => [...p.el("key-folders-list").querySelectorAll("input")];
+  const pick = (id, value) => { p.el(id).value = value; p.el(id).onchange(); };
+  const tick = (id) => { p.el(id).checked = !p.el(id).checked; p.el(id).onchange(); };
+  const save = async () => { await p.el("key-change-save").onclick(); return p.sent().at(-1)?.[2]; };
+  return { ...p, fields, pick, tick, save, ends: () => !p.el("key-change-ends").hidden };
+}
+
+test("the form shows what the key reaches, and Save sends none of it untouched", async () => {
+  const p = await openReach();
+  assert.deepEqual([p.el("key-folders").value, p.fields().map((f) => f.value), p.el("key-files").checked, p.ends()],
+    ["own", ["D:\\docs", "D:\\notes"], true, false]);
+  const row = p.window.document.querySelectorAll("#keys-list .key-row")[2].textContent;
+  assert.match(row, /uses the folders on this computer/);
+  assert.match(row, /adds files from 2 folders/);
+  assert.deepEqual(await p.save(), { name: "helper" });
+});
+
+test("fewer folders, no files and no provider keys are sent, and the form says that what runs ends", async () => {
+  for (const [act, sent] of [
+    [(p) => p.el("key-folders-list").querySelector(".pathlist-rm").click(), null],
+    [(p) => p.tick("key-files"), { fs_access: "none" }]]) {
+    const p = await openReach();
+    act(p);
+    // A folder less still leaves the key confined to a part of what it had.
+    assert.equal(p.ends(), true);
+    assert.deepEqual(await p.save(), { name: "helper",
+      ...(sent || { rag_roots: ["D:\\notes"], rag_roots_before: REACH.rag_roots }) });
+  }
+});
+
+test("a folder above ends nothing, the general rule in place of its own folders does", async () => {
+  const p = await openReach({ ...REACH, rag_roots: ["D:\\docs\\sub"] });
+  const [field] = p.fields();
+  for (const [folder, ends] of [["D:/docs", false], ["D:\\doc", true], ["D:\\docs\\sub\\", false]]) {
+    field.value = folder;
+    field.dispatchEvent(new p.window.Event("input"));
+    assert.equal(p.ends(), ends, folder);
+  }
+  p.pick("key-folders", "general");
+  assert.deepEqual([p.ends(), p.el("key-folders-list").hidden], [true, true]);
+  assert.deepEqual(await p.save(), { name: "helper", rag_roots: [], rag_roots_before: ["D:\\docs\\sub"] });
+});
+
+test("a folder taken away meanwhile leaves the open form too", async () => {
+  const p = await openReach();
+  p.el("key-name").value = "typed";
+  p.keys[2] = { ...p.keys[2], rag_roots: ["D:\\docs"] };
+  await p.window.refreshKeysPanel();
+  assert.deepEqual([p.fields().map((f) => f.value), p.el("key-name").value], [["D:\\docs"], "typed"]);
+});
+
+test("only these folders with none is not saved", async () => {
+  const p = await openReach({ ...REACH, rag_roots: [] });
+  assert.equal(p.el("key-folders").value, "general");
+  p.pick("key-folders", "own");
+  assert.equal(p.el("key-folders-list").hidden, false);
+  assert.equal(await p.save(), undefined);
+  assert.equal(p.el("key-change-title").hidden, false, "the form stays open");
+});
+
+test("the folders are there for Knowledge only, and nothing of it for an admin key", async () => {
+  const p = await openReach();
+  const shown = () => ["key-folders-block", "key-folders-adds", "key-files-block"].map((id) => !p.el(id).closest("[hidden]"));
+  assert.deepEqual(shown(), [true, false, true]);
+  p.box("rag").click();
+  assert.deepEqual(shown(), [false, false, true]);
+  p.box("rag:add").click();
+  p.pick("key-folders", "general");
+  assert.deepEqual(shown(), [true, true, true]);
+  p.box("admin").click();
+  assert.deepEqual(shown(), [false, false, false]);
+});
+
+test("a device that is not the owner's is offered none of it", async () => {
+  const p = await open({ isOwner: false });
+  p.box("rag").click();
+  assert.deepEqual([p.el("key-folders-block").hidden, p.el("key-files-block").hidden], [true, true]);
+});
+
+test("a new key is made with what the form lets it reach", async () => {
+  const p = await open();
+  p.el("key-name").value = "new";
+  p.box("rag").click();
+  p.el("key-folders").value = "own";
+  p.el("key-folders").onchange();
+  p.window.pickDirectory = async () => "D:\\docs";
+  runScript(p.window, "pickDirectory = async () => 'D:\\\\docs';");
+  await p.el("key-folders-list").querySelector(".pathlist-add").onclick();
+  p.el("key-files").checked = true;
+  await p.el("key-create").onclick();
+  const made = p.all.find(([m, u]) => m === "POST" && u === "/v1/keys")[2];
+  assert.deepEqual([made.rag_roots, made.fs_access, made.owner_provider_keys], [["D:\\docs"], "host", undefined]);
+});
+
+test("a new language draws the folder list in it and keeps the folders", async () => {
+  const p = await openReach();
+  runScript(p.window, "setLanguageReloadOpen(true); document.dispatchEvent(new CustomEvent('localm:language', { detail: {} }));");
+  assert.deepEqual(p.fields().map((f) => f.value), ["D:\\docs", "D:\\notes"]);
+  assert.equal(p.el("key-folders-list").querySelectorAll(".pathlist-add").length, 1);
 });

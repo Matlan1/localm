@@ -228,11 +228,10 @@ An API key can be limited to folders of its own:
 localm key create dashboard --scope rag --rag-root /srv/docs/manuals --rag-root /srv/docs/public
 ```
 
-These folders replace the rule above for that key. The key then:
+On the page this is **Folders for Knowledge** under **Settings > Security > Keys & devices**, also for a key that exists.
 
-- can index only from these folders,
-- does not see a collection that holds a document from anywhere else, and gets `403` if it names one,
-- gets the same answer for a scheduled re-sync of such a collection.
+These folders replace the rule above for that key: it can add files only from them, and its re-sync or repair reads only files in
+them. They hide no collection. Who may use one is chosen under [Access to a collection](#access-to-a-collection).
 
 Files the key uploads do not come from a folder, so they are not limited by this. The owner key is never limited.
 

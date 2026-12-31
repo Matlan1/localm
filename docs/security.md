@@ -128,7 +128,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `image`, `video`, `music` | Generate media |
 | `voice`, `tts` | Speech to text, text to speech |
 | `web` | Search the web and read pages through this computer |
-| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection), unless the key is limited to [folders of its own](rag.md#per-key-folder-scoping). Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
+| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection). A key can be limited to [folders of its own](rag.md#per-key-folder-scoping) to add files from. Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
 | `rag:add` | Search Knowledge, upload documents and make collections. Changes, replaces and removes only what this key added; a file whose name is taken goes in under another name. It adds folders of this computer only when it has [its own](rag.md#per-key-folder-scoping). |
 | `rag:search` | Search Knowledge, nothing else |
 | `memory` | Read and change its own memory, separate from yours |
@@ -161,7 +161,7 @@ A plain `coder` key has these limits:
 
 ### Which files a key can reach
 
-Only a key created with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
+Only a key with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
 
 - browse folders on this computer,
 - add a model from a path here, look for ComfyUI models, or download one into ComfyUI,
@@ -189,7 +189,7 @@ Some features read or write files by their own rules:
 ### Your Claude and OpenAI keys
 
 Only you can use the Claude and OpenAI keys you saved. To let another key spend them, also one with `admin`, tick **May use my Claude
-and OpenAI keys** when you create it, or add `--allow-owner-provider-keys`. This cannot be changed later.
+and OpenAI keys** for that key, or use `--allow-owner-provider-keys` with `localm key create` or `localm key change`.
 
 - People with their own LocaLM key can save their own Claude or OpenAI key on the Coder page. It is used only for their work, before
   yours, and is deleted when their LocaLM key ends. If that fails, LocaLM says so.

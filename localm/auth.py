@@ -1345,8 +1345,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     the key; None (default) never expires.
 
     *owner_provider_keys* True lets this key's coder sessions and jobs use the
-    owner's Claude and OpenAI keys (``may_use_owner_provider_keys``). It is set
-    here and nowhere else. Callers must only pass True for the owner, or for an
+    owner's Claude and OpenAI keys (``may_use_owner_provider_keys``). Callers must only pass True for the owner, or for an
     admin key that has the permission itself.
 
     *memory*: "own", or "owner" for the owner's (:func:`memory_of`). Callers must
@@ -1514,24 +1513,28 @@ class LastAdminKey(KeyChangeConflict):
 
 def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list] = None,
                scopes_before: Optional[list] = None, expires: Any = UNCHANGED,
-               memory: Optional[str] = None,
-               allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
+               memory: Optional[str] = None, fs_access: Optional[str] = None,
+               rag_roots: Optional[list] = None, rag_roots_before: Optional[list] = None,
+               owner_provider_keys: Optional[bool] = None, allow_privileged: bool = False, plugin_scopes=(), last_admin_ok: bool = False,
                problems: Optional[list] = None, by: Optional[str] = None) -> Optional[dict]:
-    """Change the name, the scopes, the expiry (epoch seconds, None for never) or the
-    *memory* ("own" or "owner", :func:`memory_of`) of the named key *key_id*; what is not
-    given stays. Returns ``{"id", "name", "scopes",
+    """Change the name, the scopes, the expiry (epoch seconds, None for never), the
+    *memory* ("own" or "owner", :func:`memory_of`), the reach to the files of this computer
+    (*fs_access*, "none" or "host"), the folders for Knowledge (*rag_roots*, [] for the
+    general rule) or the use of the owner's Claude and OpenAI keys (*owner_provider_keys*)
+    of the named key *key_id*; what is not given stays. Returns ``{"id", "name", "scopes",
     "can_chat", "expires"}``, or None when there is no such key.
 
     Counts from the next request on, also in browsers signed in with the key. What runs
-    under it ends when it lost a right other than ``chat``: its record counts that
-    (:func:`cuts_at_start`).
+    under it ends when it lost a right other than ``chat`` or reaches less than before: its
+    record counts that (:func:`cuts_at_start`).
 
     The caller checks that the owner or an admin key asks. Nothing is written on a
     ValueError (an empty name, a scope the key does not have yet and nobody knows, an
-    expiry that is over), on a PermissionError (a privileged scope the key does not have
-    yet, without *allow_privileged*), on :class:`LastAdminKey` (unless *last_admin_ok*),
-    on :class:`KeyChangeConflict` when the key does not hold just *scopes_before* (when
-    given), and on ConfigUnreadable. *problems*, *by*: ``_edit_key``."""
+    expiry that is over, a *fs_access* or a folder that is none), on a PermissionError (a
+    privileged scope the key does not have yet, without *allow_privileged*; the use of the
+    owner's keys, when *by* may not use them itself), on :class:`LastAdminKey` (unless *last_admin_ok*),
+    on :class:`KeyChangeConflict` when the key does not hold just *scopes_before* or has not
+    just the folders *rag_roots_before* (when given), and on ConfigUnreadable. *problems*, *by*: ``_edit_key``."""
     from localm import scopes as S
 
     def admins(records: list) -> int:
@@ -1540,9 +1543,13 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
         return 2 if any(r.get("expires") is None for r in live) else min(1, len(live))
 
     def edit(record: dict, records: list) -> None:
-        had = admins(records)
+        had, before = admins(records), dict(record)
         if scopes_before is not None and set(scopes_before) != set(record.get("scopes", [])):
             raise KeyChangeConflict("What this key may do was changed meanwhile. Nothing was "
+                                    "saved.")
+        if rag_roots_before is not None and (
+                norm_rag_roots(rag_roots_before) != norm_rag_roots(record.get("rag_roots"))):
+            raise KeyChangeConflict("The folders of this key were changed meanwhile. Nothing was "
                                     "saved.")
         if name is not None:
             if not name.strip():
@@ -1570,6 +1577,23 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
             record["memory"] = "owner"
         elif memory is not None:
             record.pop("memory", None)
+        if fs_access is not None:
+            if fs_access not in ("none", "host"):
+                raise ValueError("The reach to the files of this computer is \"none\" or \"host\".")
+            record["fs_access"] = fs_access
+        if rag_roots is not None:
+            if any(not isinstance(r, str) or not r.strip() or r != _printable(r) for r in rag_roots):
+                raise ValueError("A folder for Knowledge is empty or holds a character that cannot "
+                                 "be saved.")
+            record["rag_roots"] = norm_rag_roots(rag_roots)
+        if owner_provider_keys is not None:
+            asker = next((r for r in records if by is not None and r.get("hash") == by), None)
+            if owner_provider_keys and asker is not None and asker.get("owner_provider_keys") is not True:
+                raise PermissionError("Only the owner, or an admin key that may use them itself, can "
+                                      "let a key use the owner's Claude and OpenAI keys.")
+            record["owner_provider_keys"] = owner_provider_keys
+        if _reaches_less(before, record) and _cuts(record) == _cuts(before):
+            record["cuts"] = _cuts(record) + 1
         if admins(records) < had and not last_admin_ok and not _owner_key_present():
             raise LastAdminKey("There is no owner key, and no other admin key lasts as long as "
                                "this one. Without it nobody could manage this LocaLM over the page.")
@@ -1578,6 +1602,22 @@ def change_key(key_id: str, *, name: Optional[str] = None, scopes: Optional[list
     return record and {"id": key_id, "name": _printable(str(record.get("name") or "")),
                        "scopes": S.normalize(record.get("scopes", [])),
                        "can_chat": can_chat(record.get("scopes", [])), "expires": record.get("expires")}
+
+
+def _reaches_less(before: dict, now: dict) -> bool:
+    """Whether a key with the record *now* reaches less of this computer's files, of the
+    folders for Knowledge or of the owner's provider keys than with *before*. Other folders
+    are less unless each it had is one of the new ones or lies in one; so is the general
+    rule in place of folders of its own, and the other way round."""
+    had, has = _grant_of(before), _grant_of(now)
+
+    def kept(folder: str) -> bool:
+        path = os.path.join(os.path.normcase(folder), "")
+        return any(path.startswith(os.path.join(os.path.normcase(new), "")) for new in has.rag_roots)
+
+    return (had.fs_access != "none" and has.fs_access == "none"
+            or had.rag_roots != has.rag_roots and not (had.rag_roots and all(map(kept, had.rag_roots)))
+            or before.get("owner_provider_keys") is True and now.get("owner_provider_keys") is not True)
 
 
 def _cuts(record: dict) -> int:
