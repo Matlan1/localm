@@ -144,6 +144,9 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
     ("PUT", "/api/coder/provider-keys/{provider}"): _needs(api_key="hello"),
     ("POST", "/api/copy"): _needs(source="used-model", destination="copied"),
     ("POST", "/api/models/alias"): _needs(model="used-model", alias="nick"),
+    ("POST", "/api/models/remove"): Row(
+        "The loaded model is refused, so one that is not loaded is removed.",
+        send={"model": "used-voice"}),
     ("POST", "/api/models/type"): _needs(model="used-model", model_type="llm"),
     ("POST", "/api/memory/back"): _needs(id="0" * 16, kind="semantic", text="hello"),
     ("POST", "/api/pairing/qr"): _needs(key="$key"),
@@ -383,7 +386,7 @@ def _hub_reply(url, sent):
     return json.dumps([{"id": f"hello/hello{sent}", "downloads": 1, "tags": []}]).encode()
 
 
-def _stand_ins(monkeypatch, project):
+def _stand_ins(monkeypatch, project, marks):
     """Stand-ins for what this test may not run or reach."""
     monkeypatch.setattr(engine_module, "create_backend", lambda path, **kwargs: _Model())
     monkeypatch.setattr(embedder, "get_embedder", lambda **kwargs: SimpleNamespace(
@@ -430,7 +433,9 @@ def _stand_ins(monkeypatch, project):
 
     monkeypatch.setattr(selfclient, "self_request", self_request)
     monkeypatch.setattr(hs, "_gpu_coord",
-                        {"instance_id": "here", "port": 8642, "root_dir": str(project)})
+                        {"instance_id": "here", "port": 8642,
+                         "root_dir": str(project.parent / marks("server folder"))})
+    monkeypatch.setattr(discover, "_HEAD_FACTS", type(discover._HEAD_FACTS)())
 
 
 @pytest.fixture
@@ -469,7 +474,7 @@ def install(tmp_path, monkeypatch):
         'scope = "spare"\nregister = "plug"\n', encoding="utf-8")
     (spare / "plug.py").write_text("def register(*args, **kwargs):\n    return None\n",
                                    encoding="utf-8")
-    _stand_ins(monkeypatch, project)
+    _stand_ins(monkeypatch, project, marks)
 
     config.ensure_dirs()
     manager = PluginManager(app=None)
