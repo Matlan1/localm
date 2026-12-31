@@ -443,6 +443,12 @@ def test_a_quote_behind_a_number_begins_a_literal_before_c23_and_cpp14(tmp_path,
     assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, False)
 
 
+def test_a_share_on_a_computer_named_by_its_address_is_found(tmp_path):
+    source = _BY_NUMBER % ("1'0", "\\\\10.0.0.1\\share\\x.h")
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == {"\\\\10.0.0.1\\share"}
+
+
 def test_a_name_with_a_dollar_sign_is_no_number(tmp_path):
     source = _BY_NUMBER % ("$1'x'", "\\\\host\\share\\x.h")
 
