@@ -82,9 +82,10 @@ def test_the_task_of_a_line_that_is_not_read_is_the_task(tmp_path, monkeypatch):
     assert _run(args, tmp_path, monkeypatch, {"coder_mode": "privacy"}) == ["rotate the secret key"]
 
 
+@pytest.mark.parametrize("flag", ["--yes=1", "--help=1"])
 @pytest.mark.parametrize("own_mode, asked, cleaned", [("full", "privacy", 1), ("privacy", "full", 0)])
-def test_the_mode_behind_a_flag_with_a_value_counts(own_mode, asked, cleaned, tmp_path, monkeypatch):
-    args = ["--yes=1", "--mode", asked, "the task"]
+def test_the_mode_behind_a_flag_with_a_value_counts(flag, own_mode, asked, cleaned, tmp_path, monkeypatch):
+    args = [flag, "--mode", asked, "the task"]
 
     assert len(_run(args, tmp_path, monkeypatch, {"coder_mode": own_mode})) == cleaned
 

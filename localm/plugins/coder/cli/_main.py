@@ -151,7 +151,7 @@ def _as_typed(command: click.Command, args: list) -> dict[str, str]:
     out, and all of them when it cannot read the line."""
     ctx = click.Context(command, resilient_parsing=True, ignore_unknown_options=True)
     # click reads nothing behind a flag that was given a value, so the value is taken off.
-    flags = {name for param in command.params if isinstance(param, click.Option) and param.is_flag for name in param.opts}
+    flags = {name for param in command.get_params(ctx) if isinstance(param, click.Option) and param.is_flag for name in param.opts}
     args = [arg.partition("=")[0] if arg.partition("=")[0] in flags else arg for arg in args]
     try:
         read = command.make_parser(ctx).parse_args(args=args)[0]
