@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -512,7 +513,7 @@ def _as_before(home):
 
 def _started_again():
     """What a process knows of the places is gone; the file is read again."""
-    for known in (places._left, models_folder._known, models_folder._refused):
+    for known in (places._left, models_folder._known, models_folder._unread, models_folder._refused):
         known.clear()
 
 
@@ -844,7 +845,8 @@ def test_a_list_of_places_that_cannot_be_read_now_opens_nothing(home, monkeypatc
         m.setattr(models_folder, "_read", lambda h: None)
         os.utime(new / models_folder.FILE, ns=(1, 1))
         assert _listed("shared", key) == {"note.txt"}, "what this process knew"
-        models_folder._known.clear()
+        for known in (models_folder._known, models_folder._unread):
+            known.clear()
         assert _listed("shared", key) == {"note.txt"}, "what the copy beside it says"
 
 
@@ -893,3 +895,60 @@ def test_a_key_that_has_nothing_there_costs_no_look_at_each_document(home, monke
     docs = Collection("shared")._meta["docs"]
     assert leftout._own_localm(docs, plain) == set() and not asked
     assert {Path(s).name for s in leftout._own_localm(docs, setter)} == {"u.txt"} and asked
+
+
+@pytest.mark.parametrize("how", ["rename", "copy"])
+def test_a_chat_that_a_key_added_with_an_older_version_shows_the_place(home, monkeypatch, how):
+    key, other = _key(["rag"]), _key(["rag"])
+    (home / "registry.json").write_text("{}", encoding="utf-8")
+    _add("theirs", home / "chats")
+    path = Collection("theirs").dir / "meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    for entry in meta["docs"].values():
+        entry["by"] = key
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    _as_before(home)
+    _move(home, monkeypatch, how)
+    assert not Collection.is_there_for("theirs", other) and not Collection.is_there_for("theirs", key)
+
+
+def test_places_that_the_file_lost_are_written_again(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    new = _move(home, monkeypatch)
+    assert _listed("shared", key) == {"note.txt"}
+    (new / "chats" / "c1.json").write_text("Something about zirconium, and more of it.", encoding="utf-8")
+    for name in (models_folder.FILE, models_folder.FILE + ".bak"):
+        (new / name).write_text("{", encoding="utf-8")
+    assert _listed("shared", key) == {"note.txt"} and _kept(new) == {str(home): "", str(new): ""}
+
+
+def test_a_file_that_cannot_be_read_is_not_tried_for_each_document(home, monkeypatch):
+    _add("shared", home)
+    _started_again()
+    tried = []
+    monkeypatch.setattr(models_folder, "_read", lambda h: tried.append(h))
+    assert _listed("shared", _key(["rag"])) == {"note.txt"} and len(tried) == 1
+    monkeypatch.setattr(models_folder, "_READ_PAUSE_S", 0)
+    models_folder.places(home)
+    assert len(tried) == 2
+
+
+def test_threads_that_keep_places_at_once_lose_none(home, monkeypatch):
+    models_folder.add_places(home, {str(home): ""})
+    _started_again()
+    real = models_folder._read
+
+    def slowly(folder):
+        kept = real(folder)
+        time.sleep(0.05)
+        return kept
+    monkeypatch.setattr(models_folder, "_read", slowly)
+    ways = [str(home.parent / f"way{n}") for n in range(6)]
+    threads = [threading.Thread(target=models_folder.add_places, args=(home, {way: ""})) for way in ways]
+    threads += [threading.Thread(target=models_folder.places, args=(home,)) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert set(models_folder.places(home)) == set(_kept(home)) == {str(home), *ways}

@@ -177,9 +177,13 @@ def was_data_folder(folder: str) -> bool:
 # ---------------------------------------------------------------- where it has been
 
 # By data folder: the places known in this process, which stay known when the file cannot be
-# read, with the state of the file they were read from; and when a write was refused last.
+# read, with the state of the file they were read from; when a read failed last; and when a
+# write was refused last. The first two under the lock, which is never held during a write.
 _known: dict[str, tuple[dict, tuple]] = {}
+_unread: dict[str, float] = {}
 _refused: dict[str, float] = {}
+_KNOWN_LOCK = threading.Lock()
+_READ_PAUSE_S = 5
 _PAUSE_S = 60
 
 
@@ -200,42 +204,65 @@ def _as_places(kept: Optional[dict]) -> dict:
             } if isinstance(found, dict) else {}
 
 
+def _within(since: dict, home: str, seconds: float) -> bool:
+    return time.monotonic() < since.get(home, float("-inf")) + seconds
+
+
 def places(home) -> dict:
     """``{path: ""}`` of each path the data folder *home* has or had, and ``{path: name}`` of
     each folder that its entry *name* is or was a link to. What was known once in this process
-    stays known, also while the file cannot be read."""
-    known, seen = _known.get(str(home), ({}, ()))
-    try:
-        st = os.stat(os.path.join(home, FILE))
-        now = st.st_mtime_ns, st.st_size
-    except OSError:
-        return known
-    if now != seen:
+    stays known, also while the file cannot be read, which is tried again after some seconds;
+    when the file does not hold it any more, it is written again."""
+    home, lost = str(home), False
+    with _KNOWN_LOCK:
+        known, seen = _known.get(home, ({}, ()))
+        try:
+            st = os.stat(os.path.join(home, FILE))
+            now = st.st_mtime_ns, st.st_size
+        except OSError:
+            return known
+        if now == seen or _within(_unread, home, _READ_PAUSE_S):
+            return known
         kept = _read(Path(home))
         if kept is None:
+            _unread[home] = time.monotonic()
             kept, now = read_json_state(Path(home) / (FILE + ".bak"), dict)[0], ()
+        else:
+            lost = not known.keys() <= _as_places(kept).keys()
         known = {**known, **_as_places(kept if isinstance(kept, dict) else None)}
-        _known[str(home)] = known, now
+        _known[home] = known, now
+    if lost:
+        _write_places(home, known)
     return known
+
+
+def _write_places(home: str, known: dict) -> None:
+    """Add *known* to the places in the file. When that is refused, which is logged, it is not
+    tried again for a minute."""
+    if _within(_refused, home, _PAUSE_S):
+        return
+    try:
+        _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **known}))
+    except OSError as e:
+        _refused[home] = time.monotonic()
+        logger.info("could not keep where the data folder has been: %s", e.strerror or type(e).__name__)
 
 
 def add_places(home, found: dict) -> None:
     """Keep *found* (``{path: inside}``, see ``places``) for the data folder *home*, those
     that are not known yet. When they cannot be written they are known while this process runs,
-    which is logged, and written with the next ones, a minute later at the earliest."""
-    known = places(home)
-    texts = {place_text(p) for p in known}
-    new = {str(p): inside for p, inside in found.items() if place_text(p) and place_text(p) not in texts}
-    if not new:
-        return
-    _known[str(home)] = {**known, **new}, _known.get(str(home), ({}, ()))[1]
-    if time.monotonic() < _refused.get(str(home), float("-inf")) + _PAUSE_S:
-        return
-    try:
-        _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **places(home)}))
-    except OSError as e:
-        _refused[str(home)] = time.monotonic()
-        logger.info("could not keep where the data folder has been: %s", e.strerror or type(e).__name__)
+    and written with the next ones."""
+    home = str(home)
+    places(home)
+    with _KNOWN_LOCK:
+        known, seen = _known.get(home, ({}, ()))
+        texts = {place_text(p) for p in known}
+        new = {str(p): inside for p, inside in found.items() if place_text(p) and place_text(p) not in texts}
+        if not new:
+            return
+        known = {**known, **new}
+        _known[home] = known, seen
+    _write_places(home, known)
 
 
 def former_parts(path, home, known: Optional[dict] = None) -> tuple:
