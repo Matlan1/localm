@@ -472,7 +472,8 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
     """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
     and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
     is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
-    ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder. Without
+    ``Path.glob`` does: names starting with a dot count, ``**`` enters no symlinked folder, and a pattern of
+    dots alone is a ValueError. Without
     *recursive*, ``**`` matches as ``*`` does. A path is listed once. ``**`` does not
     enter a folder below *base* whose name is in *prune*; its path is added to *pruned*. ``**`` looks into
     each folder once, under its own path before a link to it: what is found there is not listed again under
@@ -485,6 +486,8 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
     parts = re.split(r"[\\/]", str(pattern))
     if len(parts) > _MAX_GLOB_PARTS:
         raise RecursionError(f"a pattern of more than {_MAX_GLOB_PARTS} parts is not walked")
+    if like_pathlib and not any(part.strip(".") for part in parts):
+        raise ValueError(f"the pattern {pattern!r} names a folder and no files")
     found: list[str] = []
     entered: set[tuple] = set()
     links: list[tuple[str, list[str]]] = []         # local links to folders, for after the folders themselves
