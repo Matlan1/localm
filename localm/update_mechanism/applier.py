@@ -1063,14 +1063,15 @@ def read_result(updates: Path) -> Optional[dict]:
 
 
 def failed_uv_output(updates: Path) -> str:
-    """What uv printed when the last update failed (:func:`read_result`), under the line
-    that says when and how that update ended; "" when it succeeded, when uv was not what
-    failed and when no update is recorded."""
+    """What uv printed when the last update failed (:func:`read_result`), under a line with
+    the time, the two versions and the state of that update; "" when it succeeded, when uv
+    was not what failed and when no update is recorded."""
     last = read_result(updates)
     if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
         return ""
     ended = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last.get("at") or 0)))
-    return f"{ended} {last.get('note')}\n{last['output']}"
+    head = f"{ended} update from {last.get('from')} to {last.get('to')}: {last.get('state')}"
+    return f"{head}\n{last['output']}"
 
 
 def _at_terminal() -> bool:

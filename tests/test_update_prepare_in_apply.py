@@ -222,6 +222,7 @@ def test_what_uv_printed_reaches_the_owners_bug_report(tmp_path, monkeypatch):
 
     shown = _section(owners)
     assert "Resolved 3 packages" in shown and "last line" in shown, owners
+    assert "update from 1 to 2: old" in shown and "was not started" not in shown, shown
     assert "pw-secret" not in shown and os.path.expanduser("~") not in shown, shown
     assert "Resolved 3 packages" not in without_log + others
 
