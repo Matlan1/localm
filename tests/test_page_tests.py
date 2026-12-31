@@ -136,6 +136,15 @@ def test_the_tag_of_an_element_is_no_name_of_the_page(needs, pt, made):
     assert "tag" in needs({PAGES + "models.js": (before, called)}, tests)
 
 
+def test_a_class_that_changes_needs_the_tests_that_look_for_it(needs):
+    before = MODELS.replace("  showModels(await r.json());", '  showModels(await r.json(), el("button", "wide model-row-del"));')
+    tests = {**TESTS, "tests-js/class.test.mjs": 'box.querySelector("button.model-row-del").click();'}
+    renamed = before.replace("model-row-del", "model-row-remove")
+    assert needs({PAGES + "models.js": (before, renamed)}, tests) == {"models", "i18n", "class"}
+    kept = before.replace("wide model", "small model")
+    assert needs({PAGES + "models.js": (before, kept)}, tests) == {"models", "i18n"}
+
+
 def test_a_changed_comment_needs_only_the_test_of_the_script(needs):
     assert needs({PAGES + "models.js": (MODELS, "// Models.\n" + MODELS)}) == {"models", "i18n"}
 
