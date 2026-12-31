@@ -16,6 +16,8 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -57,7 +59,7 @@ def write_schema(out: Path) -> int:
     """Write the schema to *out* and return the number of paths it documents."""
     schema = build_schema()
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(schema, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    save_text(out, json.dumps(schema, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return len(schema["paths"])
 
 

@@ -96,6 +96,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import ci_runner_files  # noqa: E402
+from save_whole import save_text  # noqa: E402
 DEFAULT_BASELINE = REPO / "scripts" / "mutation_baseline.json"
 DEFAULT_MUTANTS_DIR = REPO / "mutants"
 SCHEMA_VERSION = 2
@@ -808,7 +809,7 @@ def main(argv: list[str]) -> int:
         proposed = propose_baseline(results, baseline, modules)
         out = args.out or args.baseline
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(proposed, indent=2, ensure_ascii=False) + "\n",
+        save_text(out, json.dumps(proposed, indent=2, ensure_ascii=False) + "\n",
                        encoding="utf-8")
         print(f"Wrote {out}")
         if out.resolve() == args.baseline.resolve():

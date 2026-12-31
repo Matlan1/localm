@@ -45,6 +45,8 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 MASTER = "origin/master"
@@ -453,7 +455,7 @@ def main(argv: list[str]) -> int:
         print(f"::error::tests since: {e if isinstance(e, Refused) else f'{type(e).__name__}: {e}'}")
         return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(result), encoding="utf-8")
+    save_text(args.out, json.dumps(result), encoding="utf-8")
     if "since" in result:
         said = (f"tests are narrowed to the changes since {result['since']}, plus {len(result['also'])} test "
                 "file(s) that failed there or did not finish")

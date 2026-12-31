@@ -87,6 +87,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 PASS, FAIL, INCONCLUSIVE = "PASS", "FAIL", "INCONCLUSIVE"
 
@@ -146,7 +148,7 @@ def _load_receipt(path: Path, tag: str, commit: str) -> dict | None:
 def _save_receipt(path: Path, receipt: dict) -> None:
     receipt["written_at"] = _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(receipt, indent=2, default=str), encoding="utf-8")
+    save_text(path, json.dumps(receipt, indent=2, default=str), encoding="utf-8")
 
 
 def _set_check(receipt: dict, name: str, verdict: str, why: str, **extra) -> None:

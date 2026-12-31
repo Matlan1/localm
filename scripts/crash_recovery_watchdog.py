@@ -228,10 +228,12 @@ def write_exit_record(crash_dir: Path, instance_id: str, *, pid: int,
     and never blocks the relaunch."""
     try:
         crash_dir.mkdir(parents=True, exist_ok=True)
-        exit_record_path(crash_dir, instance_id).write_text(
-            json.dumps({"pid": pid, "exit_code": exit_code,
-                        "watched_for_s": round(watched_for_s, 1)}),
-            encoding="utf-8")
+        record = exit_record_path(crash_dir, instance_id)
+        temp = record.with_name(f"{record.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps({"pid": pid, "exit_code": exit_code,
+                                    "watched_for_s": round(watched_for_s, 1)}),
+                        encoding="utf-8")
+        os.replace(temp, record)
     except OSError as e:
         _log(log_path, f"could not write the exit record: {e}")
 

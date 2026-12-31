@@ -70,6 +70,8 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 # Several patterns embed real non-ASCII characters (CJK ranges, fullwidth
 # punctuation), and the default Windows console codepage cannot encode them -
@@ -713,7 +715,7 @@ def main() -> int:
     # Written before the summary print below: the report is the durable
     # artifact and must survive even if console rendering hits a problem.
     if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=1, ensure_ascii=False),
+        save_text(Path(args.out), json.dumps(report, indent=1, ensure_ascii=False),
                                   encoding="utf-8")
         print(f"full report: {args.out}", file=sys.stderr)
 

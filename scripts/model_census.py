@@ -65,6 +65,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 MODEL_FILE_SUFFIXES = (".gguf", ".safetensors", ".pth", ".pt", ".ckpt", ".bin", ".onnx",
                        ".sft", ".llamafile")
@@ -537,8 +539,7 @@ def make_home(work_dir: Path) -> Path:
     """A fresh throwaway LOCALM_HOME under *work_dir* whose config.json turns
     off the update check and bug-report uploads."""
     home = Path(tempfile.mkdtemp(prefix="census-home-", dir=work_dir))
-    (home / "config.json").write_text(
-        json.dumps({"update_url": "", "bugreport_upload_url": ""}), encoding="utf-8")
+    save_text((home / "config.json"), json.dumps({"update_url": "", "bugreport_upload_url": ""}), encoding="utf-8")
     return home
 
 
@@ -879,7 +880,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print_table(rows)
     failing = [r for r in rows if r.verdict not in ("PASS", "-")]
     if args.json:
-        args.json.write_text(json.dumps(rows_json(rows, info), indent=2), encoding="utf-8")
+        save_text(args.json, json.dumps(rows_json(rows, info), indent=2), encoding="utf-8")
     if args.metadata_only:
         print(f"metadata only, nothing registered: {len(failing)} undetermined")
     else:
