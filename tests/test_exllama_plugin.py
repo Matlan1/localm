@@ -443,6 +443,10 @@ FAKES = {
                     seed=seed, stop=list(stop_conditions or []), sampling=sampling)
     ''',
     "exllamav3/__init__.py": '''
+        import json
+        import types
+        from pathlib import Path
+
         from _fake_exl import Generator as _Gen, Job, log
 
         class Config:
@@ -451,11 +455,14 @@ FAKES = {
                 log("v3_config", path=d)
                 config = Config()
                 config.directory = d
+                read = json.loads((Path(d) / "config.json").read_text(encoding="utf-8"))
+                config.rope_settings = types.SimpleNamespace(rope_scaling=read.get("rope_scaling"))
                 return config
 
         class Model:
             @staticmethod
             def from_config(c):
+                log("v3_model", rope_scaling=c.rope_settings.rope_scaling)
                 return Model()
 
             def load(self, device=None, **kw):
@@ -587,6 +594,21 @@ class TestWorkerInProcess:
         w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3", device="auto")
         assert {"event": "v3_load", "device": None} in fakes.events()
         assert w.resolved_device.startswith("cuda") and w.resolved_device != "auto"
+
+    @pytest.mark.parametrize("fmt, quant", [("exl2", EXL2_QUANT), ("exl3", EXL3_QUANT)])
+    @pytest.mark.parametrize("scaling, kept", [
+        ({"type": "dynamic", "factor": 4.0}, None),
+        ({"rope_type": "dynamic", "factor": 4.0}, None),
+        ({"type": "linear", "factor": 4.0}, {"type": "linear", "factor": 4.0}),
+        (None, None),
+    ])
+    def test_dynamic_rope_scaling_is_dropped_and_other_scaling_kept(
+            self, tmp_path, fakes, added, fmt, quant, scaling, kept):
+        d = _model_dir(tmp_path / "m", quant)
+        config = json.loads((d / "config.json").read_text(encoding="utf-8"))
+        (d / "config.json").write_text(json.dumps({**config, "rope_scaling": scaling}), encoding="utf-8")
+        _worker(d, fmt)
+        assert {"event": "v3_model", "rope_scaling": kept} in fakes.events()
 
     def test_exl2_loads_through_exllamav3_with_the_layer_and_families_added(self, tmp_path, fakes, added):
         w = _worker(_model_dir(tmp_path / "m", EXL2_QUANT), "exl2", cache_tokens=4096, device="cuda:1")

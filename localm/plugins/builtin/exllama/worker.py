@@ -136,6 +136,16 @@ def _require_family(model_path: str, known, added: dict, format_name: str) -> No
             raise refusal(f"Llava with a {kind} text model", False)
 
 
+def _drop_dynamic_rope(config) -> None:
+    """Take rope scaling of the type "dynamic" out of the ExLlamaV3 *config*, which has no such type. It
+    changes nothing up to ``max_position_embeddings``, which ``backend.cache_tokens_for`` keeps the
+    context to."""
+    rope = getattr(config, "rope_settings", None)
+    scaling = getattr(rope, "rope_scaling", None) or {}
+    if scaling.get("rope_type", scaling.get("type")) == "dynamic":
+        rope.rope_scaling = None
+
+
 class _V3Runtime:
     """ExLlamaV3, with what the plugin adds to it for EXL2 folders."""
 
@@ -154,6 +164,7 @@ class _V3Runtime:
             added = families.FAMILIES
         _require_family(model_path, get_architectures(), added, fmt)
         self.config = Config.from_directory(model_path)
+        _drop_dynamic_rope(self.config)
         self.model = Model.from_config(self.config)
         self.cache = Cache(self.model, max_num_tokens=cache_tokens)
         if device:
