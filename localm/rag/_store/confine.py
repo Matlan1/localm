@@ -6,7 +6,7 @@ from __future__ import annotations
 import functools
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from localm.pathsafe import (is_mapped_network_drive, is_unc_or_device_path,
                              resolve_keeping_mapped_drive)
@@ -88,11 +88,8 @@ def is_localm_file(path) -> bool:
 
 def _is_senders_own(path, policy: dict) -> bool:
     """Whether the localm file *path* (``is_localm_file``) is one the key of *policy* may
-    add: in a folder the key was given that is itself such an entry or lies in one, a file
-    of a gallery that this key made, or one in ``uploads`` for a key that may upload and
-    delete there. Never a copy an update keeps."""
-    from localm import auth, scopes
-    from localm.media import gallery, paths
+    add: in a folder the key was given that is itself such an entry or lies in one, or one
+    ``own_file`` of *policy* names. Never a copy an update keeps."""
     from localm.models_folder import in_data_copy
     parts = _data_entry(path)
     if not parts or in_data_copy("/".join(parts)):
@@ -100,18 +97,8 @@ def _is_senders_own(path, policy: dict) -> bool:
     if policy.get("key_scoped") and any(_data_entry(r) and below(path, r) is not None
                                         for r in policy.get("allowed", [])):
         return True
-    sender = policy.get("sender")
-    if not sender or len(parts) != 2:
-        return False
-    if parts[0] == paths.UPLOADS_DIR_NAME:
-        grant = auth.grant_for_key_hash(sender)
-        return grant is not None and scopes.grants(grant.scopes, scopes.CONFIG_WRITE)
-    kind = {paths.IMAGE_DIR_NAME: "image", paths.VIDEO_DIR_NAME: "video",
-            paths.MUSIC_DIR_NAME: "music"}.get(parts[0])
-    try:
-        return kind is not None and gallery.owner_of(kind, parts[1]) == sender
-    except gallery.GalleryIndexUnreadable:
-        return False
+    own_file = policy.get("own_file")
+    return own_file is not None and own_file(parts)
 
 
 def in_index_dir(p) -> bool:
@@ -160,7 +147,8 @@ def by_owner(policy: Optional[dict]) -> bool:
 
 def indexing_policy(cfg: Optional[dict] = None,
                     key_roots: Optional[list] = None, *,
-                    owner: bool = False, sender: Optional[str] = None) -> dict:
+                    owner: bool = False,
+                    own_file: Optional[Callable[[tuple], bool]] = None) -> dict:
     """The current RAG indexing confinement policy, read from config.
 
     ``mode`` is ``whitelist`` (index only your home folder, the working directory,
@@ -183,7 +171,8 @@ def indexing_policy(cfg: Optional[dict] = None,
 
     *owner* marks the caller as the owner (``caller_is_operator``), who may name
     a key or password file; for any other caller such a file is refused, and so is one
-    localm wrote for itself unless it is that of the key *sender* (``principal_id``).
+    localm wrote for itself, unless *own_file* says that it is the caller's own; it gets the
+    parts of the file's path below the data folder (``media.gallery.own_data_file``).
     """
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
@@ -207,7 +196,7 @@ def indexing_policy(cfg: Optional[dict] = None,
             except (OSError, ValueError):
                 continue
         return {"mode": "whitelist", "allowed": resolved, "denied": [],
-                "key_scoped": True, "sender": sender,
+                "key_scoped": True, "own_file": own_file,
                 "allow_network_drives": bool(cfg.get("allow_network_drives", True))}
     mode = cfg.get("rag_indexing_mode", "whitelist")
     if mode not in _INDEX_MODES:
@@ -234,7 +223,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode, **({"owner": True} if owner else {}), "sender": sender,
+    return {"mode": mode, **({"owner": True} if owner else {}), "own_file": own_file,
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.

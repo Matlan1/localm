@@ -900,6 +900,7 @@ def _run_rag(job: Job) -> str:
     Privacy: a collection is explicit user data and is written in every session
     mode; this path adds no session trace of its own."""
     from localm.rag import Collection, CollectionLockedError, NotThere
+    from localm.media.gallery import own_data_file
     from localm.rag.store import indexing_policy, may_use
 
     name = (job.collection or "").strip()
@@ -946,7 +947,8 @@ def _run_rag(job: Job) -> str:
     owner = _created_by_owner(job)
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots, owner=owner, sender=sender),
+                             policy=indexing_policy(key_roots=key_roots, owner=owner,
+                                                    own_file=own_data_file(sender)),
                              on_progress=_progress, sender=sender)
     except NotThere as e:
         raise JobError(none) from e

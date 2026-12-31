@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from localm import auth, runtime_location
+from localm.media.gallery import own_data_file
 from localm.models_folder import DATA_DIRS
 from localm.rag._store.leftout import only_owner_is_told
 from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
@@ -48,7 +49,7 @@ def _policy(folder, **kw):
 
 
 def _add(name, home, sender=None, roots=None):
-    policy = _policy(home, owner=sender is None, sender=sender, key_roots=roots)
+    policy = _policy(home, owner=sender is None, own_file=own_data_file(sender), key_roots=roots)
     collection = Collection(name)
     result = collection.add_paths(roots or [str(home)], policy=policy, sender=sender)
     return collection, result
@@ -75,13 +76,13 @@ def test_a_key_that_names_one_is_refused(home):
     key = _key(["rag"])
     for rel in FILES:
         with pytest.raises(ConfinementError) as refused:
-            confine_index_path(home / rel, _policy(home, sender=key))
+            confine_index_path(home / rel, _policy(home, own_file=own_data_file(key)))
         assert refused.value.reason == "secret_file", rel
 
 
 @pytest.mark.parametrize("name", sorted(DATA_DIRS - {"models"}))
 def test_every_folder_localm_makes_is_closed_and_another_is_not(home, name):
-    policy = _policy(home, sender=_key(["rag"]))
+    policy = _policy(home, own_file=own_data_file(_key(["rag"])))
     for folder, open_ in ((name, False), (f"{name} of mine", True)):
         path = home / folder / "inside" / "x.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
