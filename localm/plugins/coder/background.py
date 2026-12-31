@@ -399,6 +399,11 @@ class BackgroundJob:
             target=self._watch, name=f"bgjob-{self.id}", daemon=True)
         self._watcher.start()
 
+    def _has_left(self) -> bool:
+        """Whether something it started still runs, asked when no stop is under way."""
+        with self._lock:
+            return bool(self.left)
+
     def _watch(self) -> None:
         """Record the end of the job, then follow what it left running."""
         ended = 0.0
@@ -416,9 +421,9 @@ class BackgroundJob:
                     self._finish("done", self._result_for(value))
             if self.state == "running":
                 time.sleep(_POLL_INTERVAL)
-        while self.left:
+        while self._has_left():
             time.sleep(_LEFT_INTERVAL)
-            if not self.left:
+            if not self._has_left():
                 break
             found = self._find_left(False) or self._find_left()
             with self._lock:

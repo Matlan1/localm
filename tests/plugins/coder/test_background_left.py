@@ -647,3 +647,19 @@ def test_the_watcher_of_a_job_stopped_meanwhile_does_not_look_again(monkeypatch)
     monkeypatch.setattr(bg, "time", SimpleNamespace(sleep=lambda _seconds: setattr(job, "left", 0), monotonic=time.monotonic))
     job._watch()
     assert looks == []
+
+
+def test_the_watcher_goes_on_when_a_stop_finds_something_at_last(monkeypatch):
+    """While a stop looks, nothing may count as left for a moment: the watcher waits for its end."""
+    job, looks, asleep = bg.BackgroundJob("left"), [], threading.Event()
+    job.state, job.left = "done", 1
+    job._find_left = lambda search=True: looks.append(search) or setattr(job, "left", 0) or []
+    monkeypatch.setattr(bg, "time", SimpleNamespace(sleep=lambda _seconds: asleep.set() or time.sleep(0.05), monotonic=time.monotonic))
+    watcher = threading.Thread(target=job._watch)
+    with job._lock:
+        job.left = 0
+        watcher.start()
+        time.sleep(0.2)
+        job.left = 1
+    watcher.join(10)
+    assert asleep.is_set() and looks and not watcher.is_alive()
