@@ -578,11 +578,12 @@ def test_each_question_of_a_key_finds_the_place_first(home, monkeypatch, ask):
 
 
 def test_a_way_is_kept_when_a_file_is_read_over_it(home, monkeypatch):
-    from localm.rag._store import confine
+    from localm.rag._store import confine, indexing
     places.learn_places()
     way = home.parent / "way"
     _link_folder(way, home)
-    monkeypatch.setattr(confine, "resolve_keeping_mapped_drive", Path)
+    for module in (confine, indexing):
+        monkeypatch.setattr(module, "resolve_keeping_mapped_drive", Path)
     _add("shared", way / "chats")
     assert Collection("shared").documents() == [str(way / "chats" / "c1.json")]
     assert _kept(home) == {str(home): "", str(way): ""}
