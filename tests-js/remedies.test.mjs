@@ -678,6 +678,6 @@ for (const lang of Object.keys(LANGS)) {
     assert.ok(said.includes("small") && !said.includes("HTTP"));
     assert.equal(lang === "en" || said !== text, true);
     assert.equal(p.pageText(text), said);
-    assert.equal(p.pageText(`HTTP 409 error from http://127.0.0.1:8642/v1/chat/completions: ${text}`), said);
+    assert.equal(p.pageText(`CoderServerError: HTTP 409 error from http://127.0.0.1:8642/v1/chat/completions: ${text}`), said);
   });
 }

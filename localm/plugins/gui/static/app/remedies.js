@@ -1434,7 +1434,7 @@ export const REMEDIES = {
   ],
   "answers": [
     { "to": "said.notAnswering", "says": [
-      "HTTP 409 error from {any}: '{name}' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request.",
+      "CoderServerError: HTTP 409 error from {any}: '{name}' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request.",
       "'{name}' does not answer now: it is not loaded in this LocaLM, and no other LocaLM answers with it. Nothing was loaded for this request."] },
     { "to": "said.noFsAccess", "says": [
       "This key does not have host filesystem access"] },
