@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""When a model says that a sentence is nothing new: which words of it have to stand in the store."""
+
+from __future__ import annotations
+
+import pytest
+
+from localm.memory.compare import misses_nothing_telling, says_all
+from localm.memory.wordings import same_words
+
+# (what is stored, the new sentence, whether the stored one says all of it)
+PAIRS = [
+    # English
+    ("User has a daughter named Mila who is 7 and allergic to hazelnuts", "User has a daughter named Mila who is 7 years old.", True),
+    ("User lives in Linz, Austria (moved from Graz last month).", "User currently lives in Linz", True),
+    ("User's workshop has four employees and closes on Mondays", "User's workshop closes on Mondays", True),
+    ("User prefers short answers and metric units", "User prefers metric units", True),
+    ("User lives in Linz", "User lives in Linz in Austria", False),
+    ("User lives in Berlin", "User lives in Bern", False),
+    ("User has a cat", "User has a dog", False),
+    ("Mila is 7", "Mila is 8", False),
+    ("User programs in C++", "User programs in C", False),
+    ("User programs in C", "User programs in C#", False),
+    ("User keeps it at -5 degrees", "User keeps it at 5 degrees", False),
+    ("User gets 5% off", "User gets 5 off", False),
+    ("User no longer eats meat", "User eats meat", False),
+    ("User eats meat", "User no longer eats meat", False),
+    ("User doesn't like coriander", "User likes coriander", False),
+    ("User does not like coriander", "User does like coriander", False),
+    ("User used to live in Rome", "User does live in Rome", False),
+    ("User only drinks tea", "User drinks tea", False),
+    ("User's wife is a nurse", "User is a nurse", False),
+    ("User has a brother who lives in Oslo", "User lives in Oslo", False),
+    ("Anna is Tarek's sister", "Tarek is Anna's sister", False),
+    ("Mila is allergic to nuts, Tim is not", "Tim is allergic to nuts, Mila is not", False),
+    ("Tom owes Ben 20 euros", "Ben owes Tom 20 euros", False),
+    # German
+    ("Der Nutzer arbeitet als Hebamme in Kiel.", "Der Nutzer arbeitet als Hebamme", True),
+    ("Der Nutzer spielt seit zwölf Jahren Cello in einem Orchester.", "Der Nutzer spielt Cello", True),
+    ("Der Nutzer isst kein Fleisch", "Der Nutzer isst Fleisch", False),
+    ("Der Nutzer isst Fleisch", "Der Nutzer isst kein Fleisch", False),
+    ("Der Nutzer hört mit dem Rauchen auf", "Der Nutzer hört mit dem Rauchen", False),
+    ("Der Nutzer fängt mit dem Rauchen an", "Der Nutzer hört mit dem Rauchen auf", False),
+    ("Der Nutzer zieht nach Kiel um", "Der Nutzer zieht nach Kiel", False),
+    ("Der Nutzer gibt die Wohnung ab", "Der Nutzer gibt die Wohnung zurück", False),
+    ("Der Nutzer nimmt ab", "Der Nutzer nimmt zu", False),
+    ("Die Frau des Nutzers ist Ärztin", "Der Nutzer ist Ärztin", False),
+    ("Der Nutzer war früher Bäcker", "Der Nutzer war Bäcker", False),
+    ("Anna liebt Tarek", "Tarek liebt Anna", False),
+    # French
+    ("L'utilisateur habite à Lyon avec ses deux enfants", "L'utilisateur habite à Lyon", True),
+    ("L'utilisateur ne mange plus de viande", "L'utilisateur mange de la viande", False),
+    ("L'utilisateur n'aime pas le café", "L'utilisateur aime le café", False),
+    ("L'utilisateur habite à Lyon", "L'utilisateur habite à Lille", False),
+    ("La sœur de Zoé s'appelle Luce", "La sœur de Luce s'appelle Zoé", False),
+    # Spanish
+    ("El usuario tiene un perro llamado Toby", "El usuario tiene un perro", True),
+    ("El usuario ya no vive en Sevilla", "El usuario vive en Sevilla", False),
+    ("El usuario no come carne", "El usuario come carne", False),
+    ("El usuario vive en Sevilla", "El usuario vive en Málaga", False),
+    ("Ana es la hermana de Luis", "Luis es la hermana de Ana", False),
+]
+
+
+@pytest.mark.parametrize("stored, new, whole", PAIRS)
+def test_whether_a_stored_sentence_says_all_of_a_new_one(stored, new, whole):
+    assert says_all(stored, new) is whole
+    assert says_all(stored, stored) and says_all(new, new)
+
+
+@pytest.mark.parametrize("stored, new, whole", [
+    ("I'm allergic to nuts", "User is allergic to nuts", True),
+    ("I don't like coriander", "User does not like coriander", True),
+    ("I live in Linz", "User lives in Linz in Austria", False),
+    ("I have 2 cats", "User has 3 cats", False),
+    ("I don't eat meat", "User eats meat", False),
+    ("I eat meat", "User does not eat meat", False),
+    ("Ich wohne in Kiel", "Der Nutzer wohnt in Kiel", True),
+    ("Ich wohne in Kiel", "Der Nutzer wohnt in Lübeck", False),
+    ("Ich esse kein Fleisch", "Der Nutzer isst Fleisch", False),
+    ("J'habite à Lyon", "L'utilisateur habite à Lille", False),
+    ("Vivo en Sevilla", "El usuario vive en Málaga", False),
+])
+def test_numbers_names_and_nots_have_to_stand_in_a_typed_fact(stored, new, whole):
+    assert misses_nothing_telling(stored, new) is whole
+
+
+@pytest.mark.parametrize("one, other, same", [
+    ("The user lives in Bern.", "User lives in Bern", True), ("User lives in Bern", "User lives in Berlin", False),
+    ("User programs in C", "User programs in C++", False), ("at 5 degrees", "at -5 degrees", False),
+    ("It costs 5 \u20ac", "It costs 5 $", False), ("3-5 people", "3 - 5 people", True), ("Anna loves Tom", "Tom loves Anna", False),
+])
+def test_the_same_words(one, other, same):
+    assert same_words(one, other) is same

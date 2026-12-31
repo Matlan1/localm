@@ -274,10 +274,11 @@ const putBack = (w, gone) => once(w, async () => {
 
 const answer = (w, suggestion, accept) => once(w, async () => {
   try {
-    await askMemory("POST", `/corrections/${encodeURIComponent(suggestion.id)}/${accept ? "accept" : "reject"}`);
+    await askMemory("POST", `/corrections/${encodeURIComponent(suggestion.id)}/${accept ? "accept" : "reject"}`,
+      accept ? { base: suggestion.target_text || null } : undefined);
     say(w, "");
   } catch (e) {
-    say(w, t("memory.updateFailed", { message: e.message }), true);
+    say(w, e.status === 409 && accept ? t("memory.window.changedSince") : t("memory.updateFailed", { message: e.message }), true);
   }
   await reload(w);
 });
@@ -553,6 +554,30 @@ function add(w) {
   box.ta.focus();
 }
 
+/** Lets the earlier wording *text* of the memory *item* be a memory of its own again. */
+const bothTrue = (w, item, text) => once(w, async () => {
+  try {
+    await askMemory("POST", `/${encodeURIComponent(item.id)}/both`, { text });
+    say(w, "");
+  } catch (e) {
+    say(w, t("memory.updateFailed", { message: e.message }), true);
+  }
+  await reload(w);
+  show(w, item.id);
+});
+
+/** The earlier wordings of the memory *item*, the newest first, each with its button. */
+function earlierNode(w, item) {
+  const box = el("div", "mem-earlier");
+  for (const { text } of item.earlier) {
+    const one = el("div", "mem-earlier-one");
+    one.append(el("div", "mem-earlier-text", text));
+    if (memory.writable) one.append(other(t("memory.window.bothTrue"), () => bothTrue(w, item, text), "both"));
+    box.append(one);
+  }
+  return box;
+}
+
 function memoryNode(w, item) {
   const row = el("div", "mem-row");
   row.dataset.id = item.id;
@@ -572,7 +597,18 @@ function memoryNode(w, item) {
       more.setAttribute("aria-expanded", String(whole));
       line.append(" ", more);
     }
+    const earlier = item.earlier || [], open = w.past.has(item.id);
+    if (earlier.length) {
+      const past = button(t("memory.window.earlier"), "btn-secondary mem-link mem-past", () => {
+        if (open) w.past.delete(item.id); else w.past.add(item.id);
+        draw(w);
+      }, "earlier");
+      past.setAttribute("aria-expanded", String(open));
+      past.append(iconEl("chevron-right"));
+      line.append(" ", past);
+    }
     side.append(line);
+    if (open && earlier.length) side.append(earlierNode(w, item));
     if (memory.writable) actions.append(quiet(t("memory.window.edit"), () => edit(w, item), "edit"));
     if (w.deleting !== item.id) {
       actions.append(quiet(t("memory.window.delete"), () => remove(w, item), "delete"));
@@ -756,7 +792,7 @@ export async function openMemoryModal() {
   }
   const w = win = {
     root: el("div", "mem-window"), body: null, noteNode: null, told: "", bad: false, read, closed: false,
-    boxes: new Map(), deleted: [], whole: new Set(), fresh: new Set(), ownWords: new Set(),
+    boxes: new Map(), deleted: [], whole: new Set(), past: new Set(), fresh: new Set(), ownWords: new Set(),
     deleting: "", asking: "", leaving: false, changing: false,
   };
   putUp(w);

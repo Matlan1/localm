@@ -32,6 +32,12 @@ test("F11: parseMemoryHeader returns null when absent or unparseable", () => {
   assert.equal(window.parseMemoryHeader(headerResp({ degrade: "x" })), null);
 });
 
+test("the chip names the earlier wordings the model got", () => {
+  const { window } = loadApp({});
+  const chip = window.buildMemoryChip({ n: 1, degrade: null, items: [{ id: "a", text: "User lives in Munich", earlier: [{ text: "User lives in Berlin" }] }] });
+  assert.match(chip.title, /- User lives in Munich\n {2}Earlier: User lives in Berlin/);
+});
+
 test("F11: buildMemoryChip shows count + facts + degrade reason and opens the modal", async () => {
   const { window } = loadApp({});
   const chip = window.buildMemoryChip({

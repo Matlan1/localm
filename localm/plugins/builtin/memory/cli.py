@@ -162,9 +162,10 @@ def _short(text: str, limit: int = 72) -> str:
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
 def memory_list(show_all: bool, as_json: bool) -> None:
     """What localm has remembered about you."""
+    from localm.memory.wordings import told
     records = _store().all()
     if as_json:
-        click.echo(_json.dumps([r.to_dict() for r in records], indent=2))
+        click.echo(_json.dumps([{**r.to_dict(), "earlier": told(r)} for r in records], indent=2))
         return
     if not records:
         click.echo("Nothing remembered yet. Outside privacy mode localm saves "
@@ -174,6 +175,8 @@ def memory_list(show_all: bool, as_json: bool) -> None:
     click.echo(f"{len(records)} remembered fact(s):")
     for r in records:
         _safe_echo(f"  {r.id}  [{r.kind}] {_short(r.text)}")
+        for past in told(r):
+            _safe_echo(f"      earlier: {_short(past['text'])}")
         if show_all:
             click.echo(f"      importance {r.importance} - used {r.uses}x - "
                        f"created {_age(r.created)} - source {r.source or '?'}")
@@ -186,7 +189,10 @@ def memory_show(mem_id: str) -> None:
     rec = _store().get(mem_id)
     if rec is None:
         _fail(f"No memory with id {mem_id}.")
+    from localm.memory.wordings import told
     _safe_echo(rec.text)
+    for past in told(rec):
+        _safe_echo(f"earlier: {past['text']}")
     click.echo("")
     click.echo(f"id         {rec.id}")
     click.echo(f"kind       {rec.kind}")
@@ -407,6 +413,17 @@ def _resolve(correction_id: str, accept: bool) -> None:
               "read just now. Nothing was changed. `localm memory corrections` "
               "lists what is pending; run with LOCALM_DEBUG=1 to see which it "
               "was.")
+    if done["status"] == "changed":
+        _fail(f"Did not accept {correction_id}: the fact was changed since the suggestion was made. "
+              "Nothing was changed. `localm memory corrections` shows what it says now.")
+    if done["status"] == "archive_failed":
+        _fail(f"Did not accept {correction_id}: the old text could not be archived. Nothing was changed.")
+    if done["status"] == "target_gone":
+        _fail(f"Did not resolve {correction_id}: the fact it is about is no longer there.")
+    if done["status"] == "added":
+        click.echo(f"Accepted {correction_id}. The fact it was about is a long text by now and stays; "
+                   "the suggestion was saved as a fact of its own.")
+        return
     click.echo(("Accepted " if accept else "Rejected ") + correction_id + ".")
 
 

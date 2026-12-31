@@ -12,11 +12,15 @@ here is unit-testable without a model.
 Guardrails - localm runs small local models, and session text is UNTRUSTED (a
 message can try to launder an instruction into memory):
   - hardened prompts: session text is DATA, never instructions to follow.
-  - a synth candidate may NEVER overwrite or delete a user-typed ("source=user")
-    memory  -> downgraded to NO_OP.
-  - prefer ADD over UPDATE when the model is unsure (confidence < 0.7).
+  - no stored sentence is overwritten: a learned fact that changed keeps what it said
+    before as an earlier wording (wordings.py), a user-typed ("source=user") one gets a
+    suggestion the user answers.
+  - a new sentence that cannot go where the model put it is a fact of its own: the model
+    is unsure (confidence < 0.7), or the fact was deleted, edited or split meanwhile.
+  - "nothing new" from the model counts only when no word of the sentence would be lost
+    (compare.py).
   - synth importance is capped (SYNTH_IMP_CAP); only user-confirmed facts reach 1.0.
-  - near-duplicates short-circuit to NO_OP deterministically (no LLM call).
+  - a sentence with the same words as a stored one is not asked about (no LLM call).
   - idempotent: same input + deterministic ``complete`` (temperature 0) -> same
     ChangeSet; all changes applied in ONE atomic batch (crash-safe).
   - the whole loop is gated on ``writes_allowed(surface)`` at entry, before each
@@ -31,18 +35,20 @@ import json
 import re
 import time
 from difflib import SequenceMatcher
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 from localm.cancellation import Cancelled
 from localm.textlang import SMALL_WORDS, foreign_language, telling_words
 from localm.textnorm import strip_think
 
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
+from .compare import misses_nothing_telling, says_all
 from .corrections import PendingCorrection
 from .gating import writes_allowed
-from .record import MemoryRecord
+from .record import SYNTH_IMP_CAP, MemoryRecord, _new_id, synth_importance
 from .longtext import SHORT_TEXT_LEN
 from .store import N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
+from .wordings import SPLIT, earlier, put_below, put_on_top, same_words
 
 Complete = Callable[[str], str]
 EmbedFn = Callable[[list[str]], list[list[float]]]
@@ -50,20 +56,16 @@ EmbedFn = Callable[[list[str]], list[list[float]]]
 MAX_CANDIDATES = 20         # cap facts per run (a noisy/hostile session can't flood)
 CONFIDENCE_FLOOR = 0.5      # discard low-confidence extractions (hallucinations)
 DEDUP_RATIO = 0.85          # candidates this similar collapse to one
-NEAR_DUP_RATIO = 0.90       # candidate ~= existing, same words -> NO_OP without an LLM call
 # Textual similarity (difflib ratio) below this -> treat as a new fact (ADD),
 # above -> ask the model ADD/UPDATE/DELETE/NO_OP. Set at 0.7, not lower: short
 # facts share a "User ..." stem that inflates the ratio, so a lower gate sends
 # genuinely-distinct facts to the LLM. True updates and dups overlap well above
 # 0.7 lexically anyway.
 MATCH_THRESHOLD = 0.7
-UPDATE_MIN_CONF = 0.7       # below this, an UPDATE is downgraded to ADD (keep both)
-# A synth candidate may never silently rewrite a TRUSTED (user/import) fact. At or
-# above this decide confidence, the contradiction is surfaced as a PENDING
-# CORRECTION for the user to accept/reject instead of being dropped to a silent
-# NO_OP; below it, it is ignored.
+UPDATE_MIN_CONF = 0.7       # below this, an UPDATE or DELETE is downgraded to ADD (keep both)
+# From this confidence on, a sentence that contradicts a TRUSTED (user/import) fact is a
+# suggestion the user answers; below it, it is a fact of its own.
 SUPERSEDE_MIN_CONF = 0.7
-SYNTH_IMP_CAP = 0.85        # synth memories never reach user-confirmed importance
 # Semantic-match gate: when the lexical ratio is below MATCH_THRESHOLD but
 # an embedder is present, a candidate whose cosine to an existing record clears
 # this still goes to the ADD/UPDATE/DELETE decision, so a PARAPHRASED
@@ -407,20 +409,9 @@ def _single_facts(raw: str) -> Optional[list]:
     return found or None
 
 
-#: Words that change nothing about what a fact says.
-_ARTICLES = frozenset("the a an der die das den dem ein eine einen einem einer le la les un une el los las una".split())
-
-
-def _same_words(one: str, other: str) -> bool:
-    """Whether two facts have the same words in the same order, whatever their case,
-    punctuation and articles: "lives in Bern" and "lives in Berlin" do not."""
-    first, second = ([w for w in re.findall(r"\w+", text.lower()) if w not in _ARTICLES] for text in (one, other))
-    return first == second
-
-
 def _is_dup(text: str, existing: list[str], ratio: float = DEDUP_RATIO) -> bool:
     lo = text.lower()
-    return any(_same_words(text, e) and SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
+    return any(same_words(text, e) and SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
 
 
 _EPISODE_PROMPT = (
@@ -578,15 +569,16 @@ def _decide(complete: Complete, candidate: str, existing: str, unread: str = "NO
     return decision, conf
 
 
-def _synth_importance(confidence: float) -> float:
-    return min(SYNTH_IMP_CAP, max(0.3, confidence))
-
-
 def run_consolidation(store: MemoryStore, session_text: str, complete: Complete, *,
                       embed_fn: Optional[EmbedFn] = None, surface: str = "chat",
                       max_candidates: int = MAX_CANDIDATES,
-                      now: Optional[float] = None) -> dict:
+                      now: Optional[float] = None, again: bool = False,
+                      said_at: Optional[float] = None) -> dict:
     """Extract facts from *session_text* and fold them into *store*.
+
+    *said_at* is the time (seconds since 1970) after which all of *session_text* was said, None
+    when that is not known; with *again* it is read once more. An earlier wording of a fact
+    that comes again takes its place on top only when it was said after the fact changed.
 
     Gated on ``writes_allowed(surface)`` at entry, before each model call and right
     before the write; in privacy mode ``complete`` is never called and nothing is
@@ -600,23 +592,22 @@ def run_consolidation(store: MemoryStore, session_text: str, complete: Complete,
     The ADD/UPDATE/DELETE decision loop makes potentially many slow LLM calls
     (``_decide()`` per candidate), so it does NOT hold the namespace lock: a
     snapshot of ``store.all()`` is taken under a brief lock, decided against
-    off-lock (``_decide_changeset``), and the resulting deltas are merged by record
-    id onto a fresh under-lock reload (``_merge_changeset``) before the final
-    ``store.replace()``. A write another thread committed during the lock-free
+    off-lock (``_decide_changeset``), and the resulting steps are carried out on a
+    fresh under-lock reload (``_land``) before the final ``store.replace()``. A write another thread committed during the lock-free
     decide window therefore survives, instead of being discarded by a
     stale-snapshot whole-namespace replace."""
     counts = {"status": "ok", "added": 0, "updated": 0, "deleted": 0, "noop": 0,
               "proposed": 0}
     try:
         return _consolidate(store, session_text, complete, embed_fn, surface,
-                            max_candidates, now, counts)
+                            max_candidates, now, counts, again, said_at)
     except _WritesForbidden:
         return {**dict.fromkeys(counts, 0), "status": "skipped", "reason": "privacy"}
 
 
 def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
                  embed_fn: Optional[EmbedFn], surface: str, max_candidates: int,
-                 now: Optional[float], counts: dict) -> dict:
+                 now: Optional[float], counts: dict, again: bool, said_at: Optional[float]) -> dict:
     """run_consolidation once its result shape *counts* is made. Raises
     _WritesForbidden, with nothing written, when the mode forbids writes."""
     def require_writes() -> None:
@@ -660,54 +651,51 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
     # thread and both CONSTRUCTS a store (MemoryStore.__init__ locks) and recall()s
     # (locks again), so holding this lock across the slow decide loop freezes the
     # whole event loop for the consolidation's duration. Snapshot under a brief
-    # lock, then decide against that snapshot with NO lock held, recording deltas
-    # by record id.
+    # lock, then decide against that snapshot with NO lock held, recording steps
+    # that name the records by id.
     with store.lock():
         store._load()
         snapshot = store.all()
-    snapshot_ids = {r.id for r in snapshot}
     try:
-        working, updated_ids, proposals = _decide_changeset(
+        working, steps = _decide_changeset(
             store, snapshot, candidates, gated, embed_fn=embed_fn, now=now,
-            counts=counts, require_writes=require_writes)
+            require_writes=require_writes, again=again, said_at=said_at)
     except ConsolidationModelError as e:
-        return _model_failed({**counts, "added": 0, "updated": 0, "deleted": 0,
-                              "noop": 0}, e)
+        return _model_failed(counts, e)
     require_writes()
-    if updated_ids or store.lacks_vector(working):
-        if isinstance(embed_fn, DeferredEmbed):
-            embed_fn.ensure()
-        embed_fn = store.embed_ahead(embed_fn, store.texts_to_embed(working, updated_ids))
-    else:
-        embed_fn = None
-    # APPLY UNDER LOCK (brief, no LLM): reload fresh and MERGE the decided deltas by
-    # id onto the CURRENT on-disk state, so a write another thread committed during
-    # the lock-free decide window survives instead of being clobbered by a
-    # stale-snapshot whole-namespace replace(). The lock is held only for the fast
-    # reload + merge + save, never across an LLM call.
+    texts = store.texts_to_embed(working)
+    if texts and isinstance(embed_fn, DeferredEmbed):
+        embed_fn.ensure()
+    embed_fn = store.embed_ahead(embed_fn, texts) if texts else None
+    # APPLY UNDER LOCK (brief, no LLM): reload fresh and carry the steps out on the
+    # CURRENT on-disk state, so a write another thread committed during the lock-free
+    # decide window survives instead of being clobbered by a stale-snapshot
+    # whole-namespace replace(). The lock is held only for the fast reload + steps +
+    # save, never across an LLM call.
     with store.lock():
         require_writes()
         store._load()
-        merged, invalidate = _merge_changeset(
-            store.all(), working, snapshot_ids, updated_ids, now)
-        # replace() re-embeds only ids WITHOUT a vector, so an UPDATEd record would
-        # otherwise keep its old text's vector forever; the merge collects those ids
-        # in *invalidate* so replace() re-embeds the new text (applied AFTER
-        # replace()'s own reload, or the reload would restore the stale vector from
-        # disk).
-        store.replace(merged, embed_fn=embed_fn, invalidate_ids=invalidate)
+        records: list = store.all()
+        cards: list[PendingCorrection] = []
+        for step in steps:
+            counts[_land(records, step, now, cards)] += 1
+        # A record with another text than on disk loses its vector in replace().
+        store.replace(records, embed_fn=embed_fn)
         store.prune(now=now)
-        # Persist proposed supersessions of trusted facts (deduped vs pending +
-        # already rejected) and surface the count so a contradiction is never
-        # silently swallowed. Persist AFTER prune and only for targets that
-        # SURVIVED it: prune's size cap can evict an old low-value trusted record,
-        # and a proposal against an evicted target would report a false `proposed`
-        # count and then be dropped by corrections(). A target lost to the cap is
-        # already surfaced via prune's user-eviction warning.
-        if proposals:
+        # Suggestions are kept AFTER prune and only for facts that SURVIVED it. The
+        # sentence of one that cannot be kept is a fact of its own.
+        if cards:
             live_ids = {r.id for r in store.all()}
-            survivors = [p for p in proposals if p.target_id in live_ids]
-            counts["proposed"] = store.propose_corrections(survivors)
+            refused = [c for c in cards if c.target_id not in live_ids]
+            counts["proposed"] = store.propose_corrections(
+                [c for c in cards if c.target_id in live_ids], refused=refused)
+            if refused:
+                counts = _with_eviction_note(counts, store)
+                records = store.all()
+                for c in refused:
+                    counts[_land(records, _Step("new", c.proposed_text, c.confidence), now, [])] += 1
+                store.replace(records, embed_fn=embed_fn)
+                store.prune(now=now)
         logger.info(
             "memory consolidation: fact pass finished (added=%d, updated=%d, deleted=%d, noop=%d, proposed=%d)",
             counts["added"], counts["updated"], counts["deleted"], counts["noop"], counts["proposed"],
@@ -725,28 +713,78 @@ def _model_failed(counts: dict, err: ConsolidationModelError) -> dict:
     return {**counts, "status": "error", "reason": reason, "error": str(err)}
 
 
+class _Step(NamedTuple):
+    """What was decided about one new sentence: ``"new"``, ``"same"`` (nothing to add),
+    ``"changed"`` (it takes the place of what the fact *target* says) or ``"below"`` (it goes
+    under its earlier wordings). *before* is what *target* said then, *id* the id the sentence
+    gets when it becomes a fact of its own, *sure* the model's confidence in this decision."""
+
+    kind: str
+    text: str
+    confidence: float
+    target: str = ""
+    before: str = ""
+    id: str = ""
+    sure: float = 1.0
+
+
+def _facts(records: list) -> list:
+    """*records* without the summaries of conversations."""
+    return [r for r in records if r.kind != "episodic"]
+
+
+def _land(records: list, step: _Step, now: float, cards: list) -> str:
+    """Carry *step* out on *records* as they are now, and say what it was: "added", "updated"
+    or "noop". A learned fact that changes keeps what it said as an earlier wording; for one
+    the user typed a suggestion goes to *cards*. A sentence that cannot go to its target (it is
+    gone, long by now, split by "Both are true", or has no room) is a fact of its own."""
+    target = next((r for r in records if r.id == step.target), None)
+    if step.kind in ("changed", "below"):
+        if says_all(target.text if target else step.before, step.text):
+            step = step._replace(kind="same")
+        elif target is None or len(target.text) > SHORT_TEXT_LEN:
+            pass
+        elif target.source in TRUSTED_SOURCES:
+            cards.append(PendingCorrection(target_id=target.id, action="update", proposed_text=step.text,
+                                           target_text=target.text, confidence=step.sure))
+            return "noop"
+        elif not any(r is not target and r.meta.get(SPLIT) == target.meta[SPLIT] for r in records
+                     if SPLIT in target.meta):
+            if (put_below if step.kind == "below" else put_on_top)(target, step.text, now):
+                target.importance = min(SYNTH_IMP_CAP, max(target.importance, synth_importance(step.confidence)))
+                return "updated"
+    if step.kind != "same":
+        same = next((r for r in _facts(records) if same_words(r.text, step.text)), None)
+        if same is None:
+            mark = target.meta.get(SPLIT) if target else None
+            records.append(MemoryRecord(
+                text=step.text, id=step.id or _new_id(), kind="semantic", source="synth",
+                importance=synth_importance(step.confidence), created=now, meta={SPLIT: mark} if mark else {}))
+            return "added"
+        target = same
+    if target is not None:
+        target.last_used = max(target.last_used, now)
+    return "noop"
+
+
 def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                       complete: Complete, *, embed_fn: Optional[EmbedFn], now: float,
-                      counts: dict, require_writes: Callable[[], None]) -> tuple:
+                      require_writes: Callable[[], None], again: bool = False,
+                      said_at: Optional[float] = None) -> tuple:
     """The DECIDE half of run_consolidation, run OFF the namespace lock against
     *snapshot* (= a lock-snapshot of store.all()). Holds NO lock and makes NO store
-    write; only reads store._vectors (via semantic_nearest) and mutates its OWN
-    snapshot copies. *require_writes* is called before each candidate.
+    write; only reads store._vectors (via semantic_nearest) and changes copies of the
+    snapshot. *require_writes* is called before each candidate.
 
-    Returns ``(working, updated_ids, proposals)``: *working* is the intended
-    post-consolidation record set derived from the snapshot (kept/NO_OP snapshot
-    objects, in-place-UPDATEd snapshot objects, minus DELETEd ones, plus new ADD
-    records); *updated_ids* the ids whose text changed; *proposals* the trusted-fact
-    supersession proposals. The caller MERGES these deltas onto a fresh reload under
-    the lock (see _merge_changeset), so a concurrent write during the lock-free
-    decide window is not lost."""
+    Returns ``(working, steps)``: the steps for ``_land``, one per candidate, and the copies
+    with these steps carried out. The caller carries them out again on a fresh reload under
+    the lock, so a concurrent write during the lock-free decide window is not lost."""
     from localm.debuglog import log_content, logger
-    working = list(snapshot)
+    working = [MemoryRecord.from_dict({**r.to_dict(), "meta": dict(r.meta)}) for r in snapshot]
     processed: set = set()
-    updated_ids: set = set()
-    proposals: list[PendingCorrection] = []
+    steps: list[_Step] = []
     for i, cand in enumerate(candidates):
-        text, conf = cand["text"], cand["confidence"]
+        text = cand["text"]
         if not log_content("memory consolidation: evaluating candidate [%d/%d]: %r",
                            i + 1, len(candidates), text):
             logger.debug("memory consolidation: evaluating candidate [%d/%d]", i + 1, len(candidates))
@@ -755,113 +793,53 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             continue                              # idempotency within a run
         processed.add(key)
         require_writes()
-
-        idx, ratio = _nearest(text, working)
-        matched = working[idx] if idx >= 0 else None
-        # When the LEXICAL matcher finds nothing close, ask the SEMANTIC matcher:
-        # a paraphrased contradiction shares few tokens (low ratio) but is
-        # cosine-near an existing fact, so it must reach the decide step rather
-        # than blind-ADD a second, conflicting record. Only used when an
-        # embedder is present; falls back to the lexical-only behavior otherwise.
-        semantic_hit = False
-        if (matched is None or ratio < MATCH_THRESHOLD) and embed_fn is not None:
-            sidx, sscore = store.semantic_nearest(text, working, embed_fn)
-            if sidx >= 0 and sscore >= SEMANTIC_MATCH_THRESHOLD:
-                matched = working[sidx]
-                semantic_hit = True
-        if matched is None or (ratio < MATCH_THRESHOLD and not semantic_hit):
-            decision = "ADD"
-        elif ratio > NEAR_DUP_RATIO and _same_words(text, matched.text):
-            decision = "NO_OP"                    # deterministic dedupe, no LLM
-        else:
-            decision, conf2 = _decide(complete, text, matched.text)
-            # A synth candidate may never SILENTLY rewrite/delete a TRUSTED
-            # (user/import) fact. A high-confidence contradiction is surfaced as a
-            # PENDING CORRECTION for the user to accept/reject: the record itself
-            # stays untouched (decision NO_OP) and the proposal carries the new
-            # info, so nothing is silently lost. A low-confidence contradiction is
-            # ignored.
-            if matched.source in TRUSTED_SOURCES and decision in ("UPDATE", "DELETE"):
-                if conf2 >= SUPERSEDE_MIN_CONF:
-                    proposals.append(PendingCorrection(
-                        target_id=matched.id, action=decision.lower(),
-                        proposed_text="" if decision == "DELETE" else text,
-                        target_text=matched.text, confidence=conf2))
-                decision = "NO_OP"
-            # Unsure UPDATE -> keep both rather than risk losing a true fact.
-            elif decision == "UPDATE" and conf2 < UPDATE_MIN_CONF:
-                decision = "ADD"
-            # Unsure DELETE -> keep (a trusted-fact DELETE is proposed/NO_OP above).
-            elif decision == "DELETE" and conf2 < UPDATE_MIN_CONF:
-                decision = "NO_OP"
-
-        passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD) if decision == "ADD" else ""
-        if passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP":
-            # It stands in a long fact already. No other answer changes a long fact.
-            decision = "NO_OP"
-        if not log_content("memory consolidation: decision for %r -> %s", text, decision):
-            logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), decision)
-        if decision == "ADD":
-            working.append(MemoryRecord(
-                text=text, kind="semantic", source="synth",
-                importance=_synth_importance(conf), created=now))
-            counts["added"] += 1
-        elif decision == "UPDATE":
-            matched.text = text
-            matched.updated = now
-            matched.importance = min(SYNTH_IMP_CAP,
-                                     max(matched.importance, _synth_importance(conf)))
-            updated_ids.add(matched.id)
-            counts["updated"] += 1
-        elif decision == "DELETE":
-            working = [r for r in working if r.id != matched.id]
-            counts["deleted"] += 1
-        else:
-            counts["noop"] += 1
-
-    return working, updated_ids, proposals
+        kind, target, sure = _judge(store, _facts(working), text, complete, embed_fn, again, said_at)
+        step = _Step(kind, text, cand["confidence"], target.id if target else "", target.text if target else "",
+                     _new_id(), sure)
+        if not log_content("memory consolidation: decision for %r -> %s", text, kind):
+            logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), kind)
+        steps.append(step)
+        _land(working, step, now, [])
+    return working, steps
 
 
-def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
-                     updated_ids: set, now: float) -> tuple:
-    """MERGE the decided changeset (from _decide_changeset, computed OFF the lock
-    against a snapshot) onto the FRESH under-lock state, keyed by record id.
+def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed_fn: Optional[EmbedFn],
+           again: bool, said_at: Optional[float]) -> tuple:
+    """``(kind, target, sure)`` of the ``_Step`` for the new sentence *text*: by its words when they
+    stand in one of *facts* already, now or as an earlier wording, else by the model."""
+    known = next((r for r in facts if same_words(text, r.text)), None)
+    if known is not None:
+        return "same", known, 1.0
+    known = next((r for r in facts if any(same_words(text, w.text) for w in earlier(r))), None)
+    if known is not None:
+        since = known.updated if known.source in TRUSTED_SOURCES else known.created
+        return "changed" if said_at is not None and not again and said_at > since else "same", known, 1.0
 
-    Every FRESH record survives by DEFAULT, so a write another thread committed
-    during the lock-free decide window - a concurrent add, OR a last_used/uses
-    reinforce bump on a NO_OP'd record - is preserved, EXCEPT records consolidation
-    decided to DELETE (a snapshot id no longer in *working*) or UPDATE (in
-    *updated_ids*), which are applied onto the matching fresh record unless it is long
-    by now. New ADD
-    records (working ids not in the snapshot) are appended. A snapshot record a
-    concurrent writer already deleted is simply absent from *fresh*, so a decided
-    UPDATE/DELETE on it is a no-op (never a resurrection).
+    idx, ratio = _nearest(text, facts)
+    matched = facts[idx] if idx >= 0 and ratio >= MATCH_THRESHOLD else None
+    # When the LEXICAL matcher finds nothing close, ask the SEMANTIC matcher: a
+    # paraphrased contradiction shares few tokens (low ratio) but is cosine-near an
+    # existing fact. Only used when an embedder is present.
+    if matched is None and embed_fn is not None:
+        sidx, sscore = store.semantic_nearest(text, facts, embed_fn)
+        if sidx >= 0 and sscore >= SEMANTIC_MATCH_THRESHOLD:
+            matched = facts[sidx]
+    if matched is not None:
+        trusted = matched.source in TRUSTED_SOURCES
+        decision, sure = _decide(complete, text, matched.text, unread="ADD")
+        if decision == "NO_OP":
+            whole = (misses_nothing_telling(matched.text, text) if trusted
+                     else any(says_all(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))))
+            return "same" if whole else "changed", matched, sure
+        if decision != "ADD" and sure >= (SUPERSEDE_MIN_CONF if trusted else UPDATE_MIN_CONF):
+            return "below" if again and earlier(matched) else "changed", matched, sure
 
-    Returns ``(merged_records, invalidate_ids)`` - *invalidate_ids* are the UPDATEd
-    ids still present, whose stale vector replace() must drop so it re-embeds the
-    new text."""
-    working_by_id = {r.id: r for r in working}
-    add_records = [r for r in working if r.id not in snapshot_ids]
-    deleted_ids = snapshot_ids - set(working_by_id)
-    updates = {rid: working_by_id[rid]
-               for rid in updated_ids if rid in snapshot_ids and rid in working_by_id}
-    merged: list = []
-    invalidate: set = set()
-    for fr in fresh:
-        if len(fr.text) > SHORT_TEXT_LEN:         # became long meanwhile: it stays
-            merged.append(fr)
-            continue
-        if fr.id in deleted_ids:
-            continue                              # consolidation deleted it
-        upd = updates.get(fr.id)
-        if upd is not None:                       # consolidation updated it: apply onto fresh
-            fr.text = upd.text or ""
-            fr.updated = now
-            fr.importance = min(SYNTH_IMP_CAP, max(fr.importance, upd.importance))
-            invalidate.add(fr.id)
-        merged.append(fr)
-    merged.extend(add_records)                    # new ADDs (ids not in the snapshot)
-    return merged, invalidate
+    passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD)
+    if (passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP"
+            and misses_nothing_telling(passage, text, turned=False)):
+        # It stands in a long fact already. No other answer changes a long fact.
+        return "same", None, 1.0
+    return "new", matched, 1.0
 
 
 #: ``warning`` of a pass that could not bring the store down to its cap.

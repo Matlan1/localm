@@ -3886,6 +3886,13 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .mem-text-body.cut { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mem-line { font-size: 12px; line-height: 18px; color: var(--text-dim); margin-top: 2px; }
 .mem-line.fresh { color: var(--accent); }
+.mem-past { display: inline-flex; align-items: center; gap: 1px; margin-left: 6px; vertical-align: top; }
+.mem-past .ic { display: inline-flex; width: 12px; height: 12px; }
+.mem-past .ic svg { width: 12px; height: 12px; transition: transform 0.12s; }
+.mem-past[aria-expanded="true"] .ic svg { transform: rotate(90deg); }
+.mem-earlier { border-left: 2px solid var(--border); margin: 6px 0 2px; padding-left: 10px; }
+.mem-earlier-one { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; padding: 3px 0; }
+.mem-earlier-text { flex: 1 1 220px; min-width: 0; font-size: 13px; line-height: 19px; color: var(--text-dim); white-space: pre-line; overflow-wrap: anywhere; }
 .mem-actions { display: flex; flex: none; align-items: flex-start; gap: 2px; }
 .mem-gone .mem-side { color: var(--text-dim); font-size: 12.5px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mem-gone .mem-link { font-size: 12.5px; padding: 0 6px; }
