@@ -57,3 +57,13 @@ def test_a_folder_beside_it_is_still_not_localms(data):
     path = _listed("l", data / "comfyui-models-old" / "l.safetensors")
     mm.remove_models(["l"])
     assert path.exists()
+
+
+def test_a_folder_mounted_below_it_keeps_its_files(data, monkeypatch):
+    path = _listed("l", data / "comfyui-models" / "loras" / "l.safetensors")
+    mounted = path.parent.resolve()
+    real = models_folder.is_link
+    monkeypatch.setattr(models_folder, "is_link",
+                        lambda folder: Path(folder) == mounted or real(folder))
+    mm.remove_models(["l"])
+    assert path.exists()
