@@ -47,15 +47,6 @@ class TestReadFileSlicing:
         r = tool_read_file(big, "big.txt", limit=2)
         assert r.ok and "line 1" in r.output and "line 3" not in r.output
 
-    @pytest.mark.parametrize("lines, part, told", [(101, {}, True), (100, {}, False), (30, {"offset": 5}, True),
-                                                   (30, {"limit": 3}, True), (30, {}, False)])
-    def test_a_long_file_and_a_part_say_that_their_lines_carry_no_numbers(self, tmp_path, lines, part, told):
-        (tmp_path / "f.txt").write_text("a\n" * lines, encoding="utf-8")
-        r = tool_read_file(tmp_path, "f.txt", **part)
-        assert (r.output.split("</content>")[1].startswith("\n[The lines above carry no numbers. For line numbers call "
-                                                           "outline_file(path)")) is told
-        assert "carry no numbers" not in r.shown
-
     def test_offset_past_end_is_clear_error(self, big):
         r = tool_read_file(big, "big.txt", offset=9999)
         assert not r.ok and "past the end" in r.output
@@ -79,8 +70,8 @@ class TestReadFileTruncationNamesTheMissingLines:
 
     @pytest.fixture
     def forty(self, tmp_path):
-        # 1000 lines of exactly 40 characters: the 4000-character head and
-        # tail _truncate keeps end and start exactly on line boundaries.
+        # 1000 lines of exactly 40 characters. With their numbers they are 42 to 45
+        # characters, and a read shows 4000 at each end: 93 lines and 90 lines.
         text = "".join(f"line {i:04d}".ljust(39, ".") + "\n" for i in range(1, 1001))
         (tmp_path / "f.txt").write_text(text, encoding="utf-8")
         return tmp_path
@@ -88,26 +79,26 @@ class TestReadFileTruncationNamesTheMissingLines:
     def test_full_read_names_the_missing_range(self, forty):
         r = tool_read_file(forty, "f.txt")
         assert r.truncated
-        assert "line 0100" in r.output and "line 0901" in r.output
-        assert "line 0101" not in r.output.split("[file truncated")[0]
-        assert "lines 101-900 of 1000 are missing" in r.output
-        assert "offset=101" in r.output
+        assert "93\tline 0093" in r.output and "\n911\tline 0911" in r.output
+        assert "line 0095" not in r.output.split("[file truncated")[0]
+        assert "lines 94-910 of 1000 are missing" in r.output
+        assert "offset=94" in r.output
         assert "re-read specific parts" in r.output
 
     def test_a_cut_inside_a_line_counts_that_line_as_missing(self, tmp_path):
         text = "".join(f"line {i:04d}".ljust(47, ".") + "\n" for i in range(1, 1001))
         (tmp_path / "g.txt").write_text(text, encoding="utf-8")
         r = tool_read_file(tmp_path, "g.txt")
-        # 48-character lines: the 4000-character head stops 16 characters into
-        # line 84, and the tail (from character 44000) starts 32 characters
-        # into line 917, so both of those lines are cut short.
-        assert "lines 84-917 of 1000 are missing" in r.output
+        # Lines of 50 to 53 characters with their numbers: the 4000-character head
+        # stops inside line 79, and the 4000 at the end begin inside line 924, so
+        # both of those lines are missing.
+        assert "lines 79-924 of 1000 are missing" in r.output
 
     def test_a_truncated_slice_names_file_line_numbers(self, forty):
         r = tool_read_file(forty, "f.txt", offset=200, limit=400)
         assert r.truncated
-        assert "lines 300-499 of 1000 are missing" in r.output
-        assert "offset=300" in r.output
+        assert "lines 290-509 of 1000 are missing" in r.output
+        assert "offset=290" in r.output
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +335,7 @@ class TestLineCountIsWhatWcReports:
 
 
     def test_the_count_agrees_with_how_a_slice_splits_the_lines(self, tmp_path):
-        (tmp_path / "t.txt").write_text("a\x0cb\n", encoding="utf-8")
+        (tmp_path / "t.txt").write_text("a\x0cb\nc\n", encoding="utf-8")
         assert "<lines>2</lines>" in tool_read_file(tmp_path, "t.txt").output
         r = tool_read_file(tmp_path, "t.txt", offset=2)
-        assert r.ok and "b" in r.output
+        assert r.ok and "2\tc" in r.output and "b" not in r.output.split("<content>")[1].split("</content>")[0]

@@ -41,6 +41,7 @@ from .. import data_guard as _data_guard
 from localm import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
 from ..languages import endings as _endings
+from ..line_numbers import NO_NUMBERS, NUMBERED
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
@@ -82,10 +83,10 @@ def _render_notebook(nb: dict) -> str:
 
 
 def _line_count(text: str) -> int:
-    """Lines in *text* as read_file slices them (``str.splitlines``): a final
+    """Lines in *text* as read_file slices them (``textfile.lines``): a final
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
-    return max(1, len(text.splitlines()))
+    return max(1, len(textfile.lines(text)))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -529,27 +530,38 @@ def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
     return notes
 
 
-def _truncation_note(text: str, first_line: int, total_lines: int,
-                     max_chars: int) -> str:
-    """The notice after *text*, read from line *first_line* on, was cut to its
-    head and tail by _truncate: the lines that did not arrive in full, so the
+def _truncation_note(first: int, last: int, total_lines: int) -> str:
+    """The notice behind a read that was cut: its lines *first* to *last* did not arrive in full, so the
     next read can go straight to them."""
-    half = max_chars // 2
-    tail = len(text) - half
-    first = first_line + text.count("\n", 0, half)
-    last = first_line - 1 + text.count("\n", 0, tail) + (text[tail - 1] != "\n")
     return (f"\n[file truncated - lines {first}-{last} of {total_lines} are missing "
             "or cut short above; re-read specific parts with read_file(path, "
             f"offset={first}, limit=<lines>), or grep for what you need]")
 
 
-_NO_NUMBERS = ("\n[The lines above carry no numbers. For line numbers call outline_file(path): it gives the first and last "
-               "line of each declaration; grep gives those of a text.]")
+
+
+def _shown_text(text: str, first_line: int, total_lines: int, budget: int, numbered: bool = True) -> tuple[str, bool]:
+    """*text*, read from line *first_line* on, as read_file shows it, and whether it was cut: each line behind its number
+    and a tab, or as it is when not *numbered*. Longer than *budget* characters it is its beginning and its end, from the
+    start of a line on where there is one, with a notice of the lines between them."""
+    shown = "".join(f"{n}\t{line}" for n, line in enumerate(textfile.lines(text, keepends=True), first_line)) if numbered else text
+    if len(shown) <= budget:
+        return shown, False
+    half = budget // 2
+    last = shown[shown.rfind("\n", 0, half) + 1:half]
+    half -= len(last) * (numbered and "\t" not in last)          # the beginning ends before a number, not inside of it
+    start = shown.find("\n", len(shown) - half - 1) + 1
+    whole = 0 < start < len(shown)
+    if not whole:                                   # the end lies in the last line, behind its number
+        start = len(shown) - half
+        start = max(start, shown.index("\t", shown.rfind("\n", 0, start) + 1) + 1) if numbered else start
+    return (f"{shown[:half]}\n\n... [{start - half} chars truncated] ...\n\n{shown[start:]}"
+            + _truncation_note(first_line + shown.count("\n", 0, half), first_line + shown.count("\n", 0, start) - whole, total_lines)), True
 
 
 def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
-                   _overlay=None) -> ToolResult:
-    """Read a file. *offset* (1-based start line) and *limit* (max lines)
+                   _overlay=None, _numbered: bool = True) -> ToolResult:
+    """Read a file, each line behind its number unless *_numbered* is False. *offset* (1-based start line) and *limit* (max lines)
     slice big files so a truncated first read can be followed by targeted
     reads of the middle instead of re-fetching the whole file."""
     try:
@@ -597,31 +609,28 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(
                 f"offset {start} is past the end of {rel} ({total_lines} lines)")
         count = int(limit) if limit else total_lines
-        # splitlines() returns [] for an empty file; the fallback supplies the single
-        # empty line _line_count reports.
-        all_lines = raw.splitlines(keepends=True) or [""]
+        # An empty file has no line; the fallback supplies the single empty line
+        # _line_count reports.
+        all_lines = textfile.lines(raw, keepends=True) or [""]
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
-        output, trunc = _truncate(text, budget)
-        if trunc:
-            output += _truncation_note(text, start, total_lines, budget)
+        output, trunc = _shown_text(text, start, total_lines, budget, _numbered)
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
-            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS
+            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + (NUMBERED if _numbered else NO_NUMBERS)
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
             shown=text,
         )
 
-    output, trunc = _truncate(raw, budget)
-    if trunc:
-        output += _truncation_note(raw, 1, total_lines, budget)
+    output, trunc = _shown_text(raw, 1, total_lines, budget, _numbered)
     return ToolResult(
         ok=True,
-        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS * (total_lines > 100)
+        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>"
+                + (NUMBERED * bool(raw) if _numbered else NO_NUMBERS * (total_lines > 100))
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,

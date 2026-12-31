@@ -258,6 +258,7 @@ class _SessionMixin:
         self._abort_write_loop = None
         self._breakers_nudged = set()
         self._reads_seen = {}
+        self._numbers_out = False
         self._plan_refusals = {}
         self._abort_plan_refused = None
         self._last_response_fp = ""

@@ -212,6 +212,12 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Line numbers
+
+The agent sees the number of each line of a text file it reads, so it can name the right one. When LocaLM recognises such numbers in
+a change, it takes them off or refuses the change, and tells the agent. If you want line numbers in a file, say so. In rare cases
+numbers of your own look like such a copy. The agent is told, and can keep them.
+
 ### Text encodings
 
 A change keeps the file's encoding, byte order mark and line endings. Every line you did not ask to change keeps its bytes.
@@ -239,7 +245,8 @@ them.
 A task may take 40 steps, called turns. Then the agent asks whether to go on. Change the limit with `--max-turns` or **Max turns**;
 0 means no limit.
 
-When the conversation no longer fits the model's context window, the agent summarises the older part. Your current request and the
+When the conversation no longer fits the model's context window, the agent first takes the line numbers out of files it read and
+reads further files without them, then leaves out old tool results, and last summarises the older part. Your current request and the
 list of changed files are kept. `/compact` does it earlier. If this happens often, give the model a larger window, see
 [model tuning](model-tuning.md).
 

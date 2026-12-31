@@ -114,6 +114,8 @@ _WORKING_STATE_HEADER = "[Working state, recorded by the harness]"
 
 # Opening of the text that replaces a tool result dropped from the context.
 _DROPPED_OUTPUT_MARK = "[Output dropped from the context to save space"
+# Characters by which _compress_results moves a cut to reach the end or the start of a line.
+_LINE_NEAR = 300
 
 _TOOL_RESULT_HEAD_RE = re.compile(
     r'(?:\A|</tool_result>\n\n)<tool_result name="([^"]{1,64})" status="(\w{1,16})"')
@@ -1252,11 +1254,43 @@ class _ContextMixin:
             self._usage_base = None
         return dropped
 
+    _numbers_out = False            # True once line numbers were taken out of this conversation
+
+    def _take_numbers_out(self, high: int, window: int) -> bool:
+        """Take the line numbers out of the reads in the conversation (``line_numbers.without_numbers``): first out of all but
+        the newest that fit ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then out of those too, then the sentence that says so.
+        True as soon as the expected prompt is at most *high* tokens. A message whose own typed text holds a read, and a conversation a cloud model keeps
+        its own record of, stay as they are. Once numbers were taken out, read_file shows none in this conversation (``_numbers_out``)."""
+        from localm.inference.compact import token_meter
+        from ..line_numbers import without_numbers
+        if self._provider_record() is not None:
+            return False
+        measure, taken = token_meter(), set()
+        for keep, say in ((int(window * _COMPACT_KEEP_OUTPUT_RATIO), True), (0, True), (0, False)):
+            used = 0
+            for i in range(len(self._messages) - 1, -1, -1):
+                m = self._messages[i]
+                content = m.get("content", "")
+                if (m.get("role") != "user" or not isinstance(content, str) or "\n[LocaLM " not in content
+                        or any("\n[LocaLM " in str(text) for text in m.get("said") or ())):
+                    continue
+                used += measure(content)
+                if used > keep and (bare := without_numbers(content, say)) != content:
+                    self._messages[i] = {**m, "content": bare}
+                    self._usage_base = None
+                    taken.add(i)
+                    self._numbers_out = True
+            if taken and self._prompt_tokens_now() <= high:
+                self._compaction_say(f"Took the line numbers out of {len(taken)} earlier message(s) with files to free space.")
+                return True
+        return False
+
     def _compact_to(self, target_tokens: int, window: int, *, summarise: bool = True) -> bool:
         """Bring the expected prompt down to *target_tokens* in a *window*-token
-        context: first drop old tool output (keeping the newest that fits
-        ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then only the newest
-        one), and summarise older turns (``_compact_history``) only when that
+        context: first take the line numbers out of reads
+        (``_take_numbers_out``), then drop old tool output (keeping the newest
+        that fits ``_COMPACT_KEEP_OUTPUT_RATIO`` of the window, then only the
+        newest one), and summarise older turns (``_compact_history``) only when that
         is not enough and *summarise* is True. Returns True when the history
         changed. When it changed, the system prompt is rebuilt with the
         current project map."""
@@ -1270,6 +1304,8 @@ class _ContextMixin:
         if self._provider_record() is not None:
             return summarise and self._compact_history(target_tokens=target_tokens)
         before = list(self._messages)
+        if self._take_numbers_out(target_tokens, window):
+            return True
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
         if self._prompt_tokens_now() > target_tokens:
             dropped += self._drop_old_tool_output(0)
@@ -1983,6 +2019,11 @@ ws     ::= [ \t\n\r]*
                 continue
             tail = max(self._COMPRESS_TAIL_CHARS, keep // 4)
             head = keep - tail
+            # Both parts end and begin at a line where one is near.
+            line_end = block.rfind("\n", max(0, head - _LINE_NEAR), head)
+            head = line_end if line_end > 0 else head
+            line_start = block.find("\n", len(block) - tail - 9, len(block) - tail + _LINE_NEAR)
+            tail = min(len(block) - line_start - 1 if line_start > 0 else tail, len(block) - head - 1)
             dropped = len(block) - head - tail
             compressed[i] = compose(
                 slice_guarded(block, 0, head),
@@ -2046,6 +2087,9 @@ ws     ::= [ \t\n\r]*
                     if prompt <= high:
                         self._compact_futile = False
                         return
+            if self._take_numbers_out(high, window):
+                self._compact_futile = False
+                return
         self._compact_to(low, window,
                          summarise=not getattr(self, "_compact_futile", False))
         expected = self._prompt_tokens_now()
@@ -2087,12 +2131,14 @@ ws     ::= [ \t\n\r]*
     def _compact_after_overflow(self) -> bool:
         """Compact after the server refused the prompt as too long for the
         window: down to the low bound of the reported window, else of the
-        current expected prompt halved. Returns True when the history
-        changed."""
+        current expected prompt halved. The line numbers of reads go whatever
+        room they make. Returns True when the history changed."""
         self._usage_base = None
+        before = list(self._messages)
         window = self._known_ctx_window() or max(1, self._prompt_tokens_estimate() // 2)
         _high, low = self._compaction_bounds(window)
-        return self._compact_to(low, window)
+        self._take_numbers_out(0, window)
+        return self._compact_to(low, window) or any(a is not b for a, b in zip(before, self._messages, strict=False))
 
     # Tool-call wrapper markers, canonical and mangled finetune variants
     _TC_OPENERS = ("<tool_call", "<|tool_call")

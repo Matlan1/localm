@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import locale
+import re
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -71,6 +72,16 @@ def decode(data: bytes) -> str:
     What is no text reads as UTF-8 with replacement signs."""
     loaded = load(data)
     return loaded.text if loaded is not None else data.decode("utf-8", "replace")
+
+
+_LINE = re.compile(r"[^\r\n]*+(?:\r\n?|\n)|[^\r\n]+")
+
+
+def lines(text: str, keepends: bool = False) -> list[str]:
+    """The lines of *text* as read_file numbers them and an editor counts them: only a line feed, a carriage return or both
+    end one, not a form feed or a separator of Unicode. A final line ending starts no further line."""
+    found = _LINE.findall(text)
+    return found if keepends else [line.rstrip("\r\n") for line in found]
 
 
 def line_feeds(text: str) -> str:

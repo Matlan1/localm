@@ -682,7 +682,7 @@ def test_a_command_looked_up_later_tells_how_it_stands(tmp_path, monkeypatch, co
      "   3: \n</tool_result>"),
     (_call("read_file", path="a.txt"),
      '<tool_result name="read_file" status="ok">\n<path>a.txt</path>\n<lines>2</lines>\n<content>\n'
-     "one\ntwo\n\n</content>\n</tool_result>"),
+     "1\tone\n2\ttwo\n\n</content>\n[LocaLM put a number and a tab before each line; the file itself has neither.]\n</tool_result>"),
 ], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
 def test_the_model_is_told_all_of_it_word_for_word(tmp_path, call, told):
     assert _agent(tmp_path, [])._execute_tools([call], interactive=False) == [told]

@@ -564,6 +564,7 @@ class _ExecutionMixin:
         _hook_objections: Any
         _no_run_order: Any
         _hooks_left_out: bool
+        _numbers_out: bool
 
         @property
         def run_nothing(self) -> bool: ...
@@ -1254,6 +1255,10 @@ class _ExecutionMixin:
         else:
             self._audit_unanswered_call(call, audit_state, result.ok,
                                         result.summary)
+            if getattr(call, "numbers_off", False) is True:
+                result = dataclasses.replace(result, output=result.output + (
+                    "\n[Each line of your text began with a line number. LocaLM took the numbers off. If the user "
+                    "wants them in the file, send the text with them again and set keep_numbers to true.]"))
             return result
         finally:
             _CALL_CONTEXT.audit = previous_audit
@@ -1646,6 +1651,7 @@ class _ExecutionMixin:
         # not captured as a diff either. The answer quotes the file, so a call
         # reaching localm's own data is checked after its approval.
         if data_hit is None:
+            self._take_line_numbers_off(call)
             refused_loss = self._refuse_lost_text(call, interactive) or self._refuse_line_numbers(call, interactive)
             if refused_loss is not None:
                 return refused_loss
@@ -2187,6 +2193,8 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        if call.name == "read_file":
+            args["_numbered"] = not self._numbers_out
         # With a scope, a tool that gathers files leaves out what lies outside.
         if call.name in _SCOPE_FILTERING_TOOLS or call.name == "read_env":
             args["_allowed"] = self._scope_filter()
@@ -2366,9 +2374,11 @@ class _ExecutionMixin:
             return result
         seen = self.__dict__.setdefault("_reads_seen", {})
         earlier = seen.get(key)
-        block = f">\n{result.output}\n</tool_result>"
-        if earlier is None or earlier[0] != result.output or not any(
-                block in text and '<tool_result name="read_file"' in text
+        from ..line_numbers import NO_NUMBERS, without_numbers
+        def bare(text: str) -> str: return without_numbers(text, say=False).replace(NO_NUMBERS, "")
+        block = bare(f">\n{result.output}\n</tool_result>")
+        if earlier is None or bare(earlier[0]) != bare(result.output) or not any(
+                '<tool_result name="read_file"' in text and block in bare(text)
                 for text in (str(m.get("content", "")) for m in self._messages
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)
@@ -2603,6 +2613,16 @@ class _ExecutionMixin:
                          because("would_lose_text"))
         return result
 
+    def _take_line_numbers_off(self, call: ToolCall) -> None:
+        """Make a write_file *call* whose every line carries a line number of LocaLM's own (``line_numbers``)
+        one without them, audited. Any other call stays as it is."""
+        from ..line_numbers import taken_off
+        text = call.args.get("content") if call.name == "write_file" else None
+        bare = taken_off(text) if isinstance(text, str) else None
+        if bare is not None and self._line_number_left(call):
+            call.args, call.numbers_off = {**call.args, "content": bare}, True
+            self._audit.notice("line_numbers_taken_off", f"{call.args.get('path')}: written without the line numbers of its text")
+
     def _refuse_line_numbers(self, call: ToolCall, interactive: bool) -> Optional[ToolResult]:
         """The answer to a write *call* whose text carries line numbers of LocaLM's own answers
         (``line_numbers``), audited and emitted, or None."""
@@ -2613,8 +2633,8 @@ class _ExecutionMixin:
         again = ("Send the whole file again with start_line 1, without the numbers." if getattr(call, "kept_key", None)
                  else "Send the call again without the numbers.")
         result = self._track_tool_failure(call, ToolResult.error(
-            f"{call.name} was NOT run and nothing was written. Lines of your text for {path} begin with their line number "
-            f"(`{line[:80]}`). It is not part of the file. {again} If the user wants the numbers in the file, "
+            f"{call.name} was NOT run and nothing was written. Lines of your text for {path} begin with a line number "
+            f"(`{line[:80]}`), as LocaLM puts it beside the lines it shows. {again} If the user wants the numbers in the file, "
             "use write_file with keep_numbers set to true."))
         self._audit.notice("line_numbers_in_text", result.output)
         if interactive:

@@ -514,7 +514,7 @@ def test_lines_are_counted_the_way_read_file_counts_them(tmp_path):
     (tmp_path / "f.c").write_text(text, encoding="utf-8", newline="")
     b = outline_source(text, ".c").entries[1]
     shown = tool_read_file(tmp_path, "f.c", offset=b.start, limit=b.end - b.start + 1).output
-    assert shown.split("<content>\n", 1)[1].startswith("int b(void)\n{\n}")
+    assert shown.split("<content>\n", 1)[1].startswith(f"{b.start}\tint b(void)\n{b.start + 1}\t{{\n{b.start + 2}\t}}")
     assert _body(text.replace("\n", "\r\n"), ".c") == _body(text, ".c")
 
 
