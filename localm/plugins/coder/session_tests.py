@@ -138,7 +138,7 @@ class TestRun:
 
     def leaves_out_below(self, path: Path) -> bool:
         """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
-        return self.runner == "bats" and path.suffix.lower() == ".bats" and not any(
+        return self.runner == "bats" and self.tool not in ("run_tests", "") and path.suffix.lower() == ".bats" and not any(
             _BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
 
     def languages(self) -> list[str]:

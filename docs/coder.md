@@ -370,9 +370,10 @@ or `check` target. The tool has to be installed. If a project has several, a lan
 
 bats and Pester run shell and PowerShell tests. bats is the one in the project, else the one installed; on Windows the bash of
 Git for Windows runs it. It runs the `.bats` files, and it also runs `setup_suite.bash` beside the first of them by itself.
-Pester 5 or newer runs the `*.Tests.ps1` files that LocaLM names, never a whole folder, so test files in `vendor` or
-`node_modules` do not run. In a project of another language they run when you name such a file or folder. A changed script
-runs the tests named for it or naming it.
+Pester 5 or newer runs the `*.Tests.ps1` files that LocaLM names, never a whole folder. Test files in `node_modules`, in
+installed packages and in other repositories inside the project do not run. In a project of another language they run when
+nothing else there runs tests, or when you name such a file or folder. A changed script runs the tests named for it or naming
+it.
 
 A bats or Pester run that the agent types as a shell command is read the same way, including a Pester run whose failed tests
 end with exit code 0.

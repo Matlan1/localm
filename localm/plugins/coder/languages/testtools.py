@@ -146,7 +146,7 @@ _BATS = TestTool(
 _PESTER = TestTool(
     name="pester", labels="pester", covers=(".ps1",), programs={"invoke-pester": "Invoke-Pester"}, asks="name", counts=True, by_path=True,
     runs=r"(?i)\.tests\.ps1$", only_runs=True, by_name={"pester": testpicks.pester},
-    picks=r"-(?:FullNameFilter|TagFilter|Tag|TestName|ExcludeTagFilter)", without=_SCRIPTS,
+    picks=r"-(?:FullNameFilter|TagFilter|Tag|TestName|ExcludeTagFilter|ExcludeTag)", without=_SCRIPTS,
 )
 
 _ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER, _BATS, _PESTER)
@@ -161,5 +161,5 @@ _MAKE = TestTool(
 )
 
 # The tools run_tests starts, in the order a project is asked for them.
-STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PEST, _PHPUNIT, _COMPOSER, _RSPEC, _MINITEST, _PYTHON, _CMAKE, _MESON, _BATS,
-           _PESTER, _MAKE)
+STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PEST, _PHPUNIT, _COMPOSER, _RSPEC, _MINITEST, _PYTHON, _CMAKE, _MESON, _MAKE,
+           _BATS, _PESTER)

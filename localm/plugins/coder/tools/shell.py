@@ -1368,6 +1368,8 @@ def _path_language(cwd: Path, path: str,
         if len(found) != 1:
             return None
         language = found.pop()
+        if language in _SCRIPT_FAMILIES and not {*languages.tools_of(language)} & {*_test_kinds(cwd)[0]}:
+            return None
         if language == "python" and not _is_python_project(cwd):
             return None
     else:

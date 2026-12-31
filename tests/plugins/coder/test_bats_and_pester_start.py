@@ -3,14 +3,16 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import project_checks, script_tests, session_tests, testrunners
+from localm.plugins.coder import doctor, project_checks, script_tests, session_tests, testrunners, verify
 from localm.plugins.coder.testrunners import NotRunnable
 from localm.plugins.coder import testresults
 from localm.plugins.coder.testresults import NONE, read_failed
 from localm.plugins.coder.tools import shell
+from localm.plugins.coder.tools.base import SubprocessResult
 
 _TAP = "1..2\nok 1 adds\nnot ok 2 takes away\n# (in test file test/calc.bats, line 4)\n#   `false' failed\n"
 
@@ -169,3 +171,52 @@ def test_the_runner_of_a_script_is_named_for_the_doctor(tmp_path, monkeypatch):
     (tmp_path / "test" / "calc.bats").unlink()
     with pytest.raises(NotRunnable):
         testrunners.tool_for(tmp_path, "x.sh")
+
+
+def test_a_written_bats_file_does_not_replace_the_tests_of_another_language(tmp_path, monkeypatch):
+    _write(tmp_path, {"Cargo.toml": "[package]\nname = 'x'\n", "src/lib.rs": "", "test/x.bats": ""})
+    monkeypatch.setattr(script_tests, "_bats", lambda cwd: ["bats"])
+    assert shell._path_language(tmp_path, ".", ["test/x.bats", "src/lib.rs"]) is None
+    (tmp_path / "Cargo.toml").unlink()
+    (tmp_path / "src" / "lib.rs").unlink()
+    _write(tmp_path, {"calc.sh": ""})
+    assert shell._path_language(tmp_path, ".", ["test/x.bats"])[0] == "plan"
+
+
+def test_pester_options_reach_the_line(project, monkeypatch):
+    _on_path(monkeypatch, pwsh="/usr/bin/pwsh")
+    [(_, argv)] = script_tests.pester_plan("pester", project, None, "", ("-Tag:fast", "-TagFilter", "slow", "-ExcludeTag", "db")).steps
+    assert argv[4].endswith("-Tag 'fast' -TagFilter 'slow' -ExcludeTag 'db'")
+    assert "[Alias('TagFilter')]" in argv[4] and "[CmdletBinding()]" in argv[4]
+
+
+@pytest.mark.parametrize("output", ["Pester 3.4.0 is too old for LocaLM to start; Pester 5 or newer is needed\n",
+                                    "Pester was not found\n", "PowerShell could not load Pester: running scripts is disabled\n"])
+def test_a_check_that_could_not_run_pester_is_no_failed_check(tmp_path, monkeypatch, output):
+    line = verify.FoundCommand("pwsh -NoProfile")
+    monkeypatch.setattr(verify, "run_subprocess", lambda *args, **kwargs: SubprocessResult(ok=False, returncode=1, stdout=output, stderr=""))
+    monkeypatch.setattr(testresults, "test_program", lambda command: "pester")
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    outcome = verify.run_verify(line, tmp_path)
+    assert verify.launch_failed(outcome) and verify.is_inconclusive(line, outcome[0], True)
+
+
+def test_run_tests_of_all_bats_folders_counts_the_files_in_them(tmp_path):
+    base = tmp_path.resolve()
+    for tool, reaches in (("run_tests", True), ("run_shell", False)):
+        run = session_tests.TestRun(tool, {}, "bats", "passed", "", base)
+        assert run.reaches(base / "test" / "calc.bats") is reaches
+
+
+def test_the_doctor_names_no_lack_for_scripts_without_tests(tmp_path):
+    _write(tmp_path, {"calc.sh": ""})
+    entry = SimpleNamespace(name="shell", label=lambda: "shell")
+    [check] = doctor.check_languages(tmp_path, SimpleNamespace(languages=lambda: [entry], parts=list))
+    assert check.status == doctor.OK and "tests:" not in check.detail
+
+
+def test_tests_of_packages_alone_do_not_make_a_project_one_of_bats(tmp_path):
+    _write(tmp_path, {"node_modules/x/x.bats": "", "test/bats/bin/bats": "", "test/bats/own.bats": ""})
+    assert not script_tests.present("bats", tmp_path)
+    _write(tmp_path, {"test/calc.bats": ""})
+    assert script_tests.present("bats", tmp_path)

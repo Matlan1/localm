@@ -10,6 +10,8 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
+from . import languages
+from .data_guard import walk_near
 from .languages.getting import comes_from
 from .testrunners import NotRunnable, TestPlan, _which
 from .toolchains import LanguageContext
@@ -19,17 +21,19 @@ _TEST_FILE = {"bats": r"\.bats$", "pester": r"(?i)\.tests\.ps1$"}
 _OWN_BATS = ("node_modules/bats/bin/bats", "test/bats/bin/bats", "tests/bats/bin/bats", "bats/bin/bats")
 # The line that runs Pester: it sets exit code and filters, and says in its own words when no Pester 5 is there.
 # It holds no double quote, which Windows PowerShell would lose on the way.
-_PESTER = ("& { param([string[]]$Path, [string[]]$FullNameFilter, [string[]]$Tag, [string[]]$ExcludeTag) "
-           "Import-Module Pester -MinimumVersion 5.0 -ErrorAction SilentlyContinue; "
-           "if (-not (Get-Command New-PesterConfiguration -ErrorAction SilentlyContinue)) { "
-           "$old = Get-Module -ListAvailable Pester | Sort-Object Version -Descending | Select-Object -First 1; "
+_PESTER = ("& { [CmdletBinding()] param([string[]]$Path, [Alias('TestName')][string[]]$FullNameFilter, "
+           "[Alias('TagFilter')][string[]]$Tag, [Alias('ExcludeTagFilter')][string[]]$ExcludeTag) "
+           "try { Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop } catch { $why = $_.Exception.Message; "
+           "if (Get-Module -ListAvailable Pester | Where-Object { $_.Version -ge '5.0' }) { 'PowerShell could not load Pester: ' + $why } "
+           "else { $old = Get-Module -ListAvailable Pester | Sort-Object Version -Descending | Select-Object -First 1; "
            "if ($old) { 'Pester ' + $old.Version + ' is too old for LocaLM to start; Pester 5 or newer is needed' } "
-           "else { 'Pester was not found' }; exit 1 }; "
+           "else { 'Pester was not found' } }; exit 1 }; "
            "$c = New-PesterConfiguration; $c.Run.Exit = $true; $c.Run.Path = $Path; "
            "if ($FullNameFilter) { $c.Filter.FullName = $FullNameFilter }; if ($Tag) { $c.Filter.Tag = $Tag }; "
            "if ($ExcludeTag) { $c.Filter.ExcludeTag = $ExcludeTag }; Invoke-Pester -Configuration $c }")
 # The characters PowerShell reads as a single quote.
 _QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
+_FOLDERS_LOOKED_AT = 2000
 # Windows takes about 32,000 characters for a whole command.
 _COMMAND_ROOM = 24_000
 
@@ -51,8 +55,15 @@ def test_files(cwd: Path, kind: str, under: str = "") -> list[str]:
 
 def present(kind: str, cwd: Path) -> bool:
     """Whether the project in *cwd* has tests of bats or Pester, as *kind* says."""
-    from .php_ruby import _has_files
-    return _has_files(cwd, _TEST_FILE[kind]) and bool(test_files(cwd, kind))
+    from .session_tests import _SKIPPED_DIRS
+    named = re.compile(_TEST_FILE[kind])
+    for seen, (top, folders, files) in enumerate(walk_near(cwd)):
+        if seen >= _FOLDERS_LOOKED_AT:
+            return False
+        folders[:] = [d for d in folders if d not in _SKIPPED_DIRS and not languages.holds_packages(Path(top, d))]
+        if any(named.search(name) and not vendored(cwd, Path(top, name).relative_to(cwd).as_posix()) for name in files):
+            return True
+    return False
 
 
 def _bats(cwd: Path) -> list[str]:
@@ -63,6 +74,8 @@ def _bats(cwd: Path) -> list[str]:
     found = own or _which("bats", cwd)
     if not found:
         raise missing
+    if not own and found.lower().endswith(".exe"):
+        return [found]
     if sys.platform != "win32":
         if not own:
             return [found]
@@ -114,9 +127,9 @@ def pester_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str,
     values: dict[str, list[str]] = {}       # an option of the line -> what stands behind it
     option = ""
     for word in picks:
-        if re.fullmatch(r"-[A-Za-z]+", word):
-            option = word
-            values.setdefault(option, [])
+        if found := re.fullmatch(r"(-[A-Za-z]+)(?::(.*))?", word):
+            option = found[1]
+            values.setdefault(option, []).extend([found[2]] if found[2] else [])
         else:
             values.setdefault(option, []).append(word)
     for option, given in values.items():

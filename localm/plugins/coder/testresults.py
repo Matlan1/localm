@@ -53,7 +53,7 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
         program = _name(str(command[0]))
         if program == "bash" and _name(str(command[1])) == "bats":
             return "bats"
-        if program in ("pwsh", "powershell") and any(str(word).startswith("& { param(") and "Invoke-Pester" in str(word) for word in command):
+        if program in ("pwsh", "powershell") and any(str(word).startswith("& { [CmdletBinding()] param(") and "Invoke-Pester" in str(word) for word in command):
             return "pester"
     last = command if isinstance(command, (list, tuple)) else str(command or "").split("&&")[-1].split()
     return called(started(command or "", INTERPRETERS) if last and _name(str(last[0])) in INTERPRETERS else command)
@@ -782,8 +782,8 @@ _PESTER_BROKEN = re.compile(r"^(?:Container failed|BeforeAll \\ AfterAll failed|
 _NO_BATS = re.compile(r"(?:^|: )bats: (?:command )?not found$|^'bats' is not recognized", re.M)
 _NO_PESTER = re.compile(r"module 'Pester'[^\n]{0,200}? was not loaded because no valid module file|The term 'Invoke-Pester' is not recognized"
                         r"|^Pester was not found\r?$", re.M)
-# What LocaLM's own line says when only an older Pester is there.
-_OLD_PESTER = re.compile(r"^Pester [\d.]+ is too old for LocaLM to start; Pester 5 or newer is needed", re.M)
+# What LocaLM's own line says when no Pester can run its tests.
+_OLD_PESTER = re.compile(r"^(?:Pester [\d.]+ is too old for LocaLM to start; Pester 5 or newer is needed|PowerShell could not load Pester: [^\r\n]*)", re.M)
 
 
 def _bats(text: str) -> tuple[str, str]:

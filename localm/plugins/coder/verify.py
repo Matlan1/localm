@@ -178,6 +178,11 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     output = f"{result.stdout or ''}{result.stderr or ''}"
     if own and result.returncode and (own_run.NOT_FETCHED.search(output) or own_run.not_in_project(output, work_dir)) and not own_run.failed(tool, output, work_dir, work_dir, ()):
         return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
+    if result.returncode and tool in ("bats", "pester"):
+        from .testresults import NONE, read_failed
+        state, why = read_failed(command, output)
+        if state == NONE:       # no test ran: no tool for them, or none found
+            return VerifyOutcome(125, output, launch_failed=True, why=why)
     return VerifyOutcome(result.returncode, output)
 
 
