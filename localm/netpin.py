@@ -31,7 +31,7 @@ import contextvars
 import socket
 import threading
 import time
-from typing import Iterator, Optional, Sequence, Union
+from typing import Callable, Iterator, Optional, Sequence, TypeVar, Union
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -102,6 +102,33 @@ def _as_ip_tuple(pinned: Union[str, Sequence[str]]) -> tuple[str, ...]:
     return tuple(pinned)
 
 
+_Response = TypeVar("_Response")
+
+
+def _read_head(sock: Optional[socket.socket], read: Callable[[], _Response]) -> _Response:
+    """``read()``, the reading of a response head from *sock*, under the limit
+    of ``head_limit`` when one is set."""
+    limit = _HEAD_LIMIT.get()
+    if limit is None or sock is None:
+        return read()
+
+    def end():
+        limit.passed = True
+        try:
+            # The plain socket call: a TLS socket keeps its state for the reader.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass                           # the connection is gone already
+
+    timer = threading.Timer(limit.seconds, end)
+    timer.daemon = True
+    timer.start()
+    try:
+        return read()
+    finally:
+        timer.cancel()
+
+
 class _AddressFallbackMixin:
     """Connection whose socket dials each address of ``_localm_pinned_ips`` in
     order, moving to the next one only when the TCP connect itself fails
@@ -113,27 +140,6 @@ class _AddressFallbackMixin:
     whichever is smaller, and no further address is tried once it is spent."""
 
     _localm_pinned_ips: tuple[str, ...] = ()
-
-    def getresponse(self):
-        limit, sock = _HEAD_LIMIT.get(), self.sock
-        if limit is None or sock is None:
-            return super().getresponse()
-
-        def end():
-            limit.passed = True
-            try:
-                # The plain socket call: a TLS socket keeps its state for the reader.
-                socket.socket.shutdown(sock, socket.SHUT_RDWR)
-            except OSError:
-                pass                       # the connection is gone already
-
-        timer = threading.Timer(limit.seconds, end)
-        timer.daemon = True
-        timer.start()
-        try:
-            return super().getresponse()
-        finally:
-            timer.cancel()
 
     def _new_conn(self):
         ips = self._localm_pinned_ips
@@ -162,11 +168,13 @@ class _AddressFallbackMixin:
 
 
 class _PinnedHTTPConnection(_AddressFallbackMixin, HTTPConnection):
-    pass
+    def getresponse(self):
+        return _read_head(self.sock, super().getresponse)
 
 
 class _PinnedHTTPSConnection(_AddressFallbackMixin, HTTPSConnection):
-    pass
+    def getresponse(self):
+        return _read_head(self.sock, super().getresponse)
 
 
 def _pool_ips(pool) -> tuple[str, ...]:

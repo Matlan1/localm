@@ -1103,6 +1103,18 @@ STALL_WINDOW_S = 30.0
 STALL_MIN_BYTES = 1024
 
 
+def _head_too_slow(seconds: float, deadline: Optional[float], total_timeout: Optional[float],
+                   url: str) -> Exception:
+    """The error of a response head that took longer than *seconds*: the total
+    time ran out, or the headers stalled."""
+    import time
+
+    from localm.netpin import HeadStalled, ReadBudgetExceeded
+    if deadline is not None and total_timeout is not None and time.monotonic() >= deadline:
+        return ReadBudgetExceeded(total_timeout, url)
+    return HeadStalled(seconds, url)
+
+
 def safe_fetch_bytes(
     url: str,
     *,
@@ -1164,8 +1176,7 @@ def safe_fetch_bytes(
     """
     import time
 
-    from localm.netpin import (_CONNECT_BUDGET_FACTOR, HeadStalled, ReadBudgetExceeded,
-                               ReadStalled, head_limit)
+    from localm.netpin import _CONNECT_BUDGET_FACTOR, ReadBudgetExceeded, ReadStalled, head_limit
 
     deadline = (time.monotonic() + total_timeout
                 if total_timeout is not None else None)
@@ -1203,17 +1214,14 @@ def safe_fetch_bytes(
                         allow_redirects=False,
                         headers={**(hop_headers or {}), **fixed_headers},
                     )
-                except Exception:
+                except Exception as e:
                     if head is None or not head.passed:
                         raise
-                    resp = None
+                    raise _head_too_slow(head.seconds, deadline, total_timeout, url) from e
             if head is not None and head.passed:
                 # The shut connection can also read as headers that ended early.
-                if resp is not None:
-                    resp.close()
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise ReadBudgetExceeded(total_timeout, url)
-                raise HeadStalled(head.seconds, url)
+                resp.close()
+                raise _head_too_slow(head.seconds, deadline, total_timeout, url)
             try:
                 if resp.is_redirect or resp.is_permanent_redirect:
                     location = resp.headers.get("Location", "")
