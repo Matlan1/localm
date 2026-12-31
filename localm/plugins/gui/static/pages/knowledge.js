@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
 import { scanProblemPrefix, setScanMarkSettings, warnOnModelPick } from "../app/models-sidebar.js";
-import { $, authHeaders, confirmDanger, confirmDangerAsync, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
+import { $, authHeaders, chooseAsync, confirmDanger, confirmDangerAsync, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { I18N_EN } from "../app/i18n-en.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -913,12 +913,22 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
     return;
   }
   try {
-    const r = await fetch(
-      `/api/rag/collections/${encodeURIComponent(name)}/upload`, {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ files: payload, embed, key_files: keyFiles }),
-      });
-    const data = await r.json();
+    let r, data, answer = {};
+    for (;;) {
+      r = await fetch(
+        `/api/rag/collections/${encodeURIComponent(name)}/upload`, {
+          method: "POST", headers: authHeaders(),
+          body: JSON.stringify({ files: payload, embed, key_files: keyFiles, ...answer }),
+        });
+      data = await r.json();
+      if (r.status !== 409 || data.reason !== "same_name") break;
+      const same_name = await askSameName(data.names);
+      if (!same_name) {
+        log.textContent += t("knowledge.sameName.cancelled") + "\n";
+        return false;
+      }
+      answer = { same_name, seen: data.seen };
+    }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const end = await streamIndexJob(data.job_id, log, name, files);
     toast(end.status === "done" ? t("knowledge.upload.indexed")
@@ -930,6 +940,18 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
     log.textContent += t("knowledge.failedPrefix", { message: e.message }) + "\n";
     toast(t("knowledge.upload.failedMsg", { message: e.message }), true);
   }
+}
+
+/** Ask what becomes of the documents *names* that an upload has another text for:
+ *  "keep", "replace", or null for no upload. */
+function askSameName(names) {
+  const shown = names.slice(0, 5).join(", ")
+    + (names.length > 5 ? `, ${t("knowledge.leftOut.more", { count: names.length - 5 })}` : "");
+  return chooseAsync(tn("knowledge.sameName.title", names.length, { name: names[0] }),
+    tn("knowledge.sameName.body", names.length, { names: shown }), [
+      { key: "keep", label: t("knowledge.sameName.keep") },
+      { key: "replace", label: t("knowledge.sameName.replace"), danger: true },
+    ]);
 }
 
 export async function kbUploadDocs(name) {
@@ -1069,7 +1091,7 @@ async function kbAddLeftOut(name, keys, box, files = [], keyFiles = true) {
 /** Upload the archive of *key* again with its key files: the one of *files*, else the
  *  one the person picks. Returns whether it went in. */
 async function kbAddFromUpload(name, key, files) {
-  const wanted = fileName(key.path);
+  const wanted = key.sent_as || fileName(key.path);
   let file = files.find((f) => f.name.trim() === wanted);
   if (!file) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
