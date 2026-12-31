@@ -1,5 +1,5 @@
-"""No localm module keeps load_config or home_dir from import time: each asks
-localm.config at the call, so a replaced function is the one used."""
+"""Outside a function, no localm module imports load_config or home_dir by name
+or assigns one to a name of its own."""
 
 from __future__ import annotations
 
@@ -15,14 +15,18 @@ NAMES = {"load_config", "home_dir"}
 
 
 def _copied_at_import(source: str) -> list[int]:
-    """The lines of *source* that import one of NAMES outside a function."""
+    """The lines of *source* that import one of NAMES, or assign an attribute of
+    that name, outside a function."""
     found: list[int] = []
     pending: list[ast.AST] = [ast.parse(source)]
     while pending:
         node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if isinstance(node, ast.ImportFrom) and any(a.name in NAMES for a in node.names):
+        imported = isinstance(node, ast.ImportFrom) and any(a.name in NAMES for a in node.names)
+        assigned = (isinstance(node, (ast.Assign, ast.AnnAssign))
+                    and isinstance(node.value, ast.Attribute) and node.value.attr in NAMES)
+        if imported or assigned:
             found.append(node.lineno)
         pending.extend(ast.iter_child_nodes(node))
     return sorted(found)
@@ -43,6 +47,9 @@ def test_no_config_function_is_copied_at_import():
     ("class Reader:\n    from localm.config import home_dir\n", [2]),
     ("def read():\n    from localm.config import load_config\n    return load_config()\n", []),
     ("from localm import config as localm_config\n", []),
+    ("from localm import config\nread = config.load_config\n", [2]),
+    ("from localm import config\nhome: object = config.home_dir\n", [2]),
+    ("from localm import config\nhome = config.home_dir()\n", []),
 ])
 def test_the_scan_finds_an_import_that_runs_at_import_time(source, lines):
     assert _copied_at_import(source) == lines
