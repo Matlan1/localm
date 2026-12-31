@@ -1108,7 +1108,8 @@ def test_no_invisible_character_of_a_name_reaches_a_line(tmp_path):
 
 def test_a_result_an_older_localm_saved_is_cut_and_spelled_out_when_it_is_read(tmp_path, capsys):
     path = write_gguf(tmp_path / "old.gguf", basic_tensors())
-    saved = {**model_scan.result_record(template_lint.ScanReport(path=str(path)), model_scan.file_stamp(path)), "scanner": 5}
+    saved = {**model_scan.result_record(template_lint.ScanReport(path=str(path)), model_scan.file_stamp(path)),
+             "scanner": template_lint.CLEAN_HOLDS_FROM}
     entry = {model_scan.INTEGRITY_KEY: saved}
     assert model_scan.integrity_summary(entry, path)["state"] == "fresh"
     ends = "starts like a ZIP archive; no loader needs it"

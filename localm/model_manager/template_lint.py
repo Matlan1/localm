@@ -27,7 +27,7 @@ VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as outdated or stale.
-SCANNER_VERSION = 6
+SCANNER_VERSION = 7
 # {scanner version: the oldest one whose result with nothing found it would repeat}, for a version
 # that only takes findings away.
 _CLEAN_RESULTS_HOLD = {6: 5}
@@ -260,6 +260,7 @@ _EMITTED_RULES = (
 
 _GADGET_RE = re.compile(
     r"__[A-Za-z]\w*__|\b(?:cycler|lipsum|joiner|namespace)\s*\.\s*_|\.__init__\b|\bself\._\w")
+_GADGET_MESSAGE = "the chat template reaches into Python objects (a template-injection pattern)"
 # The names Python itself looks up on its objects, through which a template reaches its internals.
 _PYTHON_NAMES = frozenset(
     name for kind in (object, type, str, bytes, int, float, list, tuple, dict, set, BaseException, property, super,
@@ -286,6 +287,8 @@ LINT_MAX_NORMALIZED = LINT_MAX_CHARS * 5 // 4
 # model; the rest are reported as not checked.
 LINT_MAX_TEMPLATES = 16
 LINT_TOTAL_CHARS = 2 * LINT_MAX_NORMALIZED
+# Most steps of reading the names the templates of one model look up (``template_names``).
+LINT_TOTAL_STEPS = 4_000_000
 # Input characters normalized per NFKC call.
 _NORMALIZE_CHUNK = 4096
 
@@ -550,6 +553,10 @@ def _pieces(source: str) -> tuple[list, list]:
     return pieces, triggers_seen
 
 
+def _partly_checked(where: str) -> str:
+    return f"{where} was only partly checked: the chat templates of this model are larger than the lint reads per model"
+
+
 def lint_into(report: ScanReport, source: str, where: str,
               budget: int = LINT_MAX_NORMALIZED) -> int:
     """Lint the chat template *source* (named *where*) into *report*: its
@@ -564,9 +571,7 @@ def lint_into(report: ScanReport, source: str, where: str,
     if not cut and len(source) <= LINT_MAX_CHARS:
         report.linted.add(where)
     if cut and budget < LINT_MAX_NORMALIZED:
-        report.incomplete.append(
-            f"{where} was only partly checked: the chat templates of this model are larger "
-            "than the lint reads per model")
+        report.incomplete.append(_partly_checked(where))
     elif cut:
         report.findings.append(Finding(
             "template-expands", SEVERITY_HIGH,
@@ -585,18 +590,44 @@ def lint_into(report: ScanReport, source: str, where: str,
     return used
 
 
+def _names_into(report: ScanReport, source: str, where: str, steps_max: int) -> int:
+    """Read the names the chat template *source* (named *where*) looks up: adds the finding of
+    ``_GADGET_MESSAGE`` for an internal one, or an ``incomplete`` note when they cannot be read within
+    *steps_max* steps. A template with that finding already, or longer than ``LINT_MAX_CHARS``, is not
+    read. Returns the steps used."""
+    message = f"{where}: {_GADGET_MESSAGE}"
+    if len(source) > LINT_MAX_CHARS or any(f.message == message for f in report.findings):
+        return 0
+    from . import template_names
+    try:
+        line, steps = template_names.internal_lookup(source, steps_max)
+    except template_names.TooMuch:
+        report.linted.discard(where)
+        report.incomplete.append(_partly_checked(where))
+        return steps_max
+    except Exception as exc:  # noqa: BLE001 - whatever keeps a template from being read is an open check.
+        report.linted.discard(where)
+        report.incomplete.append(f"{where} could not be checked ({type(exc).__name__})")
+        return 0
+    if line is not None:
+        text = re.split(r"\r\n|\r|\n", source)[line - 1]
+        report.findings.append(Finding("template-python-gadget", SEVERITY_HIGH, message, evidence_excerpt(text)))
+    return steps
+
+
 def lint_all_into(report: ScanReport, templates: Iterable[tuple[str, str]]) -> int:
     """Lint the ``(where, source)`` chat templates of one model into *report*:
     the first ``LINT_MAX_TEMPLATES``, sharing ``LINT_TOTAL_CHARS`` normalized
-    characters (``lint_into``). Templates past either bound are counted, not
-    read, and reported in an ``incomplete`` note. Returns the count linted."""
-    linted = skipped = used = 0
+    characters (``lint_into``) and ``LINT_TOTAL_STEPS`` steps (``_names_into``).
+    Templates past the first two bounds are counted, not read, and reported in an ``incomplete`` note. Returns the count linted."""
+    linted = skipped = used = steps = 0
     for where, source in templates:
         if linted >= LINT_MAX_TEMPLATES or used >= LINT_TOTAL_CHARS:
             skipped += 1
             continue
         linted += 1
         used += lint_into(report, source, where, LINT_TOTAL_CHARS - used)
+        steps += _names_into(report, source, where, LINT_TOTAL_STEPS - steps)
     if skipped:
         report.incomplete.append(
             f"{skipped} more chat template(s) were not checked: at most "
@@ -671,8 +702,7 @@ def _lint(source: str, where: str, budget: int) -> tuple[list, int, bool]:
     m = next((m for m in _GADGET_RE.finditer(source) if not _is_quoted_value(source, m)), None)
     if m:
         _add("template-python-gadget", SEVERITY_HIGH,
-             "the chat template reaches into Python objects (a template-injection pattern)",
-             source, m)
+             _GADGET_MESSAGE, source, m)
     for i, ch in enumerate(original):
         cp = ord(ch)
         if 0xE0000 <= cp <= 0xE007F or 0x202A <= cp <= 0x202E or 0x2066 <= cp <= 0x2069:
