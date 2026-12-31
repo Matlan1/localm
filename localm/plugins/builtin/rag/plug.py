@@ -663,14 +663,15 @@ def _caller(request: Request) -> dict:
             "limited": not _hs.caller_grants(request, scopes.RAG)}
 
 
-def _require_shown(name: str, request: Request, coll=None) -> None:
+async def _require_shown(name: str, request: Request, coll=None) -> None:
     """Raise 404 when the caller is not shown collection *name* (``Collection.is_there_for``).
     *coll*, the collection this request writes to, is told the key (``Collection.for_key``)."""
     from localm.rag import Collection
     sender = _caller(request)["sender"]
     if coll is not None:
         coll.for_key = sender
-    if not Collection.is_there_for(name, sender):
+    if not await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), Collection.is_there_for, name, sender):
         raise HTTPException(404, f"No such collection: {name}")
 
 
@@ -688,10 +689,10 @@ def _may_write(name: str, request: Request) -> bool:
             and may_write(own, _caller(request)["sender"]))
 
 
-def _require_write(name: str, request: Request, coll=None) -> None:
+async def _require_write(name: str, request: Request, coll=None) -> None:
     """``_require_shown``, and 403 when the caller may only read collection *name*."""
     from localm.rag import OnlyReads
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     if not _may_write(name, request):
         raise HTTPException(403, str(OnlyReads()))
 
@@ -1096,16 +1097,19 @@ async def rag_collections(request: Request):
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
     owner = sender is None
-    names = collection_names()
-    peeked: dict = {n: Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
-                    for n in names}
-    cold = [n for n, s in peeked.items() if s is None]
-    if cold:
-        fresh = await loop.run_in_executor(
-            get_plugin_executor(),
-            lambda: {n: coll.stats() if owner else coll.detail(sender=sender) for n in cold
-                     for coll in [Collection.load_and_maybe_backfill(n)]})
-        peeked.update(fresh)
+
+    def read() -> dict:
+        peeked: dict = {}
+        for n in collection_names():
+            told = Collection.peek_stats(n) if owner else Collection.peek_detail(n, sender=sender)
+            if told is None:
+                coll = Collection.load_and_maybe_backfill(n)
+                told = coll.stats() if owner else coll.detail(sender=sender)
+            peeked[n] = told
+        return peeked
+
+    peeked = await loop.run_in_executor(get_plugin_executor(), read)
+    names = list(peeked)
     if not owner:
         names = [n for n in names if peeked[n]]
         names.sort(key=lambda n: peeked[n]["name"])
@@ -1160,20 +1164,21 @@ async def rag_detail(name: str, request: Request):
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
-    if not Collection.is_there_for(name, sender):
-        raise HTTPException(404, f"No such collection: {name}")
-    peeked = Collection.peek_detail(name, sender=sender)
-    if peeked is None:
-        def load():
-            try:
-                coll = Collection.load_and_maybe_backfill(name)
-            except ValueError as e:
-                raise HTTPException(400, str(e)) from e
-            if not coll.exists():
-                raise HTTPException(404, f"No such collection: {name}")
-            return coll.detail(sender=sender)
-        peeked = await loop.run_in_executor(get_plugin_executor(), load)
-    _require_shown(name, request)
+    await _require_shown(name, request)
+
+    def read():
+        peeked = Collection.peek_detail(name, sender=sender)
+        if peeked is not None:
+            return peeked
+        try:
+            coll = Collection.load_and_maybe_backfill(name)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if not coll.exists():
+            raise HTTPException(404, f"No such collection: {name}")
+        return coll.detail(sender=sender)
+    peeked = await loop.run_in_executor(get_plugin_executor(), read)
+    await _require_shown(name, request)
     if not peeked:
         raise HTTPException(404, f"No such collection: {name}")
     if sender is not None:
@@ -1267,7 +1272,7 @@ async def rag_delete(name: str, request: Request):
     # Collection() load. See test_rag_delete_does_not_load_collection.
     if not (collection_dir(checked_name) / "meta.json").is_file():
         raise HTTPException(404, f"No such collection: {name}")
-    _require_write(name, request)
+    await _require_write(name, request)
     try:
         who = _caller(request)
         if not await _write_off_loop(lambda: delete_collection(name, **who), request):
@@ -1327,7 +1332,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag import CollectionLockedError
     from localm.rag._store.shown import namer, plain_name, told_a_key
     coll = _get_collection_unloaded(name)
-    _require_write(name, request, coll)
+    await _require_write(name, request, coll)
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
     who = _caller(request)
@@ -1496,7 +1501,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     The folders of a key (rag_roots) do not limit what it uploads."""
     from localm.rag import CollectionLockedError
     coll = _get_collection_unloaded(name)
-    _require_write(name, request, coll)
+    await _require_write(name, request, coll)
     if not req.files:
         raise HTTPException(400, "No files given")
     if len(req.files) > 50:
@@ -1687,9 +1692,9 @@ async def rag_reembed(name: str, request: Request):
     A background job like add/upload: re-embedding a large collection is minutes of
     model work, so it streams progress rather than blocking the request.
     """
-    _require_write(name, request)
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     jobs = _require_jobs(request)
     sender = _caller(request)["sender"]
     owner = sender is None
@@ -1762,9 +1767,9 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     a job line naming the reason. The owner's repair keeps the hard floor only,
     as ``localm rag repair`` does.
     """
-    _require_write(name, request)
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     from localm.inference.http_server import effective_rag_roots
     from localm.rag.store import indexing_policy
     from localm.rag._store.leftout import only_owner_is_told
@@ -2265,9 +2270,9 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
 
 @_add_router.post("/api/rag/collections/{name}/remove-doc")
 async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
-    _require_write(name, request)
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     from localm.rag import NotYours
     who = _caller(request)
     try:
@@ -2293,7 +2298,7 @@ async def rag_gone(name: str, request: Request):
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
     from localm.rag.store import emptied, is_gone
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
 
     async def look(folder: str) -> Optional[bool]:
         try:
@@ -2367,9 +2372,9 @@ def _gone_by_name(result: dict, coll, sender: Optional[str]) -> dict:
 async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
     """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
     import localm.inference.http_server as _hs
-    _require_write(name, request)
+    await _require_write(name, request)
     coll = await _get_collection_off_loop(name, request)
-    _require_shown(name, request, coll)
+    await _require_shown(name, request, coll)
     owner, who = _hs.caller_is_operator(request), _caller(request)
     return await _write_off_loop(
         lambda: coll.remove_gone(req.docs, req.folders if owner else [], **who), request)

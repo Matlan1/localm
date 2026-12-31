@@ -5,6 +5,8 @@ Knowledge and found there by the owner only; a key adds what is its own."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,7 +15,9 @@ import pytest
 from localm import auth, runtime_location
 from localm.media import gallery
 from localm.models_folder import DATA_DIRS, set_data_file_owners
-from localm.rag._store.leftout import only_owner_is_told
+from localm.rag._store import leftout
+from localm.rag._store.confine import LocalmFolders, is_localm_file, is_own_secret
+from localm.rag._store.leftout import only_for_owner, only_owner_is_told
 from localm.rag.store import Collection, ConfinementError, confine_index_path, indexing_policy
 
 FILES = {"chats/c1.json": "zirconium", "sessions/s.jsonl": "vanadium", "logs/today.log": "tantalum",
@@ -71,6 +75,14 @@ def _found(name, sender):
 
 def _listed(name, sender):
     return {Path(d["path"]).name for d in Collection(name).detail(sender=sender)["docs"]}
+
+
+def _link_folder(link, target):
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 def test_a_key_adds_and_finds_none_of_them(home):
@@ -153,11 +165,7 @@ def test_a_key_that_loses_the_right_finds_its_uploads_no_more(home):
 def test_a_folder_of_the_data_folder_that_is_a_link_is_closed_too(home):
     elsewhere = home.parent / "elsewhere"
     (home / "memory").rename(elsewhere)
-    if sys.platform == "win32":
-        import _winapi
-        _winapi.CreateJunction(str(elsewhere), str(home / "memory"))
-    else:
-        (home / "memory").symlink_to(elsewhere, target_is_directory=True)
+    _link_folder(home / "memory", elsewhere)
     for path in (home / "memory" / "m.md", elsewhere / "m.md"):
         with pytest.raises(ConfinementError):
             confine_index_path(path, _policy(home.parent, sender=_key(["rag"])))
@@ -352,3 +360,106 @@ def test_a_removed_one_is_not_kept_as_a_file_with_credentials(home):
     left = Collection("shared").left_out()
     assert left["keys"] == [] and left["removed"] == [path]
     assert "key_file" not in Collection("shared")._meta["removed"][path]
+
+
+# --------------------------------------------------------------------------- #
+#  Asked once per folder                                                        #
+# --------------------------------------------------------------------------- #
+
+def _short(path):
+    """The path with the short names Windows gives, where it gives them."""
+    if sys.platform != "win32":
+        return path
+    import ctypes
+    room = ctypes.create_unicode_buffer(600)
+    return Path(room.value) if ctypes.windll.kernel32.GetShortPathNameW(str(path), room, 600) else path
+
+
+def _mixed(home):
+    """Paths to files of localm's own and to others, by every way there is to one."""
+    outside = home.parent
+    for rel in ("docs/a.txt", "docs/deep/er/b.txt", "install/.localm-update/kept/chats/k.json", "install/readme.txt",
+                "data of mine/c.txt", "elsewhere/m2.md"):
+        (outside / rel).parent.mkdir(parents=True, exist_ok=True)
+        (outside / rel).write_text("Something of one's own.", encoding="utf-8")
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    shutil.rmtree(home / "memory")
+    _link_folder(home / "memory", outside / "elsewhere")
+    _link_folder(outside / "docs" / "way in", home)
+    _link_folder(outside / "docs" / "way out", outside / "elsewhere")
+    ways = [outside / "docs", outside / "install", outside / "data of mine", outside / "elsewhere", home]
+    found = {Path(folder) / name for way in ways for folder, _dirs, names in os.walk(way, followlinks=True) for name in names}
+    os.link(home / "chats" / "c1.json", outside / "docs" / "hard.json")
+    found |= {outside / "docs" / "hard.json", home / "gone" / "x.txt", home / "chats" / "gone.json", outside / "gone" / "x.txt"}
+    try:
+        (outside / "docs" / "link.json").symlink_to(home / "chats" / "c1.json")
+        found.add(outside / "docs" / "link.json")
+    except OSError:
+        pass
+    found |= {_short(p) for p in found}
+    return sorted(str(p) for p in found) + ["upload:a.txt", "relative.txt"]
+
+
+def test_what_is_asked_once_per_folder_says_what_each_file_says_alone(home):
+    paths, folders = _mixed(home), LocalmFolders()
+    own = [p for p in paths if not p.startswith("upload:") and (is_own_secret(p) or is_localm_file(p))]
+    assert len(own) >= 15 and len(paths) - len(own) >= 10
+    assert [p for p in own if not folders.hold(p)] == []
+    for ordinary in ("docs/a.txt", "docs/deep/er/b.txt", "install/readme.txt", "data of mine/c.txt", "docs/hard.json", "gone/x.txt"):
+        assert folders.hold(home.parent / ordinary) is False, ordinary
+    meta = {"docs": {p: {"chunks": 1} for p in paths}}
+    alone = {p for p in paths if only_for_owner(p, {}, None) in ("key", "localm")}
+    assert Collection._hidden_in(meta, "a key") == alone and len(alone) >= 15
+
+
+def test_a_file_that_a_link_leads_to_is_hidden_wherever_the_link_lies(home):
+    docs = home.parent / "docs"
+    docs.mkdir()
+    (docs / "note.txt").write_text("Something about palladium.", encoding="utf-8")
+    _link_folder(docs / "way in", home / "chats")
+    linked = {"c1.json"}
+    try:
+        (docs / "today.txt").symlink_to(home / "logs" / "today.log")
+        linked.add("today.log")
+    except OSError:
+        pass
+    collection, _ = _add("links", docs)
+    assert {Path(d["path"]).name for d in collection.detail()["docs"]} == linked | {"note.txt"}
+    key = _key(["rag"])
+    assert _listed("links", key) == {"note.txt"} and _found("links", key) == {"palladium"}
+    assert Collection.peek_detail("links", sender=key)["n_docs"] == 1
+
+
+def test_each_folder_is_looked_at_once(home, monkeypatch):
+    docs = home.parent / "docs"
+    for n in range(40):
+        (docs / f"d{n % 2}").mkdir(parents=True, exist_ok=True)
+        (docs / f"d{n % 2}" / f"{n}.txt").write_text(f"paper {n}", encoding="utf-8")
+    _add("many", docs)
+    looked, asked = [], []
+    real, why = LocalmFolders._id, leftout.only_for_owner
+    monkeypatch.setattr(LocalmFolders, "_id", staticmethod(lambda f: looked.append(f) or real(f)))
+    monkeypatch.setattr(leftout, "only_for_owner", lambda *a: asked.append(a[0]) or why(*a))
+    key = _key(["rag"])
+    assert Collection._hidden_in(Collection("many")._meta, key) == set()
+    assert len(looked) == len(set(looked)) < 2 + 2 + len(docs.parents) + 2 and len(asked) == 40
+    asked.clear()
+    assert Collection.is_there_for("many", key) and len(asked) == 1, "the first document it is shown is enough"
+
+
+def test_an_answer_is_not_kept_for_the_next_one(home):
+    folder = home.parent / "docs"
+    folder.mkdir()
+    (folder / "c1.json").write_text("x", encoding="utf-8")
+    before = LocalmFolders()
+    assert before.hold(folder / "c1.json") is False
+    shutil.rmtree(folder)
+    _link_folder(folder, home / "chats")
+    assert LocalmFolders().hold(folder / "c1.json") is True
+
+
+def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
+    collection, _ = _add("theirs", home / "chats")
+    key = _key(["rag"])
+    assert not Collection.is_there_for("theirs", key) and Collection.peek_detail("theirs", sender=key) == {}
+    assert not collection.is_shown_to(key) and collection.is_shown_to(None)

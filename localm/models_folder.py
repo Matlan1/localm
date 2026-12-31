@@ -155,6 +155,11 @@ def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
     return (low, *rest) if kept else ()
 
 
+def data_folders(home) -> list:
+    """The data folder *home*, and each folder that one of its entries is a link to."""
+    return [home, *(target for _name, target in _linked_entries(str(home), _changed_at(home)))]
+
+
 def _changed_at(folder) -> int:
     try:
         return os.stat(folder).st_mtime_ns

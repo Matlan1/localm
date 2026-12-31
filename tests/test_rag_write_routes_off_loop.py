@@ -156,3 +156,30 @@ def test_the_credential_write_of_a_config_save_runs_off_the_event_loop(client, m
     r = c.patch("/v1/config", headers=_owner(), json={"hf_token": "hf_abcdefghijklmnop"})
     assert r.status_code == 200, r.text
     assert seen == ["thread"]
+
+
+@pytest.mark.parametrize("who", ["owner", "key"])
+def test_the_list_and_the_details_are_put_together_off_the_event_loop(client, monkeypatch, who):
+    from localm import auth
+    c, home = client
+    Collection("kb", base=home / "rag").create().add_uploads([{"filename": "a.txt", "data": b"wind energy"}])
+    headers = _owner() if who == "owner" else {"Authorization": f"Bearer {auth.create_key('k', ['rag'])['key']}"}
+    on_loop = []
+    real = Collection._peek_meta.__func__
+
+    def spy(cls, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(cls, *args, **kwargs)
+
+    monkeypatch.setattr(Collection, "_peek_meta", classmethod(spy))
+    for at in ("", "/kb", "/kb/gone"):
+        on_loop.clear()
+        assert c.get(f"/api/rag/collections{at}", headers=headers).status_code == 200
+        assert not any(on_loop) and (on_loop or at == "/kb/gone"), at
+    on_loop.clear()
+    assert c.post("/api/rag/collections/kb/remove-doc", json={"path": "upload:none.txt"}, headers=headers).status_code == 404
+    assert not any(on_loop) and bool(on_loop) is (who == "key")
