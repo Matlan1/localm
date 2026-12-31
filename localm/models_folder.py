@@ -116,8 +116,10 @@ def _is_folder(path: str, dev: int, ino: int) -> bool:
 
 
 def look_anew() -> None:
-    """Forget which folders ``below`` has looked at."""
+    """Forget which folders ``below`` has looked at, and where the entries of a data folder that
+    are links lead to."""
     _is_folder.cache_clear()
+    _linked_entries.cache_clear()
 
 
 def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:

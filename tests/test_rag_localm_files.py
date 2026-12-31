@@ -465,6 +465,21 @@ def test_an_answer_is_not_kept_for_the_next_one(home):
     assert LocalmFolders().hold(chat) is True
 
 
+def test_a_link_in_the_data_folder_that_leads_elsewhere_now_is_followed(home):
+    shutil.rmtree(home / "memory")
+    middle, first, second = (home.parent / name for name in ("middle", "first", "second"))
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "m.md").write_text("x", encoding="utf-8")
+    _link_folder(middle, first)
+    _link_folder(home / "memory", middle)
+    meta = {"docs": {str(folder / "m.md"): {"chunks": 1} for folder in (first, second)}}
+    assert Collection._hidden_in(meta, "a key") == {str(first / "m.md")}
+    os.rmdir(middle) if sys.platform == "win32" else middle.unlink()
+    _link_folder(middle, second)
+    assert Collection._hidden_in(meta, "a key") == {str(second / "m.md")}
+
+
 def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
     collection, _ = _add("theirs", home / "chats")
     key = _key(["rag"])

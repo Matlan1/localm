@@ -1093,7 +1093,7 @@ async def rag_collections(request: Request):
     from localm import auth, scopes
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection, collection_names
-    from localm.rag.store import collection_dir, may_use, only_keys
+    from localm.rag.store import collection_dir, only_keys
     loop = asyncio.get_running_loop()
     sender = _caller(request)["sender"]
     owner = sender is None
@@ -1115,8 +1115,12 @@ async def rag_collections(request: Request):
     # is loaded, which leaves every collection's dim_mismatch None.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     keys = auth.keys_for(scopes.RAG_SEARCH) if owner else {}
-    # Without what was deleted, or closed to the key, while the rest was read.
-    names = [n for n in peeked if peeked[n] and may_use(n, sender) and (collection_dir(n) / "meta.json").is_file()]
+
+    def still_there() -> list:
+        """What was not deleted, or closed to the key, while the rest was read."""
+        return [n for n in peeked if peeked[n] and (collection_dir(n) / "meta.json").is_file()
+                and Collection.is_there_for(n, sender)]
+    names = await loop.run_in_executor(get_plugin_executor(), still_there)
     if not owner:
         names.sort(key=lambda n: peeked[n]["name"])
         for n in names:

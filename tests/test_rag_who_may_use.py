@@ -206,7 +206,7 @@ def test_the_list_and_the_details_tell_only_the_owner(kb):
     assert "access" not in kb.ask("adds", "GET").json()["collections"][0] and "access" not in kb.ask("adds", "GET", "/kb").json()
 
 
-@pytest.mark.parametrize("change", ["deleted", "closed"])
+@pytest.mark.parametrize("change", ["deleted", "closed", "made again with a chat of the owner's"])
 @pytest.mark.parametrize("when", ["while the others are read", "after the last was read"])
 def test_a_list_does_not_name_what_went_away_while_it_was_made(kb, monkeypatch, change, when):
     """A collection only the owner may use, or one that is closed to the key meanwhile."""
@@ -218,8 +218,17 @@ def test_a_list_does_not_name_what_went_away_while_it_was_made(kb, monkeypatch, 
     asked = []
 
     def go_on():
-        if not asked:
-            asked.append(store.delete_collection("zz secret plan") if change == "deleted" else set_access("zz secret plan", {}))
+        if asked:
+            return
+        asked.append(change)
+        if change == "closed":
+            return set_access("zz secret plan", {})
+        store.delete_collection("zz secret plan")
+        if change != "deleted":
+            chats = rag_dir().parent / "chats"
+            chats.mkdir(exist_ok=True)
+            (chats / "c.json").write_text("a chat", encoding="utf-8")
+            Collection("zz secret plan").create().add_paths([str(chats)])
     real = Collection.peek_detail.__func__
     if when == "after the last was read":
         monkeypatch.setattr(embedder, "loaded_dim", go_on)
