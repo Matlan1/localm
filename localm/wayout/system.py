@@ -16,7 +16,7 @@ import sys
 import threading
 from typing import Any, Hashable, Optional
 
-from localm.netroute import DIRECT, Way, WayUnknown, parse_proxy
+from localm.wayout.routes import DIRECT, Way, WayUnknown, parse_proxy
 
 #: The longest wait for a proxy script.
 LIMIT_S = 10.0

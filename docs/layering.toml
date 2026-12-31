@@ -114,6 +114,11 @@ role = "The owner-only store of tokens and API keys (Hugging Face, CivitAI, Anth
 units = ["model_source_credentials"]
 
 [[tier]]
+name = "way-out"
+role = "How a request leaves this computer: directly or through a proxy of the variables or of the system, the connection through it, and what a server behind it has to show. Below the network policy, which decides what may be asked."
+units = ["wayout"]
+
+[[tier]]
 name = "this-machine"
 role = "Requests to this machine's own server and to other LocaLM servers on it, without a proxy. Built on the address rules of the foundation."
 units = ["loopback_http"]

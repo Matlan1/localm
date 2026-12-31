@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Open a connection to a host through one way of :mod:`localm.netroute`.
+"""Open a connection to a host through one way of :mod:`localm.wayout.routes`.
 
 ``open_tunnel`` returns a socket that carries bytes to the host and port asked for: the
 proxy was told the name with ``CONNECT`` or as a SOCKS address, and nothing was sent to
@@ -15,9 +15,10 @@ import re
 import socket
 import ssl
 import struct
+import threading
 from typing import Any, Optional
 
-from localm.netroute import Way
+from localm.wayout.routes import Way
 
 #: The longest head of an answer of a proxy.
 HEAD_MOST = 64 * 1024
@@ -185,16 +186,39 @@ def _socks4(sock: Any, way: Way, host: str, port: int) -> None:
 _SPEAK = {"http": _http_connect, "https": _http_connect, "socks5": _socks5, "socks4": _socks4}
 
 
-def proxy_tls() -> ssl.SSLContext:
-    """The TLS settings for the connection to a proxy that itself speaks TLS: the
-    certificates of this computer and the public list."""
-    context = ssl.create_default_context()
-    try:
-        import certifi
-        context.load_verify_locations(certifi.where())
-    except (ImportError, OSError, ssl.SSLError):
-        pass                                   # the computer's own certificates stand alone
-    return context
+def _bridged(outer: Any) -> socket.socket:
+    """A plain socket whose bytes go through *outer*, the TLS connection to the proxy, so
+    that the TLS of the server can run inside it. Two threads pass the bytes on until
+    either end closes."""
+    near, far = socket.socketpair()
+
+    def pump(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass                               # one end is gone; the other is closed below
+        finally:
+            for end in (far, outer):
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass                       # closed already
+
+    outer.settimeout(None)
+    threads = [threading.Thread(target=pump, args=ends, name="proxy-tls", daemon=True)
+               for ends in ((outer, far), (far, outer))]
+    for thread in threads:
+        thread.start()
+
+    def close():
+        for thread in threads:
+            thread.join()
+        far.close()
+        outer.close()
+
+    threading.Thread(target=close, name="proxy-tls-end", daemon=True).start()
+    return near
 
 
 def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any:
@@ -211,11 +235,15 @@ def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if way.kind == "https":
             try:
-                sock = proxy_tls().wrap_socket(sock, server_hostname=way.host)
+                from localm.wayout.proof import tls_context
+                sock = tls_context().wrap_socket(sock, server_hostname=way.host)
             except ssl.SSLCertVerificationError as exc:
                 raise ProxyFault(f"{named(way)} has a certificate that this computer does not "
                                  f"trust ({exc.verify_message}).") from exc
         _SPEAK[way.kind](sock, way, host, port)
+        if way.kind == "https":
+            sock = _bridged(sock)
+            sock.settimeout(timeout)
     except ProxyFault:
         sock.close()
         raise

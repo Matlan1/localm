@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Is the server behind a proxy the one that was asked for, and not one inside the
+person's own network?
+
+Through a proxy nobody but the proxy sees which address a name leads to. The server's
+certificate takes the place of the address: ``check`` runs on a finished TLS handshake,
+before anything of a request is sent.
+
+- The verified chain ends at an authority of the public list (certifi): the server is who
+  the name says.
+- It ends at an authority only this computer trusts: either the proxy opens encrypted
+  connections and signs for every server, or it is a server of the own network. The key
+  that signed the certificate must be one the proxy uses for the fixed hosts of LocaLM.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import ssl
+import threading
+import time
+from typing import Any
+
+from localm.debuglog import logger
+from localm.wayout.routes import Way
+
+#: Hosts LocaLM's own downloads use. Only they teach which keys a proxy signs with.
+FIXED_HOSTS = ("github.com", "pypi.org", "files.pythonhosted.org")
+#: How long the keys of a proxy are used again.
+KEYS_KEPT_S = 600.0
+_LEARN_TIMEOUT_S = 10.0
+_CONTEXT_KEPT_S = 600.0
+
+
+class NotProven(Exception):
+    """LocaLM cannot tell whether the server is one of the own network. *issuer* is the
+    name of the authority that signed its certificate."""
+
+    def __init__(self, host: str, issuer: str):
+        super().__init__(f"LocaLM cannot tell whether {host} is a server in your network. "
+                         f"It was not opened. (Its certificate comes from '{issuer}'.)")
+        self.host, self.issuer = host, issuer
+
+
+_lock = threading.Lock()
+_context: list = [None, 0.0]
+_keys: dict = {}
+
+
+def tls_context() -> ssl.SSLContext:
+    """The TLS settings for a checked request: the certificates of this computer and the
+    public list together. One context is shared until it is ``_CONTEXT_KEPT_S`` old, so a
+    certificate installed meanwhile is found."""
+    import certifi
+    with _lock:
+        if _context[0] is None or time.monotonic() - _context[1] > _CONTEXT_KEPT_S:
+            context = ssl.create_default_context()
+            context.load_verify_locations(certifi.where())
+            _context[:] = [context, time.monotonic()]
+        return _context[0]
+
+
+def forget() -> None:
+    """Drop the shared context and the learnt keys."""
+    with _lock:
+        _context[:] = [None, 0.0]
+        _keys.clear()
+
+
+@functools.lru_cache(maxsize=1)
+def _public_authorities() -> frozenset:
+    import certifi
+    with open(certifi.where(), encoding="ascii", errors="replace") as listed:
+        text = listed.read()
+    end = "-----END CERTIFICATE-----"
+    found = set()
+    for block in text.split(end)[:-1]:
+        pem = block[block.index("-----BEGIN CERTIFICATE-----"):] + end + "\n"
+        found.add(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).digest())
+    return frozenset(found)
+
+
+def verified_chain(sock: Any) -> list:
+    """The certificates OpenSSL verified for *sock*, the server's first and the authority
+    last, each as DER bytes."""
+    if hasattr(sock, "get_verified_chain"):                     # Python 3.13
+        chain = sock.get_verified_chain()
+    else:
+        chain = sock._sslobj.get_verified_chain()
+    import _ssl
+    return [c if isinstance(c, bytes) else c.public_bytes(_ssl.ENCODING_DER) for c in chain or ()]
+
+
+def _signer(chain: list) -> tuple:
+    """``(digest of the key, name)`` of the direct issuer of the server's certificate."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    issuer = x509.load_der_x509_certificate(chain[1] if len(chain) > 1 else chain[0])
+    key = issuer.public_key().public_bytes(serialization.Encoding.DER,
+                                           serialization.PublicFormat.SubjectPublicKeyInfo)
+    names = issuer.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+    name = str(names[0].value) if names else issuer.subject.rfc4514_string()
+    return hashlib.sha256(key).digest(), " ".join(name.split())[:80]
+
+
+def is_public(chain: list) -> bool:
+    """True when the authority at the end of the verified *chain* is on the public list."""
+    return bool(chain) and hashlib.sha256(chain[-1]).digest() in _public_authorities()
+
+
+def _signs_with(way: Way, wanted: bytes) -> bool:
+    """True when *way* signs the certificates of LocaLM's fixed hosts with the key
+    *wanted*. Asks them one after the other until one shows it."""
+    from localm.wayout.tunnel import open_tunnel
+    name = (way.kind, way.host, way.port)
+    with _lock:
+        keys, asked, until = _keys.get(name, (frozenset(), (), 0.0))
+        if until < time.monotonic():
+            keys, asked, until = frozenset(), (), time.monotonic() + KEYS_KEPT_S
+    for host in FIXED_HOSTS:
+        if wanted in keys:
+            break
+        if host in asked:
+            continue
+        asked += (host,)
+        try:
+            with open_tunnel(way, host, 443, _LEARN_TIMEOUT_S) as plain:
+                with tls_context().wrap_socket(plain, server_hostname=host) as sock:
+                    chain = verified_chain(sock)
+            if chain and not is_public(chain):
+                keys |= {_signer(chain)[0]}
+        except (OSError, ValueError) as exc:
+            logger.debug("proof: %s through %s showed no certificate: %s", host, way.label, exc)
+    with _lock:
+        before = _keys.get(name, (frozenset(), (), 0.0))[0]
+        _keys[name] = (keys | before, asked, until)
+    return wanted in keys
+
+
+def check(sock: Any, way: Way, host: str) -> None:
+    """Return when the server at the other end of *sock*, a TLS connection to *host*
+    through the proxy *way*, is the one asked for; else raise NotProven."""
+    chain = verified_chain(sock)
+    if is_public(chain):
+        return
+    if not chain:
+        raise NotProven(host, "unknown")
+    key, issuer = _signer(chain)
+    if not _signs_with(way, key):
+        raise NotProven(host, issuer)

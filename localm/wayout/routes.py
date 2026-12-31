@@ -4,7 +4,7 @@
 ``ways(url)`` is asked anew for every address and every redirect. The order: this
 machine is always reached directly; then the proxy variables with ``NO_PROXY``; then
 the settings of the system, a fixed proxy or a script the system evaluates
-(:mod:`localm.netroute_system`). Without any of them the way is direct.
+(:mod:`localm.wayout.system`). Without any of them the way is direct.
 """
 
 from __future__ import annotations
@@ -179,8 +179,8 @@ def _answering_first(found: list) -> list:
 def _from_system(scheme: str, host: str, port: int) -> list:
     """The ways the settings of the system give; one answer is shared by everybody who
     asks for the same address within ``KEPT_S``."""
-    from localm import netroute_system
-    settings = netroute_system.settings()
+    from localm.wayout import system
+    settings = system.settings()
     if settings is None:
         return [DIRECT]
     key = (settings, scheme, host, port)
@@ -196,7 +196,7 @@ def _from_system(scheme: str, host: str, port: int) -> list:
             mine = False
     if mine:
         try:
-            entry[0] = netroute_system.ways(settings, scheme, host, port)
+            entry[0] = system.ways(settings, scheme, host, port)
         except WayUnknown as exc:
             entry[0] = exc
             logger.debug("way out: %s", exc)
@@ -208,7 +208,7 @@ def _from_system(scheme: str, host: str, port: int) -> list:
             entry[2] = time.monotonic() + KEPT_S
             entry[1].set()
     else:
-        entry[1].wait(netroute_system.LIMIT_S + 5)
+        entry[1].wait(system.LIMIT_S + 5)
     if isinstance(entry[0], WayUnknown):
         raise entry[0]
     return entry[0] or [DIRECT]
