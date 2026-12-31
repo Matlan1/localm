@@ -587,7 +587,8 @@ LocaLM reads the language and version from the project's own files, such as `pyp
 `Cargo.toml`, and tells the model. In a folder without such a file it goes by the source files, and knows a version for PowerShell alone. Parts of a project in their own folders can have their own language.
 
 Shell scripts (`.sh`, `.bash`, `.bats`) and PowerShell scripts (`.ps1`, `.psm1`, `.psd1`) have no project file. They are a language of
-the project when it has no other source files, and beside another language from five files of a kind on, listed after it. For PowerShell the version is the newest one that
+the project when no project file names another one and no other source file is there. Beside another language they join from five files
+of a kind on, listed after it. For PowerShell the version is the newest one that
 a `#Requires` line or a module manifest in the project folder asks for.
 
 If it guesses wrong, set the language yourself, also for a single folder. You can also name the interpreter or compiler:

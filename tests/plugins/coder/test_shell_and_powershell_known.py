@@ -41,6 +41,8 @@ def _scripts(count: int, ending: str = ".sh") -> dict[str, str]:
     ({"app.rb": "1\n", **_scripts(7)}, ["Ruby", "Shell"]),
     ({"Makefile": "all:\n", "main.py": "x = 1\n", "build.sh": "echo\n"}, []),
     ({"Makefile": "all:\n", "main.py": "x = 1\n", **_scripts(6)}, []),
+    ({"Makefile": "all:\n", "src/Makefile": "all:\n", "src/a.c": "int a;\n", "build.sh": "echo\n"}, []),
+    ({"Makefile": "all:\n", "init.lua": "x = 1\n", "build.sh": "echo\n"}, []),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(9)}, ["Python", "Shell"]),
     ({"pyproject.toml": "[project]\n", **_scripts(6, ".psm1")}, ["Python", "PowerShell"]),
@@ -65,9 +67,9 @@ def test_a_script_beside_a_makefile_leaves_the_source_files_to_name_the_language
 
 
 def test_the_home_folder_gets_no_script_language(tmp_path, monkeypatch):
-    _written(tmp_path, {"package.json": "{}\n", **_scripts(9)})
+    _written(tmp_path, {"package.json": "{}\n", "requirements.txt": "x\n", "a.js": "1\n", **_scripts(9)})
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    assert _labels(tmp_path) == ["JavaScript"]
+    assert sorted(_labels(tmp_path)) == ["JavaScript", "Python"]
 
 
 @pytest.mark.parametrize("data, label", [

@@ -642,12 +642,13 @@ def _by_files(root: Path, name: str, count: int, whole: bool) -> ProjectLanguage
     return ProjectLanguage(name, version, asked or source, at_least=bool(version), files=count if whole else 0)
 
 
-def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
+def _count_sources(root: Path, every: bool = False) -> tuple[dict[str, int], bool]:
     """How many source files of each language sit in *root* (at most
     ``_COUNT_LIMIT`` files in ``_COUNT_FOLDERS`` folders and ``_COUNT_DEPTH``
     folders deep, the upper folders first, skipping links, the folders the project
     map skips and the parts with build files of their own), and whether none of
-    these limits ended the count."""
+    these limits ended the count. With *every* those parts are counted too, as are the files of the languages that are
+    only partly known."""
     counts: dict[str, int] = {}
     seen = folders = 0
     whole = True
@@ -661,7 +662,7 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
             entries = list(os.scandir(folder))
         except OSError:
             continue
-        if depth and _part_files({entry.name for entry in entries}):
+        if depth and not every and _part_files({entry.name for entry in entries}):
             continue
         for entry in entries:
             if seen >= _COUNT_LIMIT:
@@ -679,7 +680,8 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
             except OSError:
                 continue
             seen += 1
-            lang = _EXTENSIONS.get(os.path.splitext(entry.name)[1].lower())
+            known = languages.of_file(entry.name) if every else None
+            lang = known.name if known else _EXTENSIONS.get(os.path.splitext(entry.name)[1].lower())
             if lang:
                 counts[lang] = counts.get(lang, 0) + 1
     return counts, whole
@@ -717,13 +719,16 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     found += [lang for lang in (_php(root, names), _ruby(root, names), _python(root, names)) if lang is not None]
     if not found and not entries:
         return _of_loose_files(root)
-    counts, whole = ({}, False) if len(found) < 2 and _too_wide(root) else _count_sources(root)
+    wide = _too_wide(root)
+    counts, whole = ({}, False) if wide and len(found) < 2 else _count_sources(root)
     # Scripts come after the languages that build files name. Where these name none, scripts join only when no other
-    # source file is there: with one, ``languages_by_files`` goes by the source files.
-    alone = not found and whole and all(name in _BESIDE for name in counts)
-    scripts = [_by_files(root, name, counts[name], whole) for name, least in sorted(
-        _BESIDE.items(), key=lambda item: (-counts.get(item[0], 0), item[0]))
-        if (found or alone) and counts.get(name, 0) >= (least if found else 1)]
+    # source file is there, in the parts too: with one, ``languages_by_files`` goes by the source files.
+    scripts = []
+    if not wide and any(name in counts for name in _BESIDE):
+        if found or all(name in _BESIDE for name in _count_sources(root, every=True)[0]):
+            scripts = [_by_files(root, name, counts[name], whole) for name, least in sorted(
+                _BESIDE.items(), key=lambda item: (-counts.get(item[0], 0), item[0]))
+                if counts.get(name, 0) >= (least if found else 1)]
     if len(found) < 2:
         return (*found, *scripts)
     # A Gemfile or a composer.json beside another language can serve its tools alone.
