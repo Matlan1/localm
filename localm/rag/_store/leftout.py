@@ -22,7 +22,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import is_credential_path, is_own_secret, is_update_copy
+from .confine import is_credential_path, is_localm_file, is_own_secret
 from .names import Names
 
 
@@ -43,8 +43,9 @@ _REMOVED = "removed"
 _BY_KEY = "uploaded_by_key"
 _KEY_FILE = "key_file"
 
-# In the docs entry of an upload only the owner may search: the keys (``principal_id``)
-# that sent exactly this content too and may search it as well.
+# In the docs entry of a document only the owner may search: the keys (``principal_id``)
+# that may search it as well, of an upload those that sent exactly this content too, of a
+# file localm wrote for itself those that added it as their own.
 _SENT_BY = "sent_by"
 
 # In a docs entry: the key (``principal_id``) that brought the document, whether that key
@@ -87,8 +88,9 @@ def names_key_file(path: str) -> bool:
 
 def only_owner_is_told(path: str, owner_only: set) -> bool:
     """Whether nobody but the owner is told of the file *path*: a document of *owner_only*
-    (``Collection.owner_only``), or one with the name of a key file or in a credential folder."""
-    return path in owner_only or names_key_file(path) or is_credential_path(path) or is_update_copy(path)
+    (``Collection.owner_only``), one with the name of a key file or in a credential folder, or
+    one localm wrote for itself."""
+    return path in owner_only or names_key_file(path) or is_credential_path(path) or is_localm_file(path)
 
 
 def _below(path: str, root: str) -> bool:
@@ -102,8 +104,8 @@ def is_key_name(name: str, text: str) -> bool:
 
 def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optional[str]:
     """Why only the owner can search the indexed document *source*, as far as its docs
-    *entry* and its record *archive* say: "key" for a key file, "inside" for an archive
-    holding some, None for any other document."""
+    *entry* and its record *archive* say: "key" for a key file, "localm" for a file localm
+    wrote for itself, "inside" for an archive holding key files, None for any other document."""
     if entry.get(_BY_KEY):
         return None
     name = member_parts(source.removeprefix("upload:"))[-1]
@@ -111,6 +113,8 @@ def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optiona
             or is_secret_index_name(name) and not name.lower().endswith(".asc")
             or not source.startswith("upload:") and is_own_secret(source)):
         return "key"
+    if not source.startswith("upload:") and is_localm_file(source):
+        return "localm"
     return "inside" if archive and (archive["in"] or archive["no_text"]) else None
 
 
@@ -222,6 +226,8 @@ class KeyRun:
         self.archives: dict[str, list] = {}
         # The removed documents a walk met and left out, key files not among them.
         self.stay_out: set = set()
+        # Whether a walk left out a file localm wrote for itself.
+        self.localm_left = False
         # The key that may change only what it added, of whose run this is.
         self.limited_to: Optional[str] = None
         self._key_paths: Optional[set] = None
@@ -535,12 +541,12 @@ class _CollectionLeftOut:
         return out
 
     def owner_only(self) -> set:
-        """The indexed key files, as far as meta.json says (``only_for_owner``): documents
-        nobody but the owner, and who sent them too, is told of."""
+        """The indexed key files and files localm wrote for itself, as far as meta.json says
+        (``only_for_owner``): documents nobody but the owner, and who sent them too, is told of."""
         return self._hidden_in(self._meta, "")
 
     def hidden_from(self, sender: Optional[str]) -> set:
-        """The documents the key *sender* is not shown: the key files it did not send too.
+        """The documents the key *sender* is not shown: those of ``owner_only`` it did not send too.
         None, the owner, is shown everything."""
         return self._hidden_in(self._meta, sender)
 
@@ -552,8 +558,7 @@ class _CollectionLeftOut:
         docs = meta.get("docs")
         return {source for source, entry in (docs if isinstance(docs, dict) else {}).items()
                 if isinstance(entry, dict) and sender not in senders(entry)
-                and (only_for_owner(source, entry, archives.get(source)) == "key"
-                     or not entry.get(_BY_KEY) and not source.startswith("upload:") and is_update_copy(source))}
+                and only_for_owner(source, entry, archives.get(source)) in ("key", "localm")}
 
     def is_shown_to(self, sender: Optional[str]) -> bool:
         """Whether the collection is there for the key *sender*: not when only other keys
@@ -604,8 +609,8 @@ class _CollectionLeftOut:
         return next(k for n in itertools.count(2) for k in [named(n)] if k not in docs)
 
     def _closed_sources(self, sender: Optional[str] = None) -> set:
-        """The documents only the owner may search: key files, and archives holding
-        some. A document another key uploaded is none, nor one the key *sender* sent too."""
+        """The documents only the owner may search: key files, archives holding some, and
+        files localm wrote for itself. A document another key uploaded is none, nor one the key *sender* sent too."""
         docs, run = self._meta.get("docs") or {}, KeyRun(self)
         closed: set = set()
         seen: set = set()
@@ -620,7 +625,7 @@ class _CollectionLeftOut:
                     or is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
                     or (maybe_archive(source) and run.held(source))
-                    or (not source.startswith("upload:") and (is_own_secret(source) or is_update_copy(source)))):
+                    or (not source.startswith("upload:") and (is_own_secret(source) or is_localm_file(source)))):
                 closed.add(source)
         return closed
 
@@ -765,7 +770,8 @@ class _CollectionLeftOut:
         missing = isinstance(entry, dict) and entry.get("missing")
         self._meta.setdefault(_REMOVED, {})[source] = {
             "at": time.time(), **({_BY: by} if by else {}),
-            **({_KEY_FILE: True} if source in self.owner_only() else {}),
+            **({_KEY_FILE: True} if isinstance(entry, dict)
+               and only_for_owner(source, entry, None) == "key" else {}),
             **({"gone": True} if missing else {})}
 
     def _forget_removed(self, folder: str) -> None:

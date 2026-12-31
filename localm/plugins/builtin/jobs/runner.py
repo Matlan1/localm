@@ -946,7 +946,7 @@ def _run_rag(job: Job) -> str:
     owner = _created_by_owner(job)
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots, owner=owner),
+                             policy=indexing_policy(key_roots=key_roots, owner=owner, sender=sender),
                              on_progress=_progress, sender=sender)
     except NotThere as e:
         raise JobError(none) from e

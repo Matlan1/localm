@@ -25,9 +25,9 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
-from .confine import by_owner, in_index_dir, is_credential_path
+from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file
 from .leftout import (_BY, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut, is_key_name)
+                      _SENT_BY, _CollectionLeftOut, is_key_name, senders)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -347,14 +347,16 @@ class _CollectionIndexing(_CollectionLeftOut):
             pruned: list[tuple[Path, str]] = []
             for f in sorted(_walk_files(
                     p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
+                others = not by_owner(policy) and is_localm_file(f)
                 if f.suffix.lower() in UNINDEXABLE_SUFFIXES:
-                    leave(f, binary_skip_reason(f.suffix.lower()), is_secret_index_name(f.name))
+                    leave(f, binary_skip_reason(f.suffix.lower()), others or is_secret_index_name(f.name))
                     continue
                 target = resolve_keeping_mapped_drive(f)
                 is_key = is_key_file(f) or is_key_file(target)
                 why = _refused_reason(
                     target, {**policy, "owner": True} if is_key and policy else policy)
                 if why is not None:
+                    keys.localm_left |= others
                     if why:
                         leave(f, why, True)
                     continue
@@ -468,7 +470,8 @@ class _CollectionIndexing(_CollectionLeftOut):
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
-                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out), **told}
+                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out),
+                    "localm_files_left": keys.localm_left, **told}
 
         added = updated = skipped = 0
         failed: list = []
@@ -541,7 +544,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                     and known.get("hash") == digest)
             only = (keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
                     if same else None)
+            own = [sender] if sender and is_localm_file(f) else []
             if same and only is None:
+                if own and sender not in senders(known):
+                    known[_SENT_BY] = [*senders(known), sender]
+                    meta_dirty = True
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
@@ -611,6 +618,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
+                **({_SENT_BY: sent} if (sent := list(dict.fromkeys([*senders(known or {}), *own]))) else {}),
                 **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
@@ -635,7 +643,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
                 "key_files_kept_for_owner": kept_for_owner,
-                "stay_out": sorted(keys.stay_out), **told}
+                "stay_out": sorted(keys.stay_out),
+                "localm_files_left": keys.localm_left, **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it

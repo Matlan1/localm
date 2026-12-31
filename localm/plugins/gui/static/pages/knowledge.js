@@ -1366,7 +1366,7 @@ export async function kbInfoModal(name) {
     if (data.access) paintAccess(body.appendChild(el("div")), name, data.access);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
-      const kind = d.only_for_owner === "key" ? "keyFile" : "keysInside";
+      const kind = { key: "keyFile", localm: "localmFile" }[d.only_for_owner] || "keysInside";
       const notes = [!d.only_for_owner ? el("span", "t", tn("knowledge.chunksCount", d.chunks))
         : el("span", "", t(`knowledge.info.${kind}${d.sent_by ? "Sent" : ""}`))];
       if (d.missing) {

@@ -1752,6 +1752,8 @@ export const I18N_EN = {
   "knowledge.info.keyFileSent": "file with credentials, only you and the API key it was uploaded with can search it",
   "knowledge.info.keysInside": "files with credentials inside, only you can search it",
   "knowledge.info.keysInsideSent": "files with credentials inside, only you and the API key it was uploaded with can search it",
+  "knowledge.info.localmFile": "a file of LocaLM's own, only you can search it",
+  "knowledge.info.localmFileSent": "a file of LocaLM's own, only you and the API key that added it can search it",
   "knowledge.leftOut.add": "Add",
   "knowledge.leftOut.addAll.one": "Add it",
   "knowledge.leftOut.addAll.other": "Add all {count}",

@@ -1657,6 +1657,8 @@
   "knowledge.info.keyFileSent": "fichier avec des identifiants, seuls vous et la clé LocaLM qui a servi à l'importer pouvez y chercher",
   "knowledge.info.keysInside": "contient des fichiers avec des identifiants, vous seul pouvez y chercher",
   "knowledge.info.keysInsideSent": "contient des fichiers avec des identifiants, seuls vous et la clé LocaLM qui a servi à l'importer pouvez y chercher",
+  "knowledge.info.localmFile": "fichier propre à LocaLM, vous seul pouvez y chercher",
+  "knowledge.info.localmFileSent": "fichier propre à LocaLM, seuls vous et la clé LocaLM qui a servi à l'ajouter pouvez y chercher",
   "knowledge.leftOut.add": "Ajouter",
   "knowledge.leftOut.addAll.one": "L'ajouter",
   "knowledge.leftOut.addAll.other": "Ajouter les {count}",

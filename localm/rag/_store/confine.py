@@ -67,17 +67,51 @@ def is_own_secret(path) -> bool:
     return bool(rel) and is_secret_entry(rel)
 
 
-def is_update_copy(path) -> bool:
-    """Whether *path* lies in a copy of the data folder made before a downgrade, or in
-    the folder an update keeps its files in, in the install folder."""
+def _data_entry(path) -> tuple:
+    """The parts of *path* below localm's data folder, the first in lower case, when it is
+    one of the entries localm makes there (``models_folder.is_data_entry``) or lies in one;
+    empty for any other path."""
     from localm.config import home_dir
-    from localm.models_folder import in_data_copy
+    from localm.models_folder import is_data_entry
+    rel = below(path, home_dir())
+    top, *rest = Path(rel).parts if rel else ("",)
+    return (top.lower(), *rest) if is_data_entry(top) or is_data_entry(top.lower()) else ()
+
+
+def is_localm_file(path) -> bool:
+    """Whether *path* is something localm wrote for itself: an entry of its data folder
+    (``_data_entry``), or in the folder an update keeps its files in, in the install folder."""
     from localm.runtime_location import install_root
     from localm.update_mechanism import mover
-    rel = below(path, home_dir())
-    if rel and in_data_copy(rel):
+    return bool(_data_entry(path)) or bool(below(path, install_root() / mover.FOLDER))
+
+
+def _is_senders_own(path, policy: dict) -> bool:
+    """Whether the localm file *path* (``is_localm_file``) is one the key of *policy* may
+    add: in a folder the key was given that is itself such an entry or lies in one, a file
+    of a gallery that this key made, or one in ``uploads`` for a key that may upload and
+    delete there. Never a copy an update keeps."""
+    from localm import auth, scopes
+    from localm.media import gallery, paths
+    from localm.models_folder import in_data_copy
+    parts = _data_entry(path)
+    if not parts or in_data_copy("/".join(parts)):
+        return False
+    if policy.get("key_scoped") and any(_data_entry(r) and below(path, r) is not None
+                                        for r in policy.get("allowed", [])):
         return True
-    return bool(below(path, install_root() / mover.FOLDER))
+    sender = policy.get("sender")
+    if not sender or len(parts) != 2:
+        return False
+    if parts[0] == paths.UPLOADS_DIR_NAME:
+        grant = auth.grant_for_key_hash(sender)
+        return grant is not None and scopes.grants(grant.scopes, scopes.CONFIG_WRITE)
+    kind = {paths.IMAGE_DIR_NAME: "image", paths.VIDEO_DIR_NAME: "video",
+            paths.MUSIC_DIR_NAME: "music"}.get(parts[0])
+    try:
+        return kind is not None and gallery.owner_of(kind, parts[1]) == sender
+    except gallery.GalleryIndexUnreadable:
+        return False
 
 
 def in_index_dir(p) -> bool:
@@ -126,7 +160,7 @@ def by_owner(policy: Optional[dict]) -> bool:
 
 def indexing_policy(cfg: Optional[dict] = None,
                     key_roots: Optional[list] = None, *,
-                    owner: bool = False) -> dict:
+                    owner: bool = False, sender: Optional[str] = None) -> dict:
     """The current RAG indexing confinement policy, read from config.
 
     ``mode`` is ``whitelist`` (index only your home folder, the working directory,
@@ -148,7 +182,8 @@ def indexing_policy(cfg: Optional[dict] = None,
     this exactly as it does for the global policy; only the whitelist SET changes.
 
     *owner* marks the caller as the owner (``caller_is_operator``), who may name
-    a key or password file; for any other caller such a file is refused.
+    a key or password file; for any other caller such a file is refused, and so is one
+    localm wrote for itself unless it is that of the key *sender* (``principal_id``).
     """
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
@@ -172,7 +207,7 @@ def indexing_policy(cfg: Optional[dict] = None,
             except (OSError, ValueError):
                 continue
         return {"mode": "whitelist", "allowed": resolved, "denied": [],
-                "key_scoped": True,
+                "key_scoped": True, "sender": sender,
                 "allow_network_drives": bool(cfg.get("allow_network_drives", True))}
     mode = cfg.get("rag_indexing_mode", "whitelist")
     if mode not in _INDEX_MODES:
@@ -199,7 +234,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode, **({"owner": True} if owner else {}),
+    return {"mode": mode, **({"owner": True} if owner else {}), "sender": sender,
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.
@@ -281,7 +316,9 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
     caller kind, but only when the ``allow_network_drives`` config setting is
     off (default on).
 
-    The localm data directory (LOCALM_HOME) is NOT refused, at all.
+    What localm wrote for itself, in its data directory (LOCALM_HOME) or for an update
+    (``is_localm_file``), is refused to every caller but the owner, with
+    ``reason='secret_file'``, unless it is the caller's own (``_is_senders_own``).
 
     With a *policy* (the HTTP API passes ``indexing_policy()``):
       - ``whitelist``: *p* must be within your home folder, the working directory,
@@ -318,10 +355,11 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
-    if not by_owner(policy) and not rp.is_dir() and is_update_copy(rp):
+    if (not by_owner(policy) and not rp.is_dir() and is_localm_file(rp)
+            and not _is_senders_own(rp, policy)):
         raise ConfinementError(
-            f"{rp.name} was not added: only the owner can add the files that LocaLM "
-            f"keeps for an update.",
+            f"{rp.name} was not added: only the owner can add files that LocaLM "
+            f"keeps for itself.",
             path=rp, reason="secret_file")
     if not by_owner(policy) and in_index_dir(rp):
         raise ConfinementError(
