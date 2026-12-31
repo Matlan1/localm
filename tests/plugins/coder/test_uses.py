@@ -14,6 +14,30 @@ from localm.plugins.coder.languages.queries import QUERIES
 # Ending -> its lines, each with what the places of ``total`` (``Total`` in .tsx) in it are,
 # from left to right: a kind, or the word for another use.
 WRITTEN = {
+    ".sh": [
+        ('', 'rate=2'),
+        ('declared', 'function total {'),
+        ('', '  echo $((rate * $1))'),
+        ('', '}'),
+        ('', 'basket() {'),
+        ('called', '  total 3'),
+        ('', '}'),
+        ('comment', '# total of the basket'),
+        ('text', 'echo "total"'),
+        ('declared', 'total=$(basket)'),
+        ('read', 'echo $total'),
+    ],
+    ".ps1": [
+        ('', '$rate = 2'),
+        ('declared', 'function total($count) {'),
+        ('', '  $rate * $count'),
+        ('', '}'),
+        ('called', 'Total 3'),
+        ('comment', '# total of the cart'),
+        ('text', '$x = "total"'),
+        ('called', '& total 1'),
+        ('called', '$cart.total()'),
+    ],
     ".c": [
         ('declared', 'int total(struct cart *c);'),
         ('macro', '#define TWICE(c) (2 * total(c))'),

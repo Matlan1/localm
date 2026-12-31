@@ -28,6 +28,8 @@ _DOLLAR = frozenset(languages.endings("syntax", "js"))
 # A name stands in one of these nodes ...
 _LEAF = re.compile(r"identifier$|^name$|^constant$|^metavariable$|^operator|^op_identifier|^destructor_name"
                    r"|^simple_symbol$|^setter$|^active_pattern$")
+# The nodes of bash and PowerShell that hold a name, when no named node is inside.
+_BARE = re.compile(r"^(?:word|variable_name|variable|simple_name|function_name|command_name|path_command_name_token)$")
 # ... never inside one of these, when looked for from the outside.
 _ASIDE = re.compile(r"type_argument|template_argument|^arguments$|parameter|call_suffix|comment|^types$|attribute"
                     r"|modifier|_qualifier$|^array_rank|^size|_type$|^annotated_lambda|^value_arguments"
@@ -245,7 +247,8 @@ def last_name(node: Any) -> Any:
     while node is not None:
         kind = node.type
         if (not node.is_named or kind in ("operator_cast", "destructor_name", "operator_name")
-                or (_LEAF.search(kind) and not any(c.type.endswith("identifier") for c in node.named_children))):
+                or (_LEAF.search(kind) and not any(c.type.endswith("identifier") for c in node.named_children))
+                or _BARE.search(kind) and not node.named_children):
             return node
         if kind in _NO_NAME:
             return None

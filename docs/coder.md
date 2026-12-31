@@ -577,7 +577,7 @@ classes in them as far as there is room.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
 - **Names beside a file** are its types and functions first, then the members of its classes.
 - **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
-  file, a line is marked `[by pattern]` and its last line is an estimate. Shell, PowerShell and Lua are listed by pattern as a whole.
+  file, a line is marked `[by pattern]` and its last line is an estimate. bats and Lua files are listed by pattern as a whole.
 - **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit that brings a new
   syntax error into one is told to the agent. A new F# file is not checked, because the parser does not know all of the language.
 

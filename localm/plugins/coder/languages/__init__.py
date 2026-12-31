@@ -135,8 +135,8 @@ def module_roots() -> dict[str, tuple[str, ...]]:
 
 def grammars(use: str = "") -> dict[str, tuple[str, str]]:
     """Ending -> (tree-sitter grammar, language name), only the endings *use* knows with it."""
-    return {e: (lang.grammars.get(e, lang.grammar), lang.name)
-            for lang in ALL if lang.grammar for e in (lang.used_in(use) if use else lang.endings)}
+    return {e: (grammar, lang.name) for lang in ALL if lang.grammar for e in (lang.used_in(use) if use else lang.endings)
+            if (grammar := lang.grammars.get(e, lang.grammar))}
 
 
 def grammar_names() -> dict[str, str]:

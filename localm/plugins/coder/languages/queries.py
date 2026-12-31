@@ -101,6 +101,10 @@ _JS_GIVES = (r"\b(?:const|let|var)\s*[\[{](?:(?!\b(?:const|let|var)\s*[\[{])[^=]
 _TS_GIVES = _JS_GIVES + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"
 
 QUERIES = {
+    "bash": Queries(_named("function_definition"), """
+(program (variable_assignment name:(variable_name) @name) @t)
+(program (declaration_command (variable_assignment name:(variable_name) @name) @t))
+""", "(command name:(command_name (word) @f))"),
     "c": Queries(_C + f"(declaration declarator:{_C_FUNCTION}) @t", _C_VALUES, "(call_expression function:(_) @f)", traits="headed one_space bare"),
     "cpp": Queries(_C + f"""
 (declaration type:(_) declarator:{_C_FUNCTION}) @t
@@ -177,6 +181,20 @@ QUERIES = {
 (binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
   right:(parenthesized_expression))
 """, also=("getter",), traits="one_space bare", gives=r"\b(?:val|var)\s+@\b|" + _HEAD_GIVES),
+    "powershell": Queries("""
+(function_statement (function_name) @name) @t
+(class_statement . (simple_name) @name) @t
+(enum_statement . (simple_name) @name) @t
+(class_method_definition (simple_name) @name) @t
+""", """
+(class_property_definition (variable) @name) @t
+(enum_member (simple_name) @name) @t
+""", """
+(command (command_name) @f)
+(command (command_name_expr (command_name) @f))
+(command (command_name_expr (path_command_name (path_command_name_token) @f)))
+(invokation_expression (member_name (simple_name) @f))
+"""),
     "php": Queries(_named(
         "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
         "function_definition", "method_declaration"), """
