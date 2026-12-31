@@ -1205,7 +1205,7 @@ def _access(only_keys: Optional[dict], keys: dict) -> dict:
         held = set(k["scopes"])
         may = "write" if only_keys is None else only_keys.get(h)
         return {"id": k["id"], "name": k["name"], "right": scopes.knowledge_right(held),
-                "may": scopes.knowledge_choice(held, may)}
+                "may": may and scopes.knowledge_choice(held, may)}
 
     told = [tell(h, k) for h, k in keys.items()
             if k["holds"] or h in (only_keys or ()) and scopes.ADMIN not in k["scopes"]]
