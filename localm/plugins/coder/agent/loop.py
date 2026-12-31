@@ -1288,7 +1288,7 @@ class _LoopMixin:
         end, tests = self._run_end, self._session_tests
         return bool(end is not None and self.parent is None and end.end == FINISHED
                     and getattr(end.facts.not_tested, "group", "") == "order"
-                    and tests.start is not None and any(map(is_code, tests.changed()))
+                    and tests.start is not None and any(map(tests.is_code, tests.changed()))
                     and self._predone_checks_apply() and not self.run_nothing)
 
     def run_tests_now(self, *, interactive: bool = False) -> str:
@@ -3810,7 +3810,7 @@ class _LoopMixin:
             and not (denied_test(name, key, self.cwd) and (changed or st.possible_write)))
         for run in tests.open_reds():
             said, tested = run.label(), run.names or run.failing
-            old = bool(tested and tested <= tests.failed_before and any(map(is_code, changed)))
+            old = bool(tested and tested <= tests.failed_before and any(map(tests.is_code, changed)))
             stale = bool(tests.moved(run.ended))
             if old:
                 said += " (was already failing before this task)"
@@ -3860,7 +3860,7 @@ class _LoopMixin:
         tests = self._session_tests
         if again := tests.not_again():
             return again
-        if not any(map(is_code, changed)):
+        if not any(map(tests.is_code, changed)):
             known = self._verify_unproven or self.says_no() or (reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
         if no := self.says_no():
@@ -4495,7 +4495,7 @@ class _LoopMixin:
         if tests.start is None:
             return None
         tests.look()
-        if not any(map(is_code, tests.changed())):
+        if not any(map(tests.is_code, tests.changed())):
             return None
         if getattr(st, "asked_at", None) == self._work_done():
             st.session_tests_settled = True
@@ -4790,7 +4790,6 @@ class _LoopMixin:
             return None
         written = [f["path"] for f in self._files_changed_this_task(st, keep_gone=True)]
         from ..predone_checks import Watch, check_places, lint_feedback, run_checks
-        from ..session_tests import is_code
         from ..languages import LINTERS
         from ..run_end import changed_by_check
         from ..toolchains import using_context

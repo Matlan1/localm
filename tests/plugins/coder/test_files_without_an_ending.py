@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from localm.plugins.coder import indexer, languages, session_tests, syntaxcheck
+from localm.plugins.coder.run_end import FINISHED
 from localm.plugins.coder.session_tests import SessionTests, is_code
-from localm.plugins.coder.tools import cutoff
+from localm.plugins.coder.tools import cutoff, files
+from localm.plugins.coder.tools.files import _syntax_notes
 from localm.plugins.coder.tools.outline import tool_outline_file
 from localm.plugins.coder.tools.references import tool_find_references
+from tests.plugins.coder.test_loose_call_format import _agent, _Backend
 
 RUBY = "#!/usr/bin/env ruby\nclass Greeter\n  def hello\n    1\n  end\nend\n"
 PHP = "#!/usr/bin/php\n<?php\nfunction hello() { return 1; }\n"
@@ -99,9 +103,9 @@ def test_the_outline_and_the_map_name_what_a_script_declares(tmp_path, text, nam
     _written(tmp_path, {"bin/tool": text, "notes": "class Greeter\n"})
     assert name in tool_outline_file(tmp_path, "bin/tool").output
     assert not tool_outline_file(tmp_path, "notes").ok
-    files = {f.path.as_posix(): f for f in indexer.ProjectMap.build(tmp_path).files}
-    assert name in files["bin/tool"].symbols and files["bin/tool"].lang in ("ruby", "php", "shell")
-    assert files["notes"].lang == "unknown" and not files["notes"].symbols
+    mapped = {f.path.as_posix(): f for f in indexer.ProjectMap.build(tmp_path).files}
+    assert name in mapped["bin/tool"].symbols and mapped["bin/tool"].lang in ("ruby", "php", "shell")
+    assert mapped["notes"].lang == "unknown" and not mapped["notes"].symbols
 
 
 def test_a_map_kept_without_these_names_is_not_used(tmp_path):
@@ -161,3 +165,50 @@ def test_a_script_that_is_gone_was_code(tmp_path):
         (tmp_path / name).unlink()
     tests.look()
     assert tests.is_code("bin/tool") and not tests.is_code("notes")
+
+
+def _notes(root: Path, name: str, held: bytes) -> list[str]:
+    (root / name).write_bytes(held)
+    return _syntax_notes({root / name: None})
+
+
+def test_the_write_tools_note_a_syntax_error_in_a_script(tmp_path, monkeypatch):
+    broken = RUBY.removesuffix("end\n").encode()
+    assert "tree-sitter Ruby parser" in "".join(_notes(tmp_path, "tool", broken))
+    assert "tree-sitter Ruby parser" in "".join(_notes(tmp_path, "Rakefile", b"task :test do\n"))
+    assert _notes(tmp_path, "tool", RUBY.encode()) == []
+    assert _notes(tmp_path, "notes", b"class (\n") == []
+    assert _notes(tmp_path, "tool", broken + b"\0\1\2") == []
+    monkeypatch.setattr(files, "MAX_TREE_SITTER_BYTES", len(broken) - 1)
+    monkeypatch.setattr(files.textfile, "read_text", lambda *_a, **_k: pytest.fail("a file that is too large was read"))
+    assert _notes(tmp_path, "tool", broken) == []
+
+
+@pytest.mark.parametrize("name, code", [("bin/tool", True), ("notes", False)])
+def test_the_end_of_a_run_counts_a_changed_script_as_changed_code(tmp_path, monkeypatch, name, code):
+    _written(tmp_path, {"bin/tool": RUBY, "notes": "x\n"})
+    agent = _agent(tmp_path, _Backend([]))
+    tests = agent._session_tests
+    tests.written = lambda: [name]
+    tests.begin()
+    _written(tmp_path, {name: (RUBY if code else "x\n") + "# more\n"})
+    tests.look()
+    assert tests.changed() == [name]
+    assert bool(agent._why_not_tested([name])) == code
+
+    red = SimpleNamespace(label=lambda: "a test", names={"a test"}, failing=set(), ended=tests.now, why="")
+    monkeypatch.setattr(tests, "open_reds", lambda: [red])
+    tests.failed_before = {"a test"}
+    assert [said.old for said in agent._run_facts(SimpleNamespace(possible_write=False)).red] == [code]
+
+    asked = []
+    monkeypatch.setattr(tests, "to_rerun", lambda: (asked.append(1), ([], []))[1])
+    monkeypatch.setattr(tests, "open_reds", lambda: [])
+    assert agent._run_session_tests_gate("", False, SimpleNamespace()) is None and bool(asked) == code
+
+    agent._run_end = SimpleNamespace(end=FINISHED, facts=SimpleNamespace(not_tested=SimpleNamespace(group="order")))
+    assert agent.may_run_tests() == code
+
+    agent.set_run_nothing(True)
+    said = agent.barred("Run bin/tool and tell me what it prints.", [name], [])
+    assert ('the task starts a program, but "run nothing" is on' in said) == (not code)
