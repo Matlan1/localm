@@ -2054,10 +2054,11 @@ loaded. Send the request again with one more field:
 #### Python packages
 
 A model that needs packages has `packages` in the list: `missing`, `addable`, `installable`. `plan` takes `model` and
-returns a `plan_id` and what it would install in `adds`. `install` takes that `plan_id`, which works once, for 15 minutes. On a
-server open to the network they need the owner key or a key with `admin`, else they are a `403`. The same holds for the packages of a
-plugin. A server without a key (`--insecure`) then installs none. A `409` means nothing can be done or another install runs.
-[Follow it](#follow-an-installation) with the events route.
+returns a `plan_id` and what it would install in `adds`. `install` takes that `plan_id`, which works once, for 15 minutes. A `409`
+means nothing can be done or another install runs. [Follow it](#follow-an-installation) with the events route.
+
+On a server open to the network these routes need the owner key or a key with `admin`, else they are a `403`. The same holds for the
+packages of a plugin. A server without a key (`--insecure`) then installs none.
 
 ### Files and this computer
 

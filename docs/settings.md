@@ -261,7 +261,7 @@ See [plugins](using-plugins.md).
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **Suggest installing a plugin for its command**<br>`suggest_plugins` | If you type a command in chat whose plugin is not on, LocaLM says which plugin is missing instead of calling the command unknown. | `on` | at once |
-| **Auto-install plugin dependencies**<br>`auto_install_plugin_deps` | Installs the Python packages a plugin needs when you install or turn it on. While other devices can reach LocaLM, this page asks first and needs the owner key. Not while adding a plugin from your own folder. | `on` | at once |
+| **Auto-install plugin dependencies**<br>`auto_install_plugin_deps` | Installs the Python packages a plugin needs when you install or turn it on. While other devices can reach LocaLM, this page asks first and needs the owner key. Not for a plugin from your own folder. | `on` | at once |
 
 ### Knowledge (RAG)
 

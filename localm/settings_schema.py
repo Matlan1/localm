@@ -1015,7 +1015,7 @@ CORE_FIELDS: list = [
                  "Auto-install plugin dependencies",
                  "Installs the Python packages a plugin needs when you install or turn it on. While "
                  "other devices can reach LocaLM, this page asks first and needs the owner key. Not "
-                 "while adding a plugin from your own folder.",
+                 "for a plugin from your own folder.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
     SettingField("plugins_enabled", Widget.HIDDEN, "Enabled plugins",
                  "Names of enabled engine plugins. Managed by the Plugins page "

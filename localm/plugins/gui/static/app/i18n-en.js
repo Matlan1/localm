@@ -3585,7 +3585,7 @@ export const I18N_EN = {
   "settings.field.suggestPlugins.help": "If you type a command in chat whose plugin is not on, LocaLM says which plugin is missing instead of calling the command unknown.",
   "settings.field.suggestPlugins.short": "Names the missing plugin when you use its command in chat.",
   "settings.field.autoInstallPluginDeps.label": "Auto-install plugin dependencies",
-  "settings.field.autoInstallPluginDeps.help": "Installs the Python packages a plugin needs when you install or turn it on. While other devices can reach LocaLM, this page asks first and needs the owner key. Not while adding a plugin from your own folder.",
+  "settings.field.autoInstallPluginDeps.help": "Installs the Python packages a plugin needs when you install or turn it on. While other devices can reach LocaLM, this page asks first and needs the owner key. Not for a plugin from your own folder.",
   "settings.field.autoInstallPluginDeps.short": "Installs what a plugin needs together with it.",
 
   // Settings > schema fields: Updates
