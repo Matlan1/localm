@@ -2817,6 +2817,7 @@ export const I18N_EN = {
   "models.switch.layersOnGpu": "{offloaded}/{total} layers on GPU, rest on CPU",
   "models.switch.slower": "{parts} - slower",
   "models.switch.heldBy": "Another LocaLM on this computer holds the graphics card (port {port}, {model}).",
+  "models.switch.untoldCards": "LocaLM could not match {cards} to a graphics card this time, so this model may lie on several cards. It looks again at the next load.",
   "models.switch.loadFailedToast": "Model load failed: {message}",
   "models.unload.failedToast": "Unload failed: {message}",
   "web.ask.title": "Allow web access?",

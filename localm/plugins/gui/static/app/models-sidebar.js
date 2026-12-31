@@ -2375,6 +2375,8 @@ function _markUnloaded(model) {
 // res.mmap_cpu_read_bytes, res.mmap_ram_available_bytes and res.mmap_headroom_bytes names
 // all three sizes.
 export function toastLoadResult(res, model, head = t("models.switch.doneToast", { model })) {
+  const untold = !!(res && res.untold_cards);
+  if (untold) head = `${head}. ${t("models.switch.untoldCards", { cards: res.untold_cards.map((n) => `GPU ${n}`).join(", ") })}`;
   const fromDisk = !!(res && res.mmap_from_disk);
   const cpuFromDisk = !!(res && res.mmap_cpu_from_disk);
   const gib = (n) => (n / 1024 ** 3).toFixed(1);
@@ -2412,7 +2414,7 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
   } else if (fromDisk) {
     toast(`${head} (${diskNote})`, true);
   } else {
-    toast(head);
+    toast(head, untold);
   }
 }
 

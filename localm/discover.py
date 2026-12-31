@@ -3526,11 +3526,9 @@ def unusable_choice_refusal() -> Optional[str]:
         if all(i in out for i in chosen):
             return " ".join([*(out[i].sentence() for i in chosen), nothing])
     alone = dict(cfg, gpu_split_indices=chosen, gpu_split_ratios=None)
-    kept = cfg.get("gpu_choice") or {}
-    known = {**(kept.get("listed") or {}), **(kept.get("ids") or {}), **(kept.get("names") or {})}
     try:
         why = _why_not_told(chosen, alone)
-        if why and not all(known.get(str(n)) for n in chosen):
+        if why and _never_told(chosen, cfg):
             logger.warning("which cards the chosen numbers %r are was never told: %s", chosen, why)
             return None
         if why:
@@ -4185,6 +4183,24 @@ def _placement_reading(gpus: Optional[list], wait_for_inflight: bool) -> list:
         return last
     readings, _status = _list_gpus_reading(wait_for_inflight=wait_for_inflight)
     return list(readings or [])
+
+
+def _never_told(numbers: list, cfg: dict) -> bool:
+    """Whether the settings keep no name or id of a card for one of *numbers*."""
+    kept = cfg.get("gpu_choice") or {}
+    known = {**(kept.get("listed") or {}), **(kept.get("ids") or {}), **(kept.get("names") or {})}
+    return not all(known.get(str(n)) for n in numbers)
+
+
+def untold_spread(planned: dict, placement: Optional[SplitPlacement], read: bool) -> list:
+    """The chosen card numbers of a chat load that may go over more cards than these because they cannot
+    be matched: no GPU reading (*read* False), a card never told (:func:`_never_told`) and no *placement*
+    that holds the load to them, with more cards on the runtime's list. Else []."""
+    chosen = list(planned.get("gpu_split_indices") or [])
+    held = bool(placement.mapping) if placement is not None else len(chosen) > 1
+    if read or held or not chosen or not _never_told(chosen, planned):
+        return []
+    return chosen if len(native_gpu_devices() or []) > len(chosen) else []
 
 
 def single_gpu_placement(config: Optional[dict] = None, *,
