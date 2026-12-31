@@ -1577,6 +1577,8 @@ export const REMEDIES = {
       "The link could not be written to {folder}: {any}"] },
     { "to": "why.comfyLinkCheck", "says": [
       "The link could not be checked: {any}"] },
+    { "to": "why.comfyLinkRemove", "says": [
+      "The link could not be removed from {folder}: {any}"] },
     { "to": "why.convUnreadable", "says": [
       "{file} is not a readable GGUF file ({any})"] },
     { "to": "why.convAlignment", "says": [

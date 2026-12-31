@@ -307,7 +307,7 @@ def _start_script(command: str, workdir) -> Path | bool:
             return False
         words = cmdline.split_windows_rules(line) or [""]
     else:
-        words = shlex.split(command)
+        words = shlex.split(command) or [""]
     name = os.path.basename(words[0]).lower()
     if _PYTHON.fullmatch(name):
         at = 1

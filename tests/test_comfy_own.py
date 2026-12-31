@@ -468,6 +468,7 @@ def test_a_start_script_that_cannot_be_renewed_is_said_and_gets_no_argument(home
 @pytest.mark.parametrize("command, passes", [
     ("python main.py", True),
     ('"python3.12" -s -X utf8 ComfyUI/main.py --port 8188', True),
+    ("   ", False),
     ("docker start comfyui", False),
     ("docker run image python main.py", False),
     ("python -m comfy main.py", False),
