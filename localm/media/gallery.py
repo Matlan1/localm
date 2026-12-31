@@ -423,7 +423,8 @@ def move_out(request: Request, media_kind: str, path: Path, dest: str, show) -> 
     gallery keeps its owner there.
 
     The destination is checked BEFORE the mkdir: require_owner proves artifact
-    ownership, not authority over the host filesystem."""
+    ownership, not authority over the host filesystem. A settings file moved
+    into a gallery that holds the file it is named for is a 409."""
     from localm.media import paths
     dest_dir = paths.confined_move_dest(request, dest)
     try:
@@ -436,6 +437,8 @@ def move_out(request: Request, media_kind: str, path: Path, dest: str, show) -> 
     if target.exists():
         raise HTTPException(409, f"Already exists: {show(target)}")
     into = next((k for k in _held.KINDS if paths.gallery(k).resolve() == dest_dir), None)
+    if into is not None:
+        paths.refuse_settings_beside_media(target, paths.media_dirs(into))
     out = {"status": "moved", "path": show(target)}
     try:
         owner = owner_of(media_kind, path.name)

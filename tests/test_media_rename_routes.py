@@ -184,3 +184,17 @@ def test_another_principal_cannot_rename(kind, tmp_path, monkeypatch):
         assert old.is_file(), "B renamed A's file (HTTP %s)" % r.status_code
         assert not old.with_name("stolen" + ext).exists()
         assert r.status_code == 404
+
+
+@pytest.mark.parametrize("kind", ["music", "video"])
+def test_a_settings_file_is_not_renamed_beside_another_file(kind, tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, kind)
+    with TestClient(app) as c:
+        mine, mine_side = _seed(kind, "mine")
+        theirs, theirs_side = _seed(kind, "theirs", sidecar=False)
+
+        r = c.post(MEDIA[kind]["api"] + "/file/" + mine_side.name + "/rename",
+                   json={"new_name": theirs_side.name})
+
+        assert not theirs_side.exists() and mine_side.is_file()
+        assert r.status_code == 409
