@@ -61,6 +61,18 @@ class TestUnverifiedWriteTracking:
         self._run_tool(agent, "write_file", path="src/app.py", content="x = 1")
         assert "src/app.py" in agent._unverified_writes
 
+    def test_a_script_without_an_ending_is_tracked(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        (tmp_path / "tool").write_text("#!/usr/bin/env ruby\nputs 1\n")
+        (tmp_path / "notes").write_text("puts 1\n")
+        for name in ("tool", "notes"):
+            self._run_tool(agent, "write_file", path=name, content="")
+        assert agent._unverified_writes == {"tool"}
+        agent._unverified_writes.clear()
+        self._run_tool(agent, "search_replace", pattern="1", replacement="2", result=ToolResult(
+            ok=True, output="ok", changes=[(name, b"#!/usr/bin/env ruby\n", "") for name in ("tool", "notes")]))
+        assert agent._unverified_writes == {"tool"}
+
     def test_non_code_file_not_tracked(self, tmp_path):
         agent = _make_agent(tmp_path)
         self._run_tool(agent, "write_file", path="notes.md", content="hi")
