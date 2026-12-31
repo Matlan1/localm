@@ -664,7 +664,7 @@ class _CollectionLeftOut:
         is there."""
         plain = f"upload:{filename}"
         docs = self._meta["docs"]
-        if into in docs:
+        if into is not None and into in docs:
             return into
         renamed = [key for key, entry in docs.items()
                    if entry.get(_BY) == sender and entry.get(_SENT_AS) == filename]
