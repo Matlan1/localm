@@ -2257,17 +2257,16 @@ class _LoopMixin:
         """``(response, calls, invented)`` of the reply just made.
 
         The calls are read with the reply's parse options and ``cut`` when the
-        token limit cut the reply, it only repeated itself or the runaway guard stopped it
+        token limit cut the reply or the runaway guard stopped it
         (``_reply_cut``, which may end inside a call's value). What follows a
         result the model invented is dropped, calls included: judged on the
         whole reply, so a call in it is as trusted or as lenient as it was
         written, and *invented* says it happened. When the harness stopped the
-        reply after its calls (the call flood guard, or the stream stop at an
-        invented result), the last native call is ``stopped``: what the model
+        reply after its calls (the call flood guard, the stream stop at an
+        invented result, or a reply that only repeated itself), the last native call is ``stopped``: what the model
         would have written next is unknown, so its last value may go on."""
         self._reply_cut = (getattr(self, "_reply_finish", "") == "length"
-                           or bool(getattr(self, "_runaway_reason", ""))
-                           or self._repeating)
+                           or bool(getattr(self, "_runaway_reason", "")))
         options = self._parse_options()
         parsed_calls = _agent.parse_tool_calls(response, tool_names=tool_names,
                                                cut=self._reply_cut, **options)
@@ -2281,7 +2280,7 @@ class _LoopMixin:
             parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
             self._audit.notice("invented_result", "the reply went on with a "
                                "tool result it wrote itself; cut off there")
-        if getattr(self, "_call_flood_reason", "") or (
+        if getattr(self, "_call_flood_reason", "") or self._repeating or (
                 invented and getattr(self, "_invented_stop", False)):
             _mark_last_call_stopped(parsed_calls)
         return response, parsed_calls, invented

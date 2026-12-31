@@ -97,6 +97,26 @@ def test_whole_calls_before_the_repetition_run_once(tmp_path):
     assert len(results) == 1 and "a.txt" in results[0]
 
 
+@pytest.mark.parametrize("answer, written", [("A", "1"), ("I do not know.", None)])
+def test_a_whole_native_call_before_the_repetition_is_settled_and_not_called_unfinished(
+        tmp_path, answer, written):
+    native = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n"
+              "<parameter=content>\n1\n</parameter>\n</function>\n</tool_call>")
+    backend = _localm(native + "\n" + ROUND * 200, answer, "Done.")
+    agent, _said, _events = _run(tmp_path, backend, "create a.txt")
+    found = (tmp_path / "a.txt").read_text().strip() if (tmp_path / "a.txt").exists() else None
+    assert found == written
+    assert not [t for t in _texts(agent, "user") if "kept repeating itself" in t]
+
+
+def test_a_native_call_that_repeats_inside_its_value_is_not_written_half(tmp_path):
+    backend = _localm("<tool_call>\n<function=write_file>\n<parameter=path>\nbig.txt\n</parameter>\n"
+                      "<parameter=content>\n" + "abcd " * 9000, "I leave it.")
+    agent, _said, _events = _run(tmp_path, backend, "what would big.txt hold?")
+    assert not (tmp_path / "big.txt").exists()
+    assert [t for t in _texts(agent, "user") if "kept repeating itself" in t]
+
+
 def test_the_note_about_the_reply_limit_is_not_given(tmp_path):
     backend = _localm(LOOPS, "It adds two numbers.")
     agent, _said, _events = _run(tmp_path, backend)
