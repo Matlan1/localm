@@ -74,6 +74,9 @@ def _hf_api():
     """A ``huggingface_hub.HfApi`` on the pinned endpoint that sends the
     configured token."""
     from huggingface_hub import HfApi
+
+    from localm.wayout.hub import use_ways
+    use_ways()
     return HfApi(endpoint=_HF_ENDPOINT, token=_hf_token())
 
 
@@ -451,6 +454,9 @@ def _ensure_hf_resumable_download() -> None:
     _note_user_hf_placement()
     try:
         import huggingface_hub.file_download as fd
+
+        from localm.wayout.hub import use_ways
+        use_ways()
         if getattr(fd, "_localm_resumable_patched", False):
             return
         fd._orig_download_to_tmp_and_move = fd._download_to_tmp_and_move

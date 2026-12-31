@@ -445,6 +445,8 @@ def prefetch_stt_model(allow_download: Optional[bool] = None,
         from huggingface_hub import snapshot_download
 
         from localm.model_source_credentials import get_hf_token
+        from localm.wayout.hub import use_ways
+        use_ways()
         root.mkdir(parents=True, exist_ok=True)
         logger.info("downloading Whisper STT model %s (one-time)...", repo)
         pin = _stt_pin(name)
