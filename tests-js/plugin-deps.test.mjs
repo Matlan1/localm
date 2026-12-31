@@ -201,6 +201,36 @@ test("while other devices can connect the page asks first, and names the package
   assert.equal(installs(p.calls), 1);
 });
 
+test("the button says that it installs only from the yes on, with each question", async () => {
+  const environment = { download: "4.7 GB", disk: "8.5 GB" };
+  for (const [label, networkBind, own] of [["Install", true, null], ["Install", true, environment], ["Download", false, environment]]) {
+    const p = await shared({ environment: own });
+    runScript(p.win, `caps.networkBind = ${networkBind};`);
+    const button = p.button();
+    const looks = () => [button.textContent, button.disabled];
+    const before = ["Install dependencies", false];
+    assert.deepEqual(looks(), before);
+    button.click();
+    await drain();
+    assert.notEqual(p.asked(), "", label);
+    assert.deepEqual(looks(), before, "while it asks");
+    await p.press("Cancel");
+    assert.deepEqual(looks(), before, "after Cancel");
+
+    let during = null;
+    const fetchNow = p.win.fetch;
+    p.win.fetch = (url, opts) => {
+      if (String(url).endsWith("/install-deps")) during = looks();
+      return fetchNow(url, opts);
+    };
+    button.click();
+    await drain();
+    await p.press(label);
+    assert.deepEqual(during, ["Installing…", true], "from the yes on");
+    assert.equal(installs(p.calls), 1);
+  }
+});
+
 test("as long as the page does not know who can connect, it asks", async () => {
   const p = await shared();
   runScript(p.win, "caps.networkBind = null;");
