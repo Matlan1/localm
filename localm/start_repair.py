@@ -46,8 +46,10 @@ _tried: str | None = None
 _said = ""
 _rolled_back = False
 _listening = False
-#: The variables of LocaLM this process was started with, less those of this module.
+#: The variables of LocaLM this process was started with, less those of this module and the
+#: record of the restart it came from, which this process deletes once its server is armed.
 _given: dict | None = None
+_RESTART_RECORD_ENV = "LOCALM_RESTART_RECORD"
 
 _TEXT = {
     "en": {
@@ -181,7 +183,8 @@ def take_marker() -> None:
     _said = os.environ.pop(SAID_ENV, None) or _said
     _rolled_back = bool(os.environ.pop(ROLLED_BACK_ENV, None)) or _rolled_back
     if _given is None:
-        _given = {name: value for name, value in os.environ.items() if name.startswith("LOCALM_")}
+        _given = {name: value for name, value in os.environ.items()
+                  if name.startswith("LOCALM_") and name != _RESTART_RECORD_ENV}
 
 
 def after_rollback() -> bool:
@@ -366,7 +369,7 @@ def _command_again(env: dict) -> int:
     argv = [sys.executable, "-P", "-m", "localm",
             *(["coder"] if called == "localcoder" else []), *sys.argv[1:]]
     if sys.platform != "win32":
-        if env.get("LOCALM_RESTART_RECORD"):
+        if env.get(_RESTART_RECORD_ENV):
             # Held back until the next process has its handlers (localm.restart_record).
             signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
         os.execve(sys.executable, argv, env)
