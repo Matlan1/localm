@@ -35,24 +35,42 @@ def _job(**kwargs):
 
 @pytest.mark.parametrize("listed, asks", [
     (None, []), ('["edit_file"]', []), ('["run_tests", "edit_file"]', ["run_tests"]),
+    ('["run_shell"]', ["run_shell", "run_tests"]), ('["run_shell_background"]', ["run_shell_background"]),
     ('["@executes_project_code"]', ["run_shell", "run_shell_background", "run_tests"]),
     ("[", ["run_shell", "run_shell_background", "run_tests"])])
 def test_a_job_says_which_programs_its_project_keeps_from_it(tmp_path, listed, asks):
     from localm.plugins.builtin.jobs.plug import _job_dict
-    from localm.plugins.coder.schedules import facts, rights_text
+    from localm.plugins.builtin.jobs.rights import rights_text
     if listed:
         (tmp_path / ".localcoder").mkdir()
         (tmp_path / ".localcoder" / "config.toml").write_text(f"always_confirm = {listed}\n")
     job = Job(name="n", prompt="p", task_kind="coder", cwd=str(tmp_path), allow_shell=True)
     may = {"programs": True, "asks": asks}
     assert _job_dict(job)["may"] == may
-    assert may.items() <= facts(job, stored=True).items()
     said = rights_text(may)
     assert said == ("Can run programs." if not asks else f"Can run programs, but not {', '.join(asks)}: "
                     "this project asks first, and in a job nobody answers.")
     JobStore().add(job)
     from localm.plugins.builtin.jobs.cli import main
     assert f"may do:      {said}" in CliRunner().invoke(main, ["show", job.id]).output
+
+
+@pytest.mark.parametrize("listed", [["run_shell"], ["run_tests"], ["run_shell_background"], ["edit_file"], []])
+def test_what_a_job_says_is_what_its_run_does(tmp_path, listed):
+    import json
+
+    from localm.plugins.builtin.jobs.rights import rights
+    from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.agent.constants import confirm_forced
+    from localm.plugins.coder.tools import TOOL_REGISTRY
+    (tmp_path / ".localcoder").mkdir()
+    (tmp_path / ".localcoder" / "config.toml").write_text(f"always_confirm = {json.dumps(listed)}\n")
+    agent = Agent(object(), tmp_path, auto_approve=True, mode=SessionMode.PRIVACY, server_side=True)
+    asked = {name for name in ("run_shell", "run_shell_background", "run_tests")
+             if confirm_forced(agent.always_confirm, name, TOOL_REGISTRY[name])
+             or name == "run_tests" and agent._hook_run_gate() == "confirm"}
+    job = Job(name="n", prompt="p", task_kind="coder", cwd=str(tmp_path), allow_shell=True)
+    assert set(rights(job)["asks"]) == asked
 
 
 def test_a_job_that_may_run_no_programs_says_so(tmp_path, monkeypatch):
