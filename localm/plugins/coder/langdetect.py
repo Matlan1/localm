@@ -27,6 +27,7 @@ from typing import Optional
 from . import languages
 from .data_guard import near_path
 from .indexer import _SKIP_DIRS
+from .languages.powershell import POWERSHELL
 
 # Canonical language names and how each is shown.
 DISPLAY_NAMES = {lang.name: lang.shown for lang in languages.KNOWN}
@@ -616,7 +617,7 @@ def _powershell_version(root: Path) -> tuple[str, str]:
     try:
         with os.scandir(root) as listing:
             names = [entry.name for entry in listing
-                     if entry.name.lower().endswith((".ps1", ".psm1", ".psd1")) and entry.is_file(follow_symlinks=False)]
+                     if entry.name.lower().endswith(POWERSHELL.endings) and entry.is_file(follow_symlinks=False)]
     except OSError:
         return "", ""
     found = [(match, name) for name in sorted(names, key=lambda n: (not n.lower().endswith(".psd1"), n))[:_PS_FILES_READ]

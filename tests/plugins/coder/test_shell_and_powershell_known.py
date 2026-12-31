@@ -37,7 +37,7 @@ def _scripts(count: int, ending: str = ".sh") -> dict[str, str]:
     ({"install.ps1": "Write-Output 1\n"}, ["PowerShell"]),
     ({"Makefile": "all:\n\techo\n", "run.sh": "echo\n"}, ["Shell"]),
     ({"main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
-    ({"main.py": "x = 1\n", **_scripts(5)}, ["Python", "Shell"]),
+    ({"main.py": "x = 1\n", **_scripts(5)}, ["Shell", "Python"]),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
     ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(9)}, ["Python", "Shell"]),
     ({"pyproject.toml": "[project]\n", **_scripts(6, ".psm1")}, ["Python", "PowerShell"]),
@@ -69,7 +69,7 @@ def test_a_change_of_a_script_is_seen(tmp_path):
 def test_the_map_and_the_outline_name_what_scripts_declare(tmp_path):
     _written(tmp_path, {"Thing.psm1": MODULE, "tests/add.bats": BATS, "lib.sh": "log-line() {\n  echo\n}\n"})
     mapped = {f.path.as_posix(): f for f in indexer.ProjectMap.build(tmp_path).files}
-    assert mapped["Thing.psm1"].language == "powershell"
+    assert mapped["Thing.psm1"].lang == "powershell"
     assert {"Get-Thing", "ConvertTo-Thing", "Thing"} <= set(mapped["Thing.psm1"].symbols)
     assert mapped["lib.sh"].symbols == ["log-line"]
     assert "Get-Thing" in tool_outline_file(tmp_path, "Thing.psm1").output
