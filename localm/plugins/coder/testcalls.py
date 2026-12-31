@@ -519,7 +519,9 @@ def _place(before: list[str]) -> tuple[list[str], list[str]]:
         elif word.startswith("-"):
             value = _has_value(before, at, before=True) and not (_SHOWS_ONLY.fullmatch(word) or word in ("-m", "-u", "-B"))
             kept += [bare] if value else []
-            unsure += [bare] if value and (_ELSEWHERE.fullmatch(word) or word == "-d" and "composer" in map(_name, before[:at])) else []
+            folder = word.startswith("-d") and "composer" in map(_name, before[:at])
+            kept += [bare] if folder and not value else []
+            unsure += [bare] if folder or value and _ELSEWHERE.fullmatch(word) else []
             value = value and "=" not in word and (word in _BUILD_VALUES or not re.match(r"-[A-Za-z].", word))
             if re.fullmatch(r"-\d(?:\.\d+)?(?:-\d+)?|-V:\S+", word):
                 kept.append(bare)

@@ -677,7 +677,7 @@ _BEGUN = re.compile(r"^# Running:$|^Started$|^ +[\u2713\u2a2f\u2714\u2718] |^[.F
 def _stopped(program: str, text: str, cwd: Optional[Path], command: Union[list, tuple, str]) -> tuple[str, str]:
     """:func:`read_failed` for the test programs of PHP and Ruby."""
     from .own_run import not_in_project
-    from .testcalls import INTERPRETERS, _name
+    from .testcalls import _name
     state, why = _READERS[program](text)
     if state in (FAILED, RAN):
         return "", ""
@@ -685,7 +685,8 @@ def _stopped(program: str, text: str, cwd: Optional[Path], command: Union[list, 
         return NONE, why
     if len(lines := [line for line in text.splitlines() if line.strip()]) <= 5 and (absent := _NO_PROGRAM.search("\n".join(line.strip() for line in lines))):
         lost, words = next(filter(None, absent.groups())), command.split() if isinstance(command, str) else list(map(str, command))
-        if _name(lost) in {*map(_name, words), *INTERPRETERS, *_PROGRAMS} or absent.group("cmd") and any(
+        starts = re.findall(r"^(?:> |Script )@?(\S+)", text, re.M) if program == "composer" else []
+        if _name(lost) in map(_name, (*words, *starts)) or re.search(r"\benv: '?" + re.escape(lost), absent.group()) or absent.group("cmd") and any(
                 word.strip("\"'").replace("\\", "/").startswith(f"{lost}/") for word in words):
             return NONE, f"{lost} was not found"
     if lacks := _LACKING.search(text):
