@@ -145,17 +145,19 @@ def write_sanitized_copy(source: Path, chat_template: Optional[str],
                          replace_template: bool) -> Path:
     """Write the sanitized copy of the single-file GGUF *source* where localm may write,
     under the first name no file and no listed model has, note it as localm's and return
-    its path. A sanitized copy of it that is already there, or beside *source*, with the
-    same content is returned instead. Raises what :func:`~.gguf.write_gguf_sanitized`
+    its path. A sanitized copy that is already there, or beside *source*, with the same
+    content and not listed as made from another file is returned instead. Raises what :func:`~.gguf.write_gguf_sanitized`
     raises."""
     import filecmp
     import os
 
+    from localm.config import load_registry
+
     import localm.model_manager as _mm
 
-    from . import placing
+    from . import _entry_path, placing
     from .gguf import write_gguf_sanitized
-    from .registry import writable_folder
+    from .registry import logical_model_path, writable_folder
 
     source = Path(source)
     _mm.ensure_dirs()
@@ -181,8 +183,13 @@ def write_sanitized_copy(source: Path, chat_template: Optional[str],
             while (beside := sanitized_copy_path(source, source.parent, n)).is_file():
                 earlier.append(beside)
                 n += 1
+        made_from = str(logical_model_path(source))
+        of_others = {Path(p).resolve() for e in load_registry().values()
+                     if isinstance(e, dict) and e.get("copy_of") not in (None, made_from)
+                     and (p := _entry_path(e))}
         for copy in earlier:
-            if copy.is_file() and filecmp.cmp(copy, target, shallow=False):
+            if (copy.is_file() and copy.resolve() not in of_others
+                    and filecmp.cmp(copy, target, shallow=False)):
                 target.unlink()
                 return copy
         placing.note_own(target)

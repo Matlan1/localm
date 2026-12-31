@@ -125,6 +125,7 @@ def test_two_cleaned_copies_of_one_file_name_do_not_replace_each_other(own, tmp_
         sources.append(write_gguf(tmp_path / folder / "model.gguf", basic_tensors(),
                                   trailing=extra * 64))
     first = convert.write_sanitized_copy(sources[0], None, False)
+    convert.register_copy(sources[0], first, "sanitized")
     kept = first.read_bytes()
     second = convert.write_sanitized_copy(sources[1], None, False)
     assert _files(own) == ["model.sanitized-2.gguf", "model.sanitized.gguf"]
