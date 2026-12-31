@@ -19,7 +19,7 @@ REFUSED = {
 }
 
 
-def _run(args, tmp_path, monkeypatch, settings):
+def _run(args, tmp_path, monkeypatch, settings, active=True):
     home = tmp_path / "data"
     home.mkdir(exist_ok=True)
     (home / "config.json").write_text(json.dumps(settings), encoding="utf-8")
@@ -28,7 +28,7 @@ def _run(args, tmp_path, monkeypatch, settings):
     import localm.config as config
     monkeypatch.setattr(config, "HOME_DIR", home)
     monkeypatch.setattr(config, "CONFIG_FILE", home / "config.json")
-    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
+    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: active)
     cleaned = []
     monkeypatch.setattr(_main, "clear_shell_history_traces", lambda **kw: cleaned.append(kw["task"]))
     monkeypatch.chdir(tmp_path)
@@ -80,3 +80,15 @@ def test_the_task_of_a_line_that_is_not_read_is_the_task(tmp_path, monkeypatch):
     args = ["--cwd", str(tmp_path), "--until", "pytest -x", "rotate the secret key", "--max-turns", "abc"]
 
     assert _run(args, tmp_path, monkeypatch, {"coder_mode": "privacy"}) == ["rotate the secret key"]
+
+
+@pytest.mark.parametrize("own_mode, asked, cleaned", [("full", "privacy", 1), ("privacy", "full", 0)])
+def test_the_mode_behind_a_flag_with_a_value_counts(own_mode, asked, cleaned, tmp_path, monkeypatch):
+    args = ["--yes=1", "--mode", asked, "the task"]
+
+    assert len(_run(args, tmp_path, monkeypatch, {"coder_mode": own_mode})) == cleaned
+
+
+@pytest.mark.parametrize("own_mode, cleaned", [("full", 0), ("privacy", 1)])
+def test_a_command_refused_because_the_coder_is_not_active_is_cleaned(own_mode, cleaned, tmp_path, monkeypatch):
+    assert len(_run(["the task"], tmp_path, monkeypatch, {"coder_mode": own_mode}, active=False)) == cleaned

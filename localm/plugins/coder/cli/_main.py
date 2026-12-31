@@ -150,8 +150,11 @@ def _as_typed(command: click.Command, args: list) -> dict[str, str]:
     click reads them from a line it refuses; those without a text value are left
     out, and all of them when it cannot read the line."""
     ctx = click.Context(command, resilient_parsing=True, ignore_unknown_options=True)
+    # click reads nothing behind a flag that was given a value, so the value is taken off.
+    flags = {name for param in command.params if isinstance(param, click.Option) and param.is_flag for name in param.opts}
+    args = [arg.partition("=")[0] if arg.partition("=")[0] in flags else arg for arg in args]
     try:
-        read = command.make_parser(ctx).parse_args(args=list(args))[0]
+        read = command.make_parser(ctx).parse_args(args=args)[0]
     except Exception:  # noqa: BLE001 - the refusal itself is raised by the caller
         return {}
     return {name: value for name, value in read.items() if isinstance(value, str)}
@@ -427,6 +430,14 @@ def main(
     Background jobs (dev servers, watchers) the coder started:
       localm coder jobs                 list them; jobs --help for stop, keep, log
     """
+    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
+
+    # Every exit from here on cleans the history, by the session's mode once it
+    # is settled.
+    settled: list = []
+    click.get_current_context().call_on_close(
+        lambda: _leave_no_history(mode_writes(settled[0]) if settled else _may_write(mode, work_dir), task or ""))
+
     # The coder is an optional plugin and ships uninstalled. Running localm coder
     # or localcoder before it is installed and enabled gets a clear refusal.
     from localm.plugins.engine import PluginManager
@@ -437,14 +448,6 @@ def main(
                else "Install it with:  localm plugin install coder")
         click.echo(f"The coder plugin is not active.\n{how}", err=True)
         raise SystemExit(1)
-
-    work_dir = project_path(Path(cwd).resolve() if cwd else Path.cwd())
-
-    # Every exit from here on cleans the history, by the session's mode once it
-    # is settled.
-    settled: list = []
-    click.get_current_context().call_on_close(
-        lambda: _leave_no_history(mode_writes(settled[0]) if settled else _may_write(mode, work_dir), task or ""))
 
     # Episodic-memory management: list or clear the lessons stored for this
     # project, then exit. Needs no model or server.
