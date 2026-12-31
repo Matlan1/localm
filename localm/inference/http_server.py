@@ -138,6 +138,9 @@ _engines_lru: list[str] = []
 _evicting_names: set[str] = set()
 # Default/startup model name
 _default_model_name: str | None = None
+# The engine the server was started with when its model is a file or folder that is
+# not in the model registry, else None. Kept when another model takes its place.
+_start_file_engine: Optional[Engine] = None
 # Names this process has seen in the model registry (the startup model when it
 # was registered, and every model a load resolved through the registry). A name
 # in here that the registry no longer lists was removed, whether or not its
@@ -323,6 +326,36 @@ def _default_engine_factory(name: str) -> Engine:
 _engine_factory = _default_engine_factory
 
 
+def _start_file_of(name: str) -> Optional[Engine]:
+    """The engine this server was started with when *name* is its model, the model
+    registry does not list it and its file or folder is still there; else None."""
+    from pathlib import Path
+    from localm.config import load_registry
+    start = _start_file_engine
+    if start is None or start.display_name != name or name in load_registry():
+        return None
+    return start if Path(str(start.model_path)).exists() else None
+
+
+def _model_file(name: str):
+    """The file or folder of model *name*: the registered one, or the one this server
+    was started with (``_start_file_of``). None when it cannot be resolved."""
+    from pathlib import Path
+    from localm.model_manager import get_model_info
+    info = get_model_info(name)
+    if info is not None:
+        return info[0]
+    start = _start_file_of(name)
+    return None if start is None else Path(str(start.model_path))
+
+
+def _build_engine(name: str, factory) -> Engine:
+    """A new unloaded engine for *name*: *factory*'s, or for the model this server was
+    started with by its file (``_start_file_of``) one like the engine it started with."""
+    start = _start_file_of(name)
+    return factory(name) if start is None else start.anew()
+
+
 def set_engine_factory(factory) -> None:
     """Make *factory* (``name -> Engine``) build every engine this server loads
     from now on, request-time loads included. The launcher installs its own
@@ -334,7 +367,7 @@ def set_engine_factory(factory) -> None:
 
 
 def _model_file_size(name: str) -> Optional[int]:
-    """Best-effort on-disk size for registered model *name*, or None when not
+    """Best-effort on-disk size for model *name*, or None when not
     resolvable (e.g. under pytest with no registry). Mirrors switch_engine's
     own file_size computation (residency.model_footprint_bytes) for the
     single-file-vs-directory STAT LOGIC, so the VRAM estimate this instance
@@ -352,11 +385,7 @@ def _model_file_size(name: str) -> Optional[int]:
     returns None rather than a suspiciously-precise 0."""
     try:
         from pathlib import Path as _Path
-        from localm.model_manager import get_model_info
-        info = get_model_info(name)
-        if info is None:
-            return None
-        m_path, _ = info
+        m_path = _model_file(name)
         if not m_path:
             return None
         p = _Path(m_path)
@@ -1127,15 +1156,14 @@ async def _switch_preflight_first(name: str, factory, *, routed: bool = False,
         await _switch_preflight(loop, name, resident, routed=routed)
         return None, None
     from localm.config import load_registry
-    from localm.model_manager import get_model_info
-    if await loop.run_in_executor(None, get_model_info, name) is None:
+    if await loop.run_in_executor(None, _model_file, name) is None:
         registry = await loop.run_in_executor(None, load_registry)
         if registry:
             raise _missing_files_refusal(name, registry)
         return None, None
     fingerprint = await loop.run_in_executor(None, _routing_latch.fingerprint, name)
     try:
-        built = await loop.run_in_executor(None, factory, name)
+        built = await loop.run_in_executor(None, _build_engine, name, factory)
     except HTTPException:
         raise
     except Exception as exc:
@@ -1358,7 +1386,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 sized = _engines.get(name)
                 if sized is None:
                     sized = built if built is not None else await loop.run_in_executor(
-                        None, _engine_factory, name)
+                        None, _build_engine, name, _engine_factory)
                     built = sized
                 _apply_requested_context(name, sized, reserve_ctx)
                 reading = _FirstPassReading.open()
@@ -1415,7 +1443,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 new_engine = _engines[name]
             else:
                 new_engine = built if built is not None else await loop.run_in_executor(
-                    None, _engine_factory, name)
+                    None, _build_engine, name, _engine_factory)
             if healing is None:
                 _apply_requested_context(name, new_engine, reserve_ctx)
             if guarded and healing is None:
@@ -1543,14 +1571,13 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
     no eviction runs then. Raises HTTPException 404 when the registry is not
     empty and *name*'s files cannot be resolved."""
     from localm.config import load_config, load_registry
-    from localm.model_manager import get_model_info
 
     registry = load_registry()
-    info = get_model_info(name)
+    m_path = _model_file(name)
     file_size = 0
-    if info is not None:
-        _registered_seen.add(name)
-        m_path, _ = info
+    if m_path is not None:
+        if name in registry:
+            _registered_seen.add(name)
         file_size = residency.model_footprint_bytes(m_path)
     elif registry:
         raise _missing_files_refusal(name, registry)
@@ -1569,10 +1596,10 @@ def _switch_load_budget(name: str) -> switch_admission.LoadBudget | None:
         resident_cap=residency.resident_cap(cfg),
         pinned=residency.pinned_model_names(cfg),
         check_split_fit=_is_gguf(m_path),
-        plugin_backend=(info is not None
-                        and backend_registry.backend_for(str(info[0])) is not None),
+        plugin_backend=(m_path is not None
+                        and backend_registry.backend_for(str(m_path)) is not None),
         unload_policy=switch_admission.unload_policy(cfg),
-        experts_on_disk=info is not None and worth_using(str(info[0]), 0),
+        experts_on_disk=m_path is not None and worth_using(str(m_path), 0),
         elsewhere=residency.on_other_cards(_engines) - {name},
     )
 
@@ -1849,7 +1876,7 @@ def routing_fit_assessor(peers=()):
 def _routing_engine_for(name: str):
     """An engine for *name* to size, without loading it: the tracked one when
     there is one, else a fresh one from the engine factory."""
-    return _engines.get(name) or _engine_factory(name)
+    return _engines.get(name) or _build_engine(name, _engine_factory)
 
 
 def _routed_load_fit(name: str, engine):
@@ -3783,7 +3810,7 @@ async def get_engine(model_name: str | None, *, load: bool = True,
         # Return the engine object WITHOUT loading it: reuse a tracked (possibly
         # unloaded) engine, else build a fresh one via the factory. Does NOT go
         # through switch_engine, so no model is loaded and nothing is evicted.
-        return _engines.get(name) or _engine_factory(name)
+        return _engines.get(name) or _build_engine(name, _engine_factory)
 
     res = await switch_engine(name, _engine_factory, preempt=False,
                               activate=activate, skip_if_latched=skip_if_latched,
@@ -7081,7 +7108,7 @@ def model_for_restart(*, failing: bool = False) -> str:
     loaded = bool(name) and not ended
     name = name or _last_active_model_name or _default_model_name or ""
     if name and name not in registry:
-        path = getattr(_engines.get(name), "model_path", None)
+        path = getattr(_engines.get(name) or _start_file_of(name), "model_path", None)
         name = os.path.abspath(path) if path else name
     return json.dumps({"model": name, "loaded": loaded, "ended": ended, "by": _version.AT_START})
 
@@ -8031,7 +8058,7 @@ def _init_engine_state(engine: Optional[Engine]) -> None:
     given, as the default and active model with its own inference semaphore.
     First step of create_app(): every name here is a module global the route
     groups and the model-lifecycle functions read live."""
-    global _engine, _inference_sem, _engines, _engines_lru, _default_model_name, _active_model_name, _last_active_model_name, _inference_sems, _last_activity_per_model, _embedder_sem
+    global _engine, _inference_sem, _engines, _engines_lru, _default_model_name, _active_model_name, _last_active_model_name, _inference_sems, _last_activity_per_model, _embedder_sem, _start_file_engine
 
     _engines.clear()
     _engines_lru.clear()
@@ -8046,11 +8073,14 @@ def _init_engine_state(engine: Optional[Engine]) -> None:
     # previous create_app() call in the same process (test reuse, a restart) -
     # see _last_active_model_name's own docstring for why it exists at all.
     _last_active_model_name = None
+    _start_file_engine = None
 
     if engine is not None:
         from localm.config import load_registry
         if engine.display_name in load_registry():
             _registered_seen.add(engine.display_name)
+        else:
+            _start_file_engine = engine
         _engines[engine.display_name] = engine
         _engines_lru.append(engine.display_name)
         _default_model_name = engine.display_name

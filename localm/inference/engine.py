@@ -602,6 +602,12 @@ class Engine:
         # True while load() runs the backend load, under the load lock.
         self.loading = False
 
+    def anew(self) -> Engine:
+        """A new unloaded engine of the same model with the same name and explicit
+        arguments. A video memory margin this one learned is not carried over."""
+        given = {key: value for key, value in self._backend_args.items() if key != "vram_margin"}
+        return Engine(self.model_path, display_name=self.display_name, **given)
+
     @property
     def loaded(self) -> bool:
         return self._backend.loaded
