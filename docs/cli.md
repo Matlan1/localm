@@ -814,7 +814,7 @@ localm rag resync manuals
 | `list` | Lists the collections |
 | `docs NAME` | Lists the documents of a collection |
 | `query NAME TEXT` | Shows the excerpts that fit best |
-| `access NAME` | Shows which API keys may use a collection. `--everyone`, `--only-me` or `--key KEYNAME` (repeatable) [changes it](rag.md#access-to-a-collection). |
+| `access NAME` | Shows which API keys may use a collection. `--everyone`, `--only-me` or `--key KEYNAME read` or `write` (repeatable) [changes it](rag.md#access-to-a-collection). |
 | `resync NAME` | Looks through the indexed folders for new and changed files |
 | `repair NAME` | Reads and indexes every file again |
 | `reembed NAME` | Computes the vectors again after a change of the embedding model. Needs a running server. |
