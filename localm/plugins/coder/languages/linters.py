@@ -12,7 +12,7 @@ _PY = ("python",)
 _PHP, _RUBY = ("php",), ("ruby",)
 # RuboCop fetches settings that lie at an address: it is sent to a port of this computer that nothing listens on.
 _NO_NETWORK = {**dict.fromkeys(("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"), "http://127.0.0.1:9"), "no_proxy": "", "NO_PROXY": ""}
-_AT_AN_ADDRESS = ((r"127\.0\.0\.1:9\b", "its settings name others at an address, and it would have to download them"),)
+_AT_AN_ADDRESS = ((r"Failed to open TCP connection to 127\.0\.0\.1:9\b", "its settings name others at an address, and it would have to download them"),)
 _CODE = ("js", "mjs", "cjs", "ts", "mts", "cts")
 _RC = ("", ".json", ".yml", ".yaml", ".js", ".cjs")
 _BIOME = ("biome.json", "biome.jsonc", ".biome.json", ".biome.jsonc")

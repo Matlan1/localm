@@ -191,7 +191,7 @@ _WRITING_WORDS = ("--autocorrect-all", "--auto-correct-all", "--safe-auto-correc
 def _writes(options: str) -> bool:
     """Whether RuboCop writes files or starts a server with the *options* of a file .rubocop."""
     words = [word.strip("\"'").partition("=")[0] for word in options.split()]
-    return any(_WRITING_LETTERS.match(word) or len(word) > 3 and word.startswith("--") and any(one.startswith(word) for one in _WRITING_WORDS) for word in words)
+    return any(_WRITING_LETTERS.match(word) or len(word) > 3 and word.startswith("--") and word != "--safe" and any(one.startswith(word) for one in _WRITING_WORDS) for word in words)
 
 
 _ABSOLUTE = re.compile(r"/|[A-Za-z]:")
@@ -214,11 +214,15 @@ def _listed(text: str, key: str) -> list[str]:
 
 def _phpstan_places(cwd: Path, file: Path, seen: set[Path]) -> list[str]:
     """What the settings *file* of PHPStan and those it includes name as its ``paths``, relative to *cwd*. With "." among them
-    when a file cannot be read or is not written line by line."""
+    when a file cannot be read, lies on another drive or is not written line by line."""
     if file in seen:
         return []
     seen.add(file)
-    text, near = _read(file).removeprefix("\ufeff"), relpath(file.parent, cwd).replace("\\", "/")
+    text = _read(file).removeprefix("\ufeff")
+    try:
+        near = relpath(file.parent, cwd).replace("\\", "/")
+    except ValueError:              # on another drive
+        return ["."]
     if not text or re.search(r"^[\"']?parameters[\"']?!?[ \t]*:[ \t]*[^\s#]", text, re.MULTILINE):
         return ["."]
     found = [place if "%" in place or _ABSOLUTE.match(place) else f"{near}/{place}" for place in _listed(text, "paths")]
@@ -285,7 +289,7 @@ def left_out(cwd: Path, program: str, file: str) -> str:
 
     text = _read(_settings_file(cwd, program))
     if program == "pint":
-        if file.endswith(".blade.php") and "Pint/laravel_blade" not in text:
+        if file.endswith(".blade.php") and not re.search(r'"Pint\\?/laravel_blade"\s*+:\s*+(?!false\b)', text):
             return "it is a template"
         out = _pint_leaves_out(text, file)
     else:

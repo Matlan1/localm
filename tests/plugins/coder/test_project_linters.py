@@ -1488,7 +1488,7 @@ def test_rubocop_with_options_that_write_is_not_started(bench, options):
     file, _ = _case(bench, "rubocop", 1)
     bench.write({".rubocop": options})
     assert "its settings have it write files or start a server" in bench.lint(file).notes[0] and not bench.started
-    bench.write({".rubocop": "--display-cop-names -fsimple\n--parallel --no-server", ".rubocop.yml": "# Run with -a to correct.\nMy/Cop:\n  Reference:\n    - https://example.org/x\n"})
+    bench.write({".rubocop": "--display-cop-names --safe -fsimple\n--parallel --no-server", ".rubocop.yml": "# Run with -a to correct.\nMy/Cop:\n  Reference:\n    - https://example.org/x\n"})
     assert bench.lint(file).state == "clean"
 
 
@@ -1530,9 +1530,25 @@ def test_what_pint_leaves_out_by_itself(bench, name, why):
 
 def test_pint_is_asked_about_templates_that_its_settings_take_in(bench):
     _case(bench, "pint", 1)
-    bench.write({"a.blade.php": "x\n", "pint.json": '{"rules": {"Pint/laravel_blade": true}}'})
+    bench.write({"a.blade.php": "x\n", "pint.json": '{"rules": {"Pint/laravel_blade": false}}'})
+    assert bench.lint("a.blade.php").notes == ["pint did not check a.blade.php: it is a template"] and not bench.started
+    bench.write({"pint.json": '{"rules": {"Pint/laravel_blade": true}}'})
     bench.lint("a.blade.php")
     assert bench.started
+
+
+@pytest.mark.parametrize("place", ["C:/elsewhere/shared.neon", "D:/elsewhere/shared.neon"])
+def test_settings_of_phpstan_on_another_drive_leave_no_file_out(bench, place):
+    file, _ = _case(bench, "phpstan", 1)
+    bench.write({"phpstan.neon": f"includes:\n    - {place}\nparameters:\n    paths: [other]\n"})
+    bench.lint(file)
+    assert bench.started
+
+
+def test_a_problem_that_quotes_the_closed_port_is_told(bench):
+    file, _ = _case(bench, "rubocop", 1)
+    bench.says(1, f"{bench.folder.as_posix()}/{file}:1:1: C: Style/X: Prefer single quotes in \"http://127.0.0.1:9\".\n\n1 file inspected, 1 offense detected\n")
+    assert bench.lint(file).state == "failed"
 
 
 def test_phpcs_with_a_report_in_a_file_is_not_started(bench):
