@@ -21,6 +21,8 @@ from posixpath import normpath
 from textwrap import dedent
 from typing import Callable, Optional
 
+from localm.storekit import replace_file
+
 from . import languages
 from .data_guard import local_path, walk_near
 from .languages.getting import comes_from
@@ -248,14 +250,14 @@ def phpstan_settings(cwd: Path) -> str:
     """The option that gives PHPStan the settings of the project *cwd* with a folder for its cache outside of the project."""
     folder, own = _cache_folder(cwd), _settings_file(cwd, "phpstan")
     folder.mkdir(exist_ok=True)
-    (folder / "phpstan.neon").write_text(
-        f"includes:\n    - {json.dumps(own.resolve().as_posix())}\nparameters:\n    tmpDir: {json.dumps(folder.as_posix())}\n", encoding="utf-8")
+    replace_file(folder / "phpstan.neon", (f"includes:\n    - {json.dumps(own.resolve().as_posix())}\n"
+                                           f"parameters:\n    tmpDir: {json.dumps(folder.as_posix())}\n").encode("utf-8"))
     return f"--configuration={folder / 'phpstan.neon'}"
 
 
 # What Pint leaves out by itself, unless it is given the file by its name.
-_PINT_FOLDERS = ("bootstrap/cache", "build", "node_modules", "storage")
-_PINT_FILES = ("_ide_helper*.php", ".phpstorm.meta.php")
+_LARAVEL_FOLDERS = ("bootstrap/cache", "build", "node_modules", "storage")
+_LARAVEL_FILES = ("_ide_helper*.php", ".phpstorm.meta.php")
 
 
 def _pint_leaves_out(text: str, file: str) -> bool:
@@ -275,9 +277,9 @@ def _pint_leaves_out(text: str, file: str) -> bool:
         settings = None
     lists = {key: [str(one) for one in value] for key, value in settings.items() if isinstance(value, list)} if isinstance(settings, dict) else {}
     folder, name = f"/{Path(file).parent.as_posix()}/", Path(file).name
-    return (any(f"/{one.rstrip('/')}/" in folder for one in (*_PINT_FOLDERS, *lists.get("exclude", ())))
+    return (any(f"/{one.rstrip('/')}/" in folder for one in (*_LARAVEL_FOLDERS, *lists.get("exclude", ())))
             or any(fits(one, file, one in file) for one in lists.get("notPath", ()))
-            or any(fits(one, name, fnmatch(name, one)) for one in (*_PINT_FILES, *lists.get("notName", ()))))
+            or any(fits(one, name, fnmatch(name, one)) for one in (*_LARAVEL_FILES, *lists.get("notName", ()))))
 
 
 def left_out(cwd: Path, program: str, file: str) -> str:
