@@ -26,9 +26,10 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
-from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
+from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_former_parts, owned_parts
 from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut, _archive_told, is_key_name, upload_name)
+from .places import note_ways
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -61,7 +62,7 @@ _Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys whose", default
 def _file_of(owners: Any, path: str) -> dict:
     """The mark of a file of a gallery that a key has made, as *owners* (``data_file_owners``)
     says now; empty for any other file."""
-    made = owners.maker(owned_parts(path)) if owners is not None else None
+    made = owners.maker(owned_parts(path) or owned_former_parts(path)) if owners is not None else None
     return {_FILE_OF: made} if made else {}
 
 
@@ -467,6 +468,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
         files = self._expand(paths, policy, not_indexed, keys)
+        note_ways(str(f) for f in files)
         n_unread = len(not_indexed)
         before = self._left_out_state()
         if limited:

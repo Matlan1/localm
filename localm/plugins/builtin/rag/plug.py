@@ -2459,6 +2459,16 @@ def register(host) -> None:
     host.mount_router(_router)
     host.mount_router(_add_router, scopes.RAG_ADD)
     host.mount_router(_search_router, scopes.RAG_SEARCH)
+    host.on_startup(lambda: threading.Thread(target=_learn_places, name="rag-places", daemon=True).start())
+
+
+def _learn_places() -> None:
+    """Find out where the data folder has been (``learn_places``). A failure is logged."""
+    try:
+        from localm.rag._store.places import learn_places
+        learn_places()
+    except Exception:
+        logger.exception("rag: could not look where the data folder has been")
 
 
 def unregister() -> None:

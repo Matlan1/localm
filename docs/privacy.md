@@ -147,7 +147,7 @@ when, and with which models.
 | `.localm-run/` and the runtime folder in the LocaLM folder | Which LocaLM processes run, and which graphics cards you have |
 | `.localm-setup-failure.log` in the LocaLM folder | The output of a setup step that failed, which can name folders on your computer. `report-issue` puts it in its report. A setup in which every step worked at the first try deletes it. |
 | `found-scan.json` | While a model found in a folder is being checked, its path and the process that checks it |
-| `models-folder.json` | Whether the models folder is shared, your answer for deleting its files, the models you took off the list, and notes on LocaLM's own model files |
+| `models-folder.json` | Whether the models folder is shared, your answer for deleting its files, the models you took off the list, notes on LocaLM's own model files, and the paths this data folder has had, so that its files stay yours alone in [Knowledge](rag.md) after a move. Such a path can hold your user name. |
 | `envs/` | A plugin's own Python packages, and tokenizer files built for ExLlama models |
 
 LocaLM does not control what ComfyUI and its custom nodes print, so `comfy-launch-*.log` can contain parts of a prompt. In privacy

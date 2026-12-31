@@ -23,8 +23,10 @@ from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
-from .confine import LocalmFolders, is_credential_path, is_localm_file, is_own_secret, owned_parts
+from .confine import (LocalmFolders, is_credential_path, is_localm_file, is_own_secret,
+                      owned_former_parts, owned_parts)
 from .names import Names
+from .places import learn_places
 
 
 # meta.json blocks: what was left out per folder, the key files of each archive
@@ -100,9 +102,10 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     """The documents of *docs* (the docs block of meta.json) that localm wrote for itself and the
     key *sender* is shown: a file in what the key may use now (``DataFileOwners.reaches``), and a
     file of a gallery whose text was read while it was that key's (``_FILE_OF``; without that
-    note one the key added and has now). Empty for a key that is gone."""
+    note one the key added and has now). The same for a file where the data folder was before
+    (``DataFileOwners.reaches_former``). Empty for a key that is gone."""
     from localm.config import home_dir
-    from localm.models_folder import data_file_owners
+    from localm.models_folder import data_file_owners, place_text, places
     owners = data_file_owners() if sender and isinstance(docs, dict) else None
     reach = owners.reach(sender) if owners is not None else None
     if owners is None or reach is None:
@@ -111,16 +114,24 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     def made(entry: dict) -> Optional[str]:
         return entry.get(_FILE_OF) or entry.get(_BY)
 
+    known = places(home_dir())
+    before = tuple(p + "/" for p in map(place_text, known) if p != place_text(home_dir()))
+    more = bool(before) and owners.reaches_any_former(sender)
+    former = {s: owned_former_parts(s, known) for s, e in docs.items() if before and isinstance(e, dict)
+              and (more or made(e) == sender) and place_text(s).startswith(before)}
+    given = {s for s, parts in former.items() if parts and owners.reaches_former(sender, s, parts)}
     maybe = [s for s, e in docs.items() if isinstance(e, dict) and not s.startswith("upload:")
-             and (reach or made(e) == sender)]
+             and (reach or made(e) == sender or s in given)]
     try:
         top = os.stat(home_dir()) if maybe else None
     except OSError:
         return set()
 
     def own(source: str) -> bool:
-        parts = owned_parts(source, top)
-        return bool(parts) and (owners.reaches(sender, parts) or made(docs[source]) == sender and (
+        today = owned_parts(source, top)
+        parts = today or former.get(source, ())
+        reaches = owners.reaches(sender, today) if today else source in given
+        return bool(parts) and (reaches or made(docs[source]) == sender and (
             _FILE_OF in docs[source] or owners.maker(parts) == sender))
 
     return {s for s in maybe if own(s)}
@@ -629,6 +640,7 @@ class _CollectionLeftOut:
     def _each_hidden(meta: dict, sender: str) -> Iterator[tuple]:
         """``(source, whether the key *sender* is not shown it)`` of each document of *meta*,
         worked out one after another."""
+        learn_places()
         archives, docs = tidy_left_out(dict(meta)).get(_ARCHIVES) or {}, meta.get("docs")
         docs = docs if isinstance(docs, dict) else {}
         folders, own = LocalmFolders(), None
@@ -730,6 +742,7 @@ class _CollectionLeftOut:
         """The documents only the owner may search: key files, archives holding some, and
         files localm wrote for itself. A document another key uploaded is none, nor one the key *sender* sent too."""
         docs, run = self._meta.get("docs") or {}, KeyRun(self)
+        learn_places()
         own, folders = _own_localm(docs, sender), LocalmFolders()
         closed: set = set()
         seen: set = set()
