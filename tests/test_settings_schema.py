@@ -351,6 +351,8 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         # coder_unattended_network lets an unattended coder run use network
         # tools under net_mode=ask.
         | {"coder_unattended_network"}
+        # comfy_downloads decides whether localm writes into the person's own ComfyUI.
+        | {"comfy_downloads"}
         # The coder's background job settings decide which of its processes keep
         # running on the machine, and how many.
         | {"coder_background_servers", "coder_background_jobs_per_run",

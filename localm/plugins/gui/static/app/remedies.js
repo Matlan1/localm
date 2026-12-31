@@ -1452,11 +1452,11 @@ export const REMEDIES = {
     { "to": "why.comfyOtherLink", "says": [
       "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
     { "to": "why.comfyLinkWrite", "says": [
-      "The link could not be written to {folder}: {any}"] },
+      "The link could not be written to {folder}: {any}."] },
     { "to": "why.comfyLinkCheck", "says": [
-      "The link could not be checked: {any}"] },
+      "The link could not be checked: {any}."] },
     { "to": "why.comfyLinkRemove", "says": [
-      "The link could not be removed from {folder}: {any}"] },
+      "The link could not be removed from {folder}: {any}."] },
     { "to": "why.comfyLinkHidden", "says": [
       "The link in the ComfyUI folder could not be changed."] },
     { "to": "remedy.packagesElsewhere", "says": [
@@ -1580,11 +1580,11 @@ export const REMEDIES = {
     { "to": "why.comfyOtherLink", "says": [
       "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
     { "to": "why.comfyLinkWrite", "says": [
-      "The link could not be written to {folder}: {any}"] },
+      "The link could not be written to {folder}: {any}."] },
     { "to": "why.comfyLinkCheck", "says": [
-      "The link could not be checked: {any}"] },
+      "The link could not be checked: {any}."] },
     { "to": "why.comfyLinkRemove", "says": [
-      "The link could not be removed from {folder}: {any}"] },
+      "The link could not be removed from {folder}: {any}."] },
     { "to": "why.convUnreadable", "says": [
       "{file} is not a readable GGUF file ({any})"] },
     { "to": "why.convAlignment", "says": [

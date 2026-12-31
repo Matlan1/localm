@@ -793,7 +793,7 @@ def test_a_workflow_download_is_remembered(home, monkeypatch):
 
 def test_only_the_owner_is_told_the_folder(tmp_path):
     result = comfy_own.LinkResult(problems=[f"The link could not be written to {tmp_path}: denied"])
-    assert str(tmp_path) in str(result.answer(True))
+    assert str(tmp_path) in result.answer(True)["warnings"][0]
     result.not_told = ["LocaLM cannot tell the ComfyUI in D"]
     assert len(result.answer(True)["warnings"]) == 2
     assert result.answer(False) == {"warnings": ["The link in the ComfyUI folder could not be changed."]}

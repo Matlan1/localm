@@ -227,7 +227,7 @@ def _place(comfy: str, home: Path, out: LinkResult) -> None:
         out.linked = True
         out.added = out.added or not ours
     except OSError as e:
-        out.problems.append(f"The link could not be written to {comfy}: {e}")
+        out.problems.append(f"The link could not be written to {comfy}: {str(e).rstrip('.')}.")
 
 
 def sync_link(cfg: Optional[dict] = None) -> LinkResult:
@@ -266,10 +266,10 @@ def sync_link(cfg: Optional[dict] = None) -> LinkResult:
                     if os.path.isdir(comfy):
                         state["links"].remove(comfy)
                 except OSError as e:
-                    out.problems.append(f"The link could not be removed from {comfy}: {e}")
+                    out.problems.append(f"The link could not be removed from {comfy}: {str(e).rstrip('.')}.")
             write_state(home, state)
     except (OSError, TimeoutError) as e:
-        out.problems.append(f"The link could not be checked: {e}")
+        out.problems.append(f"The link could not be checked: {str(e).rstrip('.')}.")
     for problem in out.problems:
         logger.debug("%s", problem)
     return out

@@ -29,7 +29,7 @@ def _comfy_offline():
 
 
 def _discover(models: Path) -> dict[str, str]:
-    found, method = _discover_comfy_files(models)
+    found, method = _discover_comfy_files([models])
     assert found is not None and method == "folder-walk"
     return {p.relative_to(models).as_posix(): t for p, t in found.items()}
 
@@ -131,7 +131,7 @@ def test_object_info_still_refines_the_header_type(tmp_path):
     write_safetensors(models / "unet" / "m.safetensors", FLUX_DEV)
     info = {"VAELoader": {"input": {"required": {"vae_name": [["unet/m.safetensors"]]}}}}
     with patch("localm.model_manager.scan.comfy_object_info", return_value=info):
-        found, method = _discover_comfy_files(models)
+        found, method = _discover_comfy_files([models])
     assert method.startswith("hybrid")
     assert list(found.values()) == ["vae"]
 

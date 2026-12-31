@@ -322,7 +322,7 @@ async function ownComfyPage(server) {
 
 for (const [answer, said, isError] of [
   [{ comfy_link_added: true }, /from its next start/, false],
-  [{ warnings: ["The link could not be removed from D:\\comfy: in use"] }, /removed from D:\\comfy: in use/, true],
+  [{ warnings: ["The link could not be removed from D:\\comfy: in use."] }, /removed from D:\\comfy: in use/, true],
 ]) {
   test(`saving "Downloaded models for your ComfyUI" says ${Object.keys(answer)[0]}`, async () => {
     const { win, patches, find } = await ownComfyPage({ own: OWN, answer });
