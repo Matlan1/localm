@@ -559,6 +559,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
 # on both systems. test_the_registry_matches_the_walks_of_the_checkout refuses a
 # file whose reading tests touch the system (tests/_tree_walks.py system_signs).
 _TEXT_SCANS: dict[str, str] = {
+    "tests/test_config_read_at_the_call.py": "parses the text of localm/*.py",
     "tests/test_merge_policy.py": "reads the text of every tracked file",
     "tests/test_no_gitignored_path_leak.py": "reads the text of localm/*.py, tests/*.py, scripts/*.py",
     "tests/plugins/coder/test_child_environment.py": "reads the text of localm/plugins/coder/*.py",
