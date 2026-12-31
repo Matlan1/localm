@@ -368,14 +368,16 @@ _COMMENT = r"""(?P<comment>//[^\n]*|/\*(?:.*?\*/|.*))"""
 _RAW = r"""|(?P<raw>(?<!\w)(?:u8|[uUL])?R"(?P<mark>[^\s()\\"]{0,16})\((?:.*?\)(?P=mark)"|(?P<open>.*)))"""
 # A number, by whether a quote may part its digits: it does from C++14 and C23 on, before
 # them it begins a character literal.
-_NUMBER = {True: r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|'?[\w.$])*+)""",
-           False: r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|[\w.$])*+)"""}
-_OTHERS = (r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)"""
-           r"""|%s"""
-           r"""|(?P<angle><[^<>\n]*>)""")
+_PARTED = r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|'?[\w.$])*+)"""
+_UNPARTED = r"""(?P<number>(?<![\w.$])\.?\d(?:[eEpP][+-]|[\w.$])*+)"""
+_QUOTED = r"""|(?P<quoted>"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|"""
+_ANGLE = r"""|(?P<angle><[^<>\n]*>)"""
 # The pieces of a text, by whether it is C++ and whether a quote may part a number.
-_PIECES = {(cpp, parted): re.compile(_COMMENT + (_RAW if cpp else "") + _OTHERS % number, re.DOTALL)
-           for cpp in (True, False) for parted, number in _NUMBER.items()}
+_PIECES = {
+    (True, True): re.compile(_COMMENT + _RAW + _QUOTED + _PARTED + _ANGLE, re.DOTALL),
+    (True, False): re.compile(_COMMENT + _RAW + _QUOTED + _UNPARTED + _ANGLE, re.DOTALL),
+    (False, True): re.compile(_COMMENT + _QUOTED + _PARTED + _ANGLE, re.DOTALL),
+    (False, False): re.compile(_COMMENT + _QUOTED + _UNPARTED + _ANGLE, re.DOTALL)}
 # The end of a line after which "<...>" is a file name.
 _BEFORE_A_NAME = re.compile(r"(?:^[ \t\f\v]*(?:#|%:)[ \t\f\v]*(?:include(?:_next)?|import|embed)|__has_(?:include(?:_next)?|embed)[ \t]*\()[ \t\f\v]*\Z")
 _DIRECTIVE = re.compile(r"^[ \t\f\v\r]*+(?:#|%:)[ \t\f\v]*+(\w*+)(.*+)$")
@@ -387,8 +389,9 @@ _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 # value can hold them; looked for outside string and character literals (_without_literals).
 _BARE_SHARE = re.compile(r'(?<![\\/:\w])(?:\\\\|\\/|/\\)[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
 # A number, or a string or character literal; one that is not closed reaches to the end of the
-# line. By whether a quote may part a number (_NUMBER).
-_LITERAL = {parted: re.compile(number + r"""|"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""") for parted, number in _NUMBER.items()}
+# line. By whether a quote may part a number.
+_STRING = r"""|"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?"""
+_LITERAL = {True: re.compile(_PARTED + _STRING), False: re.compile(_UNPARTED + _STRING)}
 # An argument or a bare value is taken for a file with an extension or a folder (_file_like).
 _EXTENSION = re.compile(r"\.[A-Za-z][\w+]{0,7}$")
 _NO_FILE_CHARACTER = re.compile(r"""[\s"'<>|?*]""")
@@ -400,7 +403,7 @@ _INCLUDE_WORDS = ("include", "include_next", "import", "embed")
 def _code_lines(text: str, cpp: bool, parted: bool) -> Optional[list[str]]:
     """The logical lines of *text* as a compiler sees them: trigraphs replaced, continued
     lines joined, each comment a space. With *cpp* a raw string is one piece, and None
-    when one has no end. *parted* as in _NUMBER."""
+    when one has no end. *parted*: a quote may part a number."""
     text = re.sub(r"\?\?[=/'()!<>-]", lambda m: _TRIGRAPHS[m.group()], text.lstrip("\ufeff"))
     text = _LINE_SPLICE.sub("", text.replace("\r\n", "\n"))
     pieces = _PIECES[cpp, parted]
@@ -438,15 +441,15 @@ def _file_like(text: str) -> bool:
 
 
 def _without_literals(text: str, parted: bool) -> str:
-    """*text*, one line, with a blank in place of each string and character literal. *parted* as
-    in _NUMBER."""
+    """*text*, one line, with a blank in place of each string and character literal. *parted*
+    as for _code_lines."""
     return _LITERAL[parted].sub(lambda found: found.group("number") or " ", text)
 
 
 def _handed_on(text: str, parted: bool) -> set[str]:
     """The file names that *text*, an include line or the value of a macro, can hand
-    to an include: each name quoted or in angle brackets and each argument of a call. *parted* as
-    in _NUMBER."""
+    to an include: each name quoted or in angle brackets and each argument of a call. *parted*
+    as for _code_lines."""
     found = {quoted or angled for quoted, angled in _FILE_NAME.findall(text)}
     for group in re.findall(r"\(([^()]*)\)", _without_literals(text, parted)):
         found.update(one for one in (part.strip() for part in group.split(",")) if one and not _NO_FILE_CHARACTER.search(one))
@@ -466,7 +469,7 @@ def _included(text: str, cpp: bool, parted: bool = True) -> Optional[tuple[list[
     network shares its directives name, as ``\\\\server\\share``, for each macro it defines the file
     names and the identifiers in its value, and, when an include in *text* is named by a macro, the
     identifiers on such lines and the file-like arguments there (else None). None when the files
-    cannot be told from the text. *parted* as in _NUMBER."""
+    cannot be told from the text. *parted* as for _code_lines."""
     lines = _code_lines(text, cpp, parted)
     if lines is None:
         return None
@@ -516,8 +519,8 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
     *includes* would open a path on, as ``\\\\server\\share``: those named in a text or in a file
     it includes from these folders, and those such a file leads to as a link. A share in
     *allowed* (lower case) is followed and not returned. None when what is opened cannot be told.
-    *numbers* are the ways of _NUMBER the standards of the compile read a text in: what any of
-    them opens counts."""
+    *numbers* are the values of *parted* (_code_lines) the standards of the compile stand for:
+    what is opened by any of them counts."""
     pending = [(text, folder, parted) for text in texts for parted in numbers]
     seen: set[str] = set()
     found: set[str] = set()
