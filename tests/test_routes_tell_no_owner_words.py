@@ -90,6 +90,10 @@ TTS = ("tts library", "tts wasm_paths")
 TTS_ROW = Row("Also told by the config routes, while tts_schema_json's docstring says a key "
               "that is not the owner's must not learn these paths.", told=TTS)
 
+BUILD_ROW = Row("docs/server-api.md: '| `GET /api/runtime/check` | `config:read` | The installed "
+                "llama.cpp build, and whether another is available |', which names the build this "
+                "install is set to.", told=("setting llama_runtime_pin",), scope=scopes.CONFIG_READ)
+
 # What a key may be told on any route, if it holds the scope.
 ANYWHERE = (
     # docs/security.md:125 "| `models:read` | See the installed models |"
@@ -105,6 +109,8 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
     ("GET", "/v1/config"): TTS_ROW,
     ("GET", "/v1/config/schema"): TTS_ROW,
     ("PATCH", "/v1/config"): Row(TTS_ROW.why, told=TTS, send={"language": "en"}),
+    ("GET", "/api/runtime/check"): BUILD_ROW,
+    ("GET", "/api/update/parts"): BUILD_ROW,
     ("GET", "/api/coder/sessions/{session_id}/log"): Row(
         "localm/plugins/builtin/coder/plug.py:975-977: paths are whole for a session with "
         "shell rights.", told=("data folder",), scope=scopes.CODER_FULL),

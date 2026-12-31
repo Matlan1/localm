@@ -334,14 +334,11 @@ def test_parts_are_readable_with_config_read_and_paths_are_scrubbed(protected, m
     asked = []
     monkeypatch.setattr(updater_parts, "installed_parts", lambda files: asked.append(files) or {
         "app": "9.9.9", "consistent": False, "problems": [f"bad {secret}"],
-        "runtime": {"backend": "cpu", "current": "b1", "target": "b2", "matches": False},
         "last_steps": [{"part": "runtime", "state": "failed", "note": f"note {secret}", "at": 1.0}]})
     d = c.get("/api/update/parts", headers={"Authorization": f"Bearer {scoped}"}).json()
     assert d["consistent"] is False
     assert secret not in d["problems"][0] and secret not in d["last_steps"][0]["note"]
     owner = c.get("/api/update/parts", headers={"Authorization": f"Bearer {OWNER_KEY}"}).json()
     assert secret in owner["problems"][0], "the owner sees the real folder"
-    assert d["runtime"] == {"backend": "cpu", "current": "b1", "target": None, "matches": False}
-    assert owner["runtime"]["target"] == "b2"
     c.get("/api/update/parts?files=1", headers={"Authorization": f"Bearer {scoped}"})
     assert asked == ["known", "known", "kept"]
