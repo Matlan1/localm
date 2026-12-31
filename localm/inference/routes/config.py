@@ -573,7 +573,9 @@ def register(app: FastAPI, ctx) -> None:
         independently.
 
         The launch command and API URL are owner-only, so their values are
-        omitted for a non-owner caller, as for ``GET /v1/config/schema``."""
+        omitted for a non-owner caller, as for ``GET /v1/config/schema``.
+        ``own_comfy`` lists the folders of the person's own ComfyUI in use, each with the
+        plugins that use it (``comfy_own.own_comfys``), for the owner only."""
         from localm.config import load_config
         from localm.settings_schema import (MEDIA_PLUGIN_LABELS, MEDIA_PLUGINS,
                                             media_schema_json)
@@ -586,7 +588,8 @@ def register(app: FastAPI, ctx) -> None:
             out.append({"plugin": name, "label": MEDIA_PLUGIN_LABELS[name],
                         "fields": media_schema_json(name, block, cfg,
                                                      is_owner=is_owner)})
-        return {"plugins": out}
+        from localm.media import comfy_own
+        return {"plugins": out, "own_comfy": comfy_own.own_comfys(cfg) if is_owner else []}
 
     @app.post("/v1/media/config/{name}",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -656,6 +659,7 @@ def register(app: FastAPI, ctx) -> None:
         link = await run_in_threadpool(comfy_own.after_save, before, cfg)
         return {"plugin": name, "fields": media_schema_json(name, block, cfg,
                                                               is_owner=is_owner),
+                "own_comfy": comfy_own.own_comfys(cfg) if is_owner else [],
                 **link.answer(is_owner)}
 
     # ---------------------------------------------------------------- #

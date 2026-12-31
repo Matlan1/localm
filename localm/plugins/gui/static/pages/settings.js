@@ -293,9 +293,18 @@ function fieldCatalogText(field, part, fallback) {
 }
 
 /** Add the explanation of *field* to its row *wrap*, with its short form when the
- *  catalog has one. */
-function appendFieldHelp(wrap, field) {
+ *  catalog has one. A select whose options have a sentence of their own in the catalog
+ *  (`option.<value>.says`) shows the one of the option picked in *input*. */
+function appendFieldHelp(wrap, field, input) {
   if (!field.help) return;
+  const says = () => fieldCatalogText(field, `option.${input.value}.says`, "");
+  if (field.options && input && says()) {
+    const line = el("div", "sub", says());
+    shortHelpFor(line, "");
+    input.addEventListener("change", () => { line.textContent = says(); });
+    wrap.appendChild(line);
+    return;
+  }
   const full = el("div", "sub", fieldCatalogText(field, "help", field.help));
   wrap.appendChild(full);
   const brief = fieldCatalogText(field, "short", "");
@@ -810,7 +819,7 @@ export function buildSettingControl(field) {
     input.addEventListener("change", () => { line.hidden = input.value !== value; });
     wrap.appendChild(line);
   }
-  appendFieldHelp(wrap, field);
+  appendFieldHelp(wrap, field, input);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an
   // auto-bump onto a different free port never gets written back to disk).
@@ -3113,6 +3122,8 @@ export async function buildMediaSection(form, fields) {
   // S5: localm's OWN managed ComfyUI (set up / status / remove), plus the S1
   // coexistence field (comfy_target) it needs to be useful - a compact box of
   // its own, ahead of the three per-plugin boxes.
+  const ownPlace = el("div");
+  _ownComfy = { place: ownPlace, field: (fields || []).find(f => f.key === "comfy_downloads"), shown: "[]" };
   const targetField = (fields || []).find(f => f.key === "comfy_target");
   const managedBox = el("div", "media-comfy-box");
   managedBox.dataset.viewItem = "c:comfy";
@@ -3122,7 +3133,7 @@ export async function buildMediaSection(form, fields) {
   renderManagedComfyPanel(managed, { targetField });
 
   // SHARED media settings: every remaining visible group="Media" schema field
-  // that is neither explicitly placed here (comfy_target above,
+  // that is neither explicitly placed here (comfy_target above, comfy_downloads and
   // comfy_gpu_placement below) nor per-plugin-mapped (media_per_plugin, from
   // MEDIA_PLUGIN_FIELDS - those render inside the per-plugin boxes instead).
   // Rendered by EXCLUSION, not an allowlist, on purpose: a name allowlist is
@@ -3133,7 +3144,7 @@ export async function buildMediaSection(form, fields) {
   // Saved through the Media section's generic PATCH /v1/config path.
   const sharedFields = (fields || []).filter(f =>
     f.group === "Media" && !f.media_per_plugin
-    && f.key !== "comfy_target" && f.key !== "comfy_gpu_placement");
+    && !["comfy_target", "comfy_downloads", "comfy_gpu_placement"].includes(f.key));
   const sharedCtrls = sharedFields.map(f => buildSettingControl(f)).filter(Boolean);
   if (sharedCtrls.length) {
     const box = el("div", "media-comfy-box");
@@ -3191,6 +3202,7 @@ export async function buildMediaSection(form, fields) {
   // and a later single-subsection re-render (R12) can find its node.
   _mediaSubs = {};
   _mediaControls = {};
+  panel.appendChild(ownPlace);
   const grid = el("div", "media-settings-grid");
   panel.appendChild(grid);
   for (const name of MEDIA_PLUGIN_ORDER) {
@@ -3205,8 +3217,63 @@ export async function buildMediaSection(form, fields) {
   for (const name of MEDIA_PLUGIN_ORDER) {
     if (_mediaSubs[name]) renderMediaSubsection(name);
   }
+  renderOwnComfyBox(data.own_comfy);
 
   form.appendChild(panel);
+}
+
+/** The box "My own ComfyUI" above the media plugins: where it goes, the field of the setting
+ *  in it, the folders it shows (as JSON) and whether LocaLM's own ComfyUI was in use when
+ *  last asked. */
+let _ownComfy = null;
+
+/** Show the folders *own* (``own_comfy`` of /v1/media/config) of the person's own ComfyUI
+ *  with where its downloaded models are kept, and a Save for that; no box without one.
+ *  A box that already shows them is left as it is. */
+function renderOwnComfyBox(own) {
+  const { place, field } = _ownComfy;
+  const shown = JSON.stringify(own || []);
+  if (shown === _ownComfy.shown) return;
+  _ownComfy.shown = shown;
+  place.replaceChildren();
+  _settingsControls = _settingsControls.filter(c => c.field.key !== "comfy_downloads");
+  const ctrl = shown !== "[]" && field && buildSettingControl(field);
+  if (!ctrl) return;
+  _settingsControls.push(ctrl);
+  const box = el("div", "media-comfy-box");
+  box.dataset.viewBox = "";
+  box.appendChild(subCardHead(t("settings.comfyOwn.head"), "folder", "cat-teal"));
+  for (const { folder, plugins } of own) {
+    const names = plugins.map((name) => (_mediaSubs[name] || {}).label || name).join(", ");
+    box.appendChild(el("div", "sub", own.length > 1
+      ? t("settings.comfyOwn.folderFor", { names, folder }) : t("settings.comfyOwn.folder", { folder })));
+  }
+  box.appendChild(ctrl.node);
+  const actions = el("div", "actions");
+  const save = el("button", "btn-primary settings-save",
+    t("settings.save.section", { name: t("settings.comfyOwn.head") }));
+  save.type = "button";
+  save.onclick = () => savingState(save, () => saveSettingsSection("media", box));
+  actions.appendChild(save);
+  box.appendChild(actions);
+  place.appendChild(box);
+}
+
+/** Bring the box "My own ComfyUI" up to date once LocaLM's own ComfyUI is in use, or no
+ *  longer (*managed*), since it was last asked. */
+async function followManagedComfy(managed) {
+  if (!_ownComfy) return;
+  const before = _ownComfy.managed;
+  _ownComfy.managed = managed;
+  if (before === undefined || before === managed) return;
+  try {
+    const r = await fetch("/v1/media/config", { headers: authHeaders() });
+    if (!r.ok) throw new Error(r.statusText);
+    renderOwnComfyBox((await r.json()).own_comfy);
+    syncSettingsView($("settings-content"));
+  } catch (e) {
+    toast(t("settings.media.loadFailed", { message: e.message }), true);
+  }
 }
 
 /* ---------------- Avatars (user_avatar / model_avatar_default /
@@ -4004,6 +4071,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
       t("settings.comfy.statusFailed", { message: e.message })));
     return;
   }
+  followManagedComfy(st.managed_active);
 
   if (st.installed) {
     // Durable disclosure of whether media generation ACTUALLY routes here
@@ -4670,6 +4738,7 @@ export async function saveMediaPlugin(name) {
     if (data && Array.isArray(data.fields) && _mediaSubs[name]) {
       _mediaSubs[name].fields = data.fields;
       renderMediaSubsection(name);
+      renderOwnComfyBox(data.own_comfy);
       syncSettingsView($("settings-content"));
       renderIfWaitingAndClean();
     } else {

@@ -1441,6 +1441,8 @@ export const REMEDIES = {
   "answers": [
     { "to": "said.comfyLinkAdded", "says": [
       "The link was added. ComfyUI offers the files from its next start."] },
+    { "to": "said.comfyNotTold", "says": [
+      "LocaLM cannot tell the ComfyUI in {folder} about its folder at the start, so it does not find the files. With the link it finds them."] },
     { "to": "said.comfyLinkNotSaved", "says": [
       "The setting was not saved: {why}"] },
     { "to": "why.comfyNoNodes", "says": [

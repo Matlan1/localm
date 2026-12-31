@@ -165,7 +165,7 @@ for music, run `localm plugin config music workdir PATH`.
 
 In Settings > Media, you set these for images, music and video separately. An empty field uses the shared value. Only **ComfyUI to use**,
 the launch timeout, **Suppress ComfyUI's web page on launch**, **Split media across GPUs** and **Downloaded models for your ComfyUI**
-apply to all three there.
+apply to all three there. The last one is in the box **My own ComfyUI**, which is there while your own ComfyUI is in use.
 
 | Setting | Key | Default |
 |---|---|---|
@@ -198,7 +198,8 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
 
 - **`localm`:** when localm starts ComfyUI, it adds `--extra-model-paths-config` with a file that names its folders. It does so only if
   the start command runs `main.py` with Python, or a script that passes its arguments on to `main.py` (`%*` in a `.bat` file, `"$@"` in
-  a `.sh` file). The start script that localm itself can create does; the `run_nvidia_gpu.bat` of the portable ComfyUI does not.
+  a `.sh` file). The start script that localm itself can create does; the `run_nvidia_gpu.bat` of the portable ComfyUI does not. If
+  localm cannot tell your ComfyUI, also because it runs on another computer, it says so when you save the setting.
 - **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
   through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
   removes it again. If it cannot be written, the setting is not saved and localm says why.

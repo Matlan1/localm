@@ -1380,9 +1380,9 @@ CORE_FIELDS: list = [
     # Owner tier: it decides whether localm writes into the folder of the user's own
     # ComfyUI. "link" writes custom_nodes/localm_model_paths there (comfy_own.sync_link).
     SettingField("comfy_downloads", Widget.SELECT, "Downloaded models for your ComfyUI",
-                 "In LocaLM's folder, ComfyUI finds them if LocaLM starts it with a script that "
-                 "passes arguments on. With the link, on every later start with custom nodes on. "
-                 "The last one is what earlier versions did.",
+                 "Keep: ComfyUI finds them when LocaLM starts it. Link: at every start with custom "
+                 "nodes on, through a small folder there. Save: they lie in your ComfyUI and stay "
+                 "there when LocaLM is removed.",
                  group="Media", owner="image", options=["localm", "link", "comfyui"],
                  tier=Tier.OWNER),
     # The GLOBAL fallback behind the per-plugin "Model weight dtype" Media

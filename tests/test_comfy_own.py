@@ -338,15 +338,83 @@ def test_a_new_comfyui_folder_that_takes_no_link_is_saved_and_said(client, tmp_p
     assert not _link(first).exists()
 
 
-_STATIC = Path(comfy_own.__file__).parents[1] / "plugins" / "gui" / "static"
+def test_the_page_learns_which_own_comfyui_is_used_for_what(client, tmp_path):
+    shared, music = _comfy(tmp_path / "shared"), _comfy(tmp_path / "music")
+
+    def asked():
+        return client.get("/v1/media/config").json()["own_comfy"]
+    assert asked() == []
+    _save(comfy_workdir=str(shared), plugins={"music": {"comfy": {"workdir": str(music)}}})
+    assert asked() == [{"folder": str(shared), "plugins": ["image", "video"]},
+                       {"folder": str(music), "plugins": ["music"]}]
+    r = client.post("/v1/media/config/music", json={"workdir": ""})
+    assert r.json()["own_comfy"] == [{"folder": str(shared), "plugins": ["image", "music", "video"]}]
+    _managed()
+    assert asked() == []
 
 
-def test_the_help_says_what_the_last_choice_is():
-    from localm.settings_schema import CORE_FIELDS
-    text = next(f.help for f in CORE_FIELDS if f.key == "comfy_downloads")
-    assert text.endswith("The last one is what earlier versions did.")
-    assert f'"settings.field.comfyDownloads.help": "{text}"' in (
-        _STATIC / "app" / "i18n-en.js").read_text(encoding="utf-8")
+def test_a_key_that_is_not_the_owners_is_not_told_the_folder(client, tmp_path):
+    from localm import auth, scopes
+    _save(comfy_workdir=str(_comfy(tmp_path / "c")))
+    auth.set_api_key("owner-secret-own-comfy-1")
+    reader = auth.create_key("reader", [scopes.CONFIG_READ])["key"]
+    r = client.get("/v1/media/config", headers={"Authorization": f"Bearer {reader}"})
+    assert r.status_code == 200 and r.json()["own_comfy"] == []
+
+
+CANNOT = "cannot tell the ComfyUI in"
+
+
+@pytest.mark.parametrize("settings, told", [
+    ({"comfy_launch_cmd": "python main.py"}, True),
+    ({"comfy_launch_cmd": "docker start comfyui"}, False),
+    ({"comfy_launch_cmd": "python main.py", "comfy_api_url": "http://192.0.2.7:8188"}, False),
+    ({}, False),
+    ({"comfy_launch_cmd": 'python "main.py'}, os.name == "nt"),
+    ({"comfy_launch_cmd": "python main.py",
+      "plugins": {"video": {"comfy": {"launch_cmd": "docker start comfyui"}}}}, False),
+    ({"comfy_launch_cmd": "docker start comfyui",
+      "plugins": {p: {"comfy": {"launch_cmd": "python main.py"}} for p in ("image", "music", "video")}}, True),
+], ids=["python", "docker", "other computer", "no start command", "open quote", "one plugin", "each plugin"])
+def test_choosing_localms_folder_says_when_comfyui_cannot_be_told(home, tmp_path, settings, told):
+    comfy = _comfy(tmp_path / "c")
+    before = _save(comfy_workdir=str(comfy), **settings)
+    result = comfy_own.after_save(before, {**before, "comfy_downloads": "localm"})
+    assert [str(comfy) in line and CANNOT in line for line in result.not_told] == ([] if told else [True])
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+def test_the_start_script_in_the_folder_counts_as_it_is_at_the_start(home, tmp_path, earlier):
+    comfy = _comfy(tmp_path / "c")
+    if earlier:
+        _earlier_launcher(comfy)
+    else:
+        (comfy / comfy_own.LAUNCHER_NAME).write_text("python main.py\n", encoding="utf-8")
+    before = _save(comfy_workdir=str(comfy))
+    result = comfy_own.after_save(before, {**before, "comfy_downloads": "localm"})
+    assert bool(result.not_told) is not earlier
+
+
+def test_it_is_said_again_only_when_the_start_or_the_folder_changes(home, tmp_path):
+    settings = _save(comfy_workdir=str(_comfy(tmp_path / "c")), comfy_downloads="localm",
+                     comfy_launch_cmd="python main.py")
+    for change, said in (({"max_tokens": 77}, False), ({"plugins": {"tts": {"voice": "x"}}}, False),
+                         ({"comfy_launch_cmd": "docker start comfyui"}, True),
+                         ({"comfy_api_url": "http://192.0.2.7:8188"}, True)):
+        assert bool(comfy_own.after_save(settings, {**settings, **change}).not_told) is said, change
+    docker = {**settings, "comfy_launch_cmd": "docker start comfyui"}
+    assert comfy_own.after_save(docker, {**docker, "max_tokens": 77}).not_told == []
+    assert comfy_own.after_save(docker, {**docker, "comfy_workdir": str(_comfy(tmp_path / "d"))}).not_told
+    assert comfy_own.after_save(docker, {**docker, "comfy_downloads": "comfyui"}).not_told == []
+
+
+def test_the_page_and_the_command_say_it(client, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    _save(comfy_workdir=str(comfy), comfy_launch_cmd="docker start comfyui")
+    r = client.patch("/v1/config", json={"comfy_downloads": "localm"})
+    assert r.status_code == 200 and CANNOT in " ".join(r.json()["warnings"])
+    result = _cli("config", "comfy_launch_cmd", "podman start comfyui")
+    assert result.exit_code == 0 and CANNOT in " ".join(result.output.split())
 
 
 def test_only_the_owner_may_change_it():
@@ -586,4 +654,6 @@ def test_a_workflow_download_is_remembered(home, monkeypatch):
 def test_only_the_owner_is_told_the_folder(tmp_path):
     result = comfy_own.LinkResult(problems=[f"The link could not be written to {tmp_path}: denied"])
     assert str(tmp_path) in str(result.answer(True))
+    result.not_told = ["LocaLM cannot tell the ComfyUI in D"]
+    assert len(result.answer(True)["warnings"]) == 2
     assert result.answer(False) == {"warnings": ["The link in the ComfyUI folder could not be changed."]}
