@@ -593,7 +593,7 @@ def _ruby(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
     version, source = _tool_version(root, "ruby")
     if version:
         return ProjectLanguage("ruby", version, source)
-    for name, pattern in (("Gemfile", r"^[ \t]*ruby[ \t(]+['\"]([^'\"\n]+)"), *((gem, r"required_ruby_version\s*=\s*(?:Gem::Requirement\.new\()?\[?\s*['\"]([^'\"\n]+)") for gem in gems)):
+    for name, pattern in (("Gemfile", r"^[ \t]*ruby[ \t(]+['\"]([^'\"\n]+)"), *((gem, r"required_ruby_version *+= *+(?:Gem::Requirement\.new\()?\[? *+['\"]([^'\"\n]+)") for gem in gems)):
         if found := re.search(pattern, _read(root / name), re.M):
             version, at_least, below = _bounds(found.group(1))
             if version:

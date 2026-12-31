@@ -176,6 +176,7 @@ _OTHER_LISTS = {
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "uses.py _ARROWS": "grammars in which -> stands before the name of a member",
     "versioncheck.py version_note": "languages checked by release or standard",
+    "tools/shell.py _TEST_LANGUAGES": "languages whose test files are handed to the test program by their path",
     "failure_report.py _JAVA_KEY": "how a stack trace names a place in the code",
 }
 
