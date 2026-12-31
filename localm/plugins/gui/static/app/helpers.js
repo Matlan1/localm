@@ -261,15 +261,26 @@ export async function pluginEntry(name) {
 /** Run the async *work* with *btn* disabled and showing *label*; the button's
  *  text and enabled state are restored afterwards, also when *work* throws, and
  *  left alone when the button has left the page. With no button, runs *work*
- *  as is. Returns what *work* returns. */
+ *  as is. Returns what *work* returns.
+ *
+ *  *work* is given `asking`: it runs the async function passed to it, a question to
+ *  the user, with the button's own text back on it, and returns what that returns.
+ *  The button stays disabled: a disabled button is how others see that *work* runs. */
 export async function whileBusy(btn, label, work) {
-  if (!btn) return work();
+  if (!btn) return work((question) => question());
   const prevText = btn.textContent;
   const prevDisabled = btn.disabled;
   btn.disabled = true;
   btn.textContent = label;
   try {
-    return await work();
+    return await work(async (question) => {
+      btn.textContent = prevText;
+      try {
+        return await question();
+      } finally {
+        btn.textContent = label;
+      }
+    });
   } finally {
     if (btn.isConnected) {
       btn.disabled = prevDisabled;
