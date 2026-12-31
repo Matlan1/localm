@@ -193,6 +193,9 @@ def test_a_green_exit_code_alone_says_little(command, output, state):
     ("vendor/bin/pest", "/usr/bin/env: 'php': No such file or directory\n", (NONE, "php was not found")),
     ("composer test", "> phpunit\nsh: 1: phpunit: not found\nScript phpunit handling the test event returned with error code 127\n", (NONE, "phpunit was not found")),
     ("vendor/bin/phpunit", "PHPUnit 11.5\n\nsh: 1: convert: not found\n", ("", "")),
+    ("composer test", "> codecept run\nsh: 1: codecept: not found\nScript codecept run handling the test event returned with error code 127\n", (NONE, "codecept was not found")),
+    ("bundle exec rspec", "sh: 1: npm: not found\n/a/lib/x.rb:3:in `build': npm failed (RuntimeError)\n", (STOPPED, "an error stopped it before a test ran")),
+    ("vendor/bin/phpunit", "sh: 1: php: not found\n", ("", "")),
     ("rspec --format failures", "./spec/a_spec.rb:3:expected 4\n", ("", "")),
     ("php a.php; phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", ("", "")),
     ("phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", (STOPPED, "an error stopped it before a test ran")),
@@ -230,7 +233,7 @@ def test_another_task_takes_no_failure_back(tmp_path, red, green):
 @pytest.mark.parametrize("command, part", [
     ("vendor/bin/pest", False), ("php vendor/bin/pest", False), ("php artisan test", False), ("php vendor/bin/phpunit", False), ("composer test", False),
     ("bundle exec rake test", False), ("bin/rails test", False), ("vendor/bin/pest --group math", True), ("vendor/bin/pest --testsuite Unit", True),
-    ("composer -d api test", True), ("composer --working-dir=api test", True), ("php -d memory_limit=1G vendor/bin/phpunit", False),
+    ("composer -d api test", True), ("composer -dapi test", True), ("php -dmemory_limit=1G vendor/bin/phpunit", False), ("composer --working-dir=api test", True), ("php -d memory_limit=1G vendor/bin/phpunit", False),
     ("bin/rails test:all", False), ("php artisan test --parallel --processes=4", False), ("vendor/bin/pest --dirty", True), ("php artisan test --filter a", True), ("composer test:unit", True), ("bin/rails test:models", True),
 ])
 def test_what_a_run_is_a_part_of(tmp_path, command, part):
