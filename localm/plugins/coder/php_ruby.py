@@ -17,14 +17,12 @@ from .languages.getting import comes_from
 from .testrunners import NotRunnable, TestPlan, _read, _which
 from .toolchains import LanguageContext
 
-_START = str(Path(languages.__file__).with_name("bundled.rb"))
+_START, _FILES = (str(Path(languages.__file__).with_name(name)) for name in ("bundled.rb", "test_files.rb"))
 _GEMFILES = ("Gemfile", "gems.rb")
 _PHPUNIT_XML = ("phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist")
 # A task of a Rakefile that runs tests under the name "test".
 _RAKE_TEST = re.compile(
-    r"\bTestTask\.(?:new|create)\b\s*(?:do\b|\{|$|\(?\s*(?::test\b|[\"']test[\"']|test:|\)?\s*(?:do\b|\{)))|^\s*(?:multi)?task\s*\(?\s*(?::test\b|[\"']test[\"']|test:)", re.M)
-# Runs every test file below the folder that is the first argument.
-_ALL_FILES = ("dir = ARGV.shift; Dir.glob('**/{test_*,*_test}.rb', base: dir).sort.each { |file| require File.expand_path(file, dir) }")
+    r"\bTestTask\.(?:new|create)\b *+(?:do\b|\{|$|\( *+(?::test\b|[\"']test[\"']|test:|\))|:test\b|[\"']test[\"']|test:)|^ *+(?:multi)?task *+\(? *+(?::test\b|[\"']test[\"']|test:)", re.M)
 # Laravel's test settings count only while it finds no cached ones.
 _NO_CACHED_SETTINGS = {"APP_CONFIG_CACHE": "bootstrap/cache/localm-no-config.php"}
 _FOLDERS_LOOKED_AT = 2000
@@ -142,11 +140,10 @@ def ruby_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext], path: str, p
     elif not path and not any(word.startswith("-") for word in picks) and _RAKE_TEST.search("\n".join(_read(cwd / name) for name in ("Rakefile", "rakefile", "Rakefile.rb"))):
         argv = [*program("rake", "rake"), "test"]
     else:
-        load = [ruby, *(["-rbundler/setup"] if bundled else []), "-Itest", "-Ilib"]
         target = cwd / (path or "test")
         if not target.exists() or target.is_file() and not re.search(_runs(kind), path):
             raise NotRunnable(f"{path or 'test'} is no test file and no folder with tests of minitest or test-unit.")
-        argv = [*load, path] if target.is_file() else [*load, "-e", _ALL_FILES, "--", path or "test"]
+        argv = [ruby, *(["-rbundler/setup"] if bundled else []), _FILES, path or "test"]
     return TestPlan(kind, (("test", (*argv, *picks)),), note=note, timeout=None)
 
 

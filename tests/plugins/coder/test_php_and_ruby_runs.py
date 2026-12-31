@@ -198,6 +198,8 @@ def test_a_green_exit_code_alone_says_little(command, output, state):
     ("vendor/bin/phpunit", "sh: 1: php: not found\n", ("", "")),
     ("rspec --format failures", "./spec/a_spec.rb:3:expected 4\n", ("", "")),
     ("php a.php; phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", ("", "")),
+    ("phpunit src/Calc.php", "PHPUnit 11.5\n\nClass Calc cannot be found in /work/src/Calc.php\n", (NONE, "phpunit found no test class Calc")),
+    ("phpunit src/Calc.php", "PHPUnit 9.6\n\nClass 'Calc' could not be found in '/work/src/Calc.php'.\n", (NONE, "phpunit found no test class Calc")),
     ("phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", (STOPPED, "an error stopped it before a test ran")),
 ])
 def test_what_a_red_exit_code_means(command, output, state):
@@ -208,6 +210,11 @@ def test_the_older_form_of_pest_names_its_failing_tests():
     text = "\n   FAIL  Tests\\Unit\\ATest\n\n  \u2022 Tests\\Unit\\ATest > basic\n  Failed asserting that false is true.\n\n  Tests:  1 failed, 1 passed\n  Time:   0.14s\n"
     assert failing_ids(text) == {"Tests\\Unit\\ATest > basic"}
     assert "Failed asserting" in failure_report(text)
+
+
+def test_the_first_class_of_pest_counts_without_the_blanks_before_it():
+    text = "PASS  Tests\\ATest\n  \u2713 it adds\n\n   PASS  Tests\\BTest\n  \u2713 it works\n\n  Tests:    2 passed (2 assertions)\n"
+    assert set(shown_tests(text).passed) == {"Tests\\ATest > it adds", "Tests\\BTest > it works"}
 
 
 def _recorded(tmp_path, *runs) -> SessionTests:

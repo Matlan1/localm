@@ -1439,7 +1439,7 @@ def test_the_parts_walk_counts_each_subfolder_it_reads(tmp_path, monkeypatch):
     (tmp_path / "d29" / "package.json").write_text("{}")
     reads = []
     real = langdetect._signature
-    monkeypatch.setattr(langdetect, "_signature", lambda root: reads.append(root) or real(root))
+    monkeypatch.setattr(langdetect, "_signature", lambda root, part=False: reads.append(root) or real(root, part))
     assert langdetect.find_subprojects(tmp_path) == []
     assert len(reads) <= 10
 

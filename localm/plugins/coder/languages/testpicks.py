@@ -154,7 +154,7 @@ def minitest(names: list[str]) -> list[str]:
 
 def phpunit(names: list[str]) -> list[str]:
     """``Class::test``, without the values behind the name of a data set; all tests of a class that failed as a whole."""
-    tests = [re.sub(r"^(.*? with data set (?:#\d+|\".*\"))(?: \(.*\))?$", r"\1", name) for name in names]
+    tests = [f"{test}{row}{re.match(r'#[0-9]+|.*[\"]|', values)[0]}" for name in names for test, row, values in [name.partition(" with data set ")]]
     words = dict.fromkeys(_literal(test) + ("" if "::" in test else "::.*") for test in tests)
     return ["--filter", f"/^(?:{'|'.join(words)})(?: with data set .*)?$/"]
 
@@ -164,6 +164,6 @@ def pest(names: list[str]) -> list[str]:
     between the words of its name. Pest does not look at capitals. Nothing for a file that failed as a whole."""
     if any(name.endswith(" >") for name in names):
         return []
-    tests = [re.sub(r" with (?:dataset|data set) .*$", "", re.split(r" > |\u2192 ", name)[-1]) for name in names]
+    tests = [re.split(r" with data ?set ", re.split(r" > |\u2192 ", name)[-1])[0] for name in names]
     words = dict.fromkeys(r"[ _]?".join(re.sub(r"\\/|[@#]", ".", _literal(word)) for word in test.split()) for test in tests if test)
     return ["--filter", f"(?:{'|'.join(words)})(?: with (?:dataset|data set) .*)?$"] if words else []
