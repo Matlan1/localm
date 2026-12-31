@@ -387,12 +387,13 @@ def _load_workflow(path: Path) -> dict:
 
 
 def test_the_currency_workflow_runs_the_gate_where_a_red_reaches_someone():
-    """Bound to the real file: the gate runs on every push to master and on its
+    """Bound to the real file: the gate runs on a push to master that changes a pin and on its
     own schedule, never on pull_request (a stale pin is never a PR's failure),
     with read-only permissions, and it invokes the script in --gate mode."""
     wf = _load_workflow(_WORKFLOW)
     on = wf["on"]
     assert on["push"]["branches"] == ["master"]
+    assert {"**/pins.py", "docker/Dockerfile", "setup.sh", "setup.bat"} <= set(on["push"]["paths"])
     assert "schedule" in on and on["schedule"][0]["cron"]
     assert "workflow_dispatch" in on
     assert "pull_request" not in on and "pull_request_target" not in on

@@ -18,7 +18,7 @@ TWO MODES, the same shape as scripts/check_llama_pin.py:
     of upstream's latest release, 1 once it is older than that, 2 when nothing
     could be compared (API unreachable, rate-limited, malformed, or a release
     date unreadable). 2 is never reported as 0 and never as 1.
-    .github/workflows/pin-currency.yml runs this mode on every push to master
+    .github/workflows/pin-currency.yml runs this mode on a push to master that changes a pin
     and on its own schedule.
 
 Tag ordering: ComfyUI tags look like "v0.31.1". Plain string comparison is
