@@ -2107,7 +2107,7 @@ class Wizard:
         self.step_label = self._text(page, font=("Segoe UI", 11, "bold"))
         self.data_label = self._text(page, style="Dim.TLabel")
         self.bar = ttk.Progressbar(page, mode="determinate")
-        self.log = tk.Text(page, height=18, wrap="word", font=("Consolas", 9),
+        self.log = tk.Text(page, height=18, wrap="char", font=("Consolas", 9),
                            **text_options(self.palette))
         self.log_scroll = ttk.Scrollbar(page, command=self.log.yview)
         self.log.configure(yscrollcommand=self.log_scroll.set, state="disabled")
@@ -2134,7 +2134,7 @@ class Wizard:
                                     "downloaded models, generated images",
                         variable=self.purge_var,
                         command=self._refresh_plan).pack(anchor="w", pady=(0, 8))
-        self.plan_text = tk.Text(frame, height=16, wrap="word", font=("Consolas", 9),
+        self.plan_text = tk.Text(frame, height=16, wrap="char", font=("Consolas", 9),
                                  **text_options(self.palette))
         self.plan_text.tag_configure("line", lmargin2=60)
         scroll = ttk.Scrollbar(frame, command=self.plan_text.yview)
@@ -2310,8 +2310,8 @@ class Wizard:
         self.step_label.pack(anchor="w")
         self.data_label.pack(anchor="w")
         self.bar.pack(fill="x", pady=(8, 10))
-        self.log.pack(side="left", fill="both", expand=True)
         self.log_scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
         self.back.configure(state="disabled")
         self.action.configure(state="disabled", text="Installing...")
 
@@ -2500,8 +2500,8 @@ class Wizard:
         self.pages[-1][1].pack(fill="both", expand=True)
         self.step_label.configure(text=f"Uninstalling {APP_NAME} ...")
         self.step_label.pack(anchor="w")
-        self.log.pack(side="left", fill="both", expand=True)
         self.log_scroll.pack(side="right", fill="y")
+        self.log.pack(side="left", fill="both", expand=True)
         self.back.configure(state="disabled")
         self.action.configure(state="disabled", text="Uninstalling...")
         self.lines = queue.Queue()

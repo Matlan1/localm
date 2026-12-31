@@ -7,6 +7,8 @@ of its pages is given each width.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from tests._tk_root import build_tk_root, collect_tk_garbage  # noqa: F401
@@ -111,6 +113,24 @@ def test_a_browse_button_is_never_squeezed_by_its_path_field(window):
         assert placed[-1].pack_info()["expand"] and row.pack_info()["fill"] == "x"
 
 
-def test_the_uninstall_list_and_the_install_log_wrap(window):
+def test_the_uninstall_list_and_the_install_log_wrap_like_a_terminal(window):
     _gui, w = window
-    assert w.plan_text.cget("wrap") == w.log.cget("wrap") == "word"
+    assert w.plan_text.cget("wrap") == w.log.cget("wrap") == "char"
+
+
+@pytest.mark.parametrize("start", ["start_install", "start_uninstall"])
+def test_the_scrollbar_of_a_log_is_never_squeezed_by_its_text(window, monkeypatch, start):
+    gui, w = window
+    monkeypatch.setattr(gui, "threading", SimpleNamespace(
+        Thread=lambda **_: SimpleNamespace(start=lambda: None)))
+    monkeypatch.setattr(gui, "ASK", None)
+    monkeypatch.setattr(gui, "begin_journal", lambda *_: {})
+    monkeypatch.setattr(gui, "window_steps", lambda *_: [])
+    monkeypatch.setattr(gui, "take_over_bootstrap", lambda: "")
+    getattr(w, start)()
+    _resize(w, 580)
+    assert w.log_scroll.winfo_width() == w.log_scroll.winfo_reqwidth()
+    w._show_uninstall()
+    w.root.update_idletasks()
+    bar = next(c for c in w.uninstall_frame.winfo_children() if c.winfo_class() == "TScrollbar")
+    assert bar.winfo_width() == bar.winfo_reqwidth()
