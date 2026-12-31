@@ -380,14 +380,14 @@ _FILE_NAME = re.compile(r'"([^"]*+)"|<([^<>]*+)>')
 _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 # Two backslashes, a host and a share with no quote before them, as a macro's argument or
 # value can hold them; looked for outside string and character literals (_LITERAL).
-_BARE_SHARE = re.compile(r'(?<![\\/:\w])\\\\[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
+_BARE_SHARE = re.compile(r'(?<![\\/:\w])(?:\\\\|\\/|/\\)[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
 # A string or character literal; one that is not closed reaches to the end of the line.
-_LITERAL = re.compile(r""""(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""")
+_LITERAL = re.compile(r""""(?:\\.|[^"\\])*+"?|(?<![\w])'(?:\\.|[^'\\])*+'?""")
 # An argument or a bare value is taken for a file with an extension or a folder (_file_like).
 _EXTENSION = re.compile(r"\.[A-Za-z][\w+]{0,7}$")
 _NO_FILE_CHARACTER = re.compile(r"""[\s"'<>|?*]""")
-_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
-_DEFINE = re.compile(r"(\w+)(?:\([^)]*\))?\s*(.*)")
+_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
+_DEFINE = re.compile(r"([\w$]+)(?:\([^)]*\))?\s*(.*)")
 _INCLUDE_WORDS = ("include", "include_next", "import", "embed")
 
 
@@ -431,6 +431,22 @@ def _file_like(text: str) -> bool:
     return any(mark in text[:-1] for mark in "/\\") or bool(_EXTENSION.search(text))
 
 
+def _handed_on(text: str) -> set[str]:
+    """The file names that *text*, an include line or the value of a macro, can hand
+    to an include: each name quoted or in angle brackets and each argument of a call."""
+    found = {quoted or angled for quoted, angled in _FILE_NAME.findall(text)}
+    for group in re.findall(r"\(([^()]*)\)", text):
+        found.update(one for one in (part.strip() for part in group.split(",")) if one and not _NO_FILE_CHARACTER.search(one))
+    return found
+
+
+def _compile_macros(flags: list[str]) -> str:
+    """The ``#define`` lines of the macros that the compiler *flags* define."""
+    named = [flag[2:] for flag in flags if flag.startswith("-D") and len(flag) > 2]
+    named += [flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag == "-D"]
+    return "".join(f"#define {one.replace('=', ' ', 1) if '=' in one else one + ' 1'}\n" for one in named)
+
+
 def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[str, tuple[set[str], set[str]]],
                                                     Optional[tuple[set[str], set[str]]]]]:
     """``(files, shares, defines, by_macro)``: the files *text* has a compiler open or look for, the
@@ -459,15 +475,14 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
         if word == "define" and (defined := _DEFINE.match(rest)):
             name, value = defined.group(1), defined.group(2).strip()
             files, idents = defines.setdefault(name, (set(), set()))
-            files.update(quoted or angled for quoted, angled in _FILE_NAME.findall(value))
+            files.update(_handed_on(value))
             if _file_like(value):
                 files.add(value)
             idents.update(_IDENTIFIER.findall(_LITERAL.sub(" ", value)))
         if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
             by_macro = by_macro or (set(), set())
             by_macro[0].update(_IDENTIFIER.findall(rest))
-            by_macro[1].update(one.strip() for one in re.findall(r"\(([^()\"<>]+)\)", rest)
-                               if _file_like(one.strip()))
+            by_macro[1].update(_handed_on(rest))
         asked = [rest] if word in _INCLUDE_WORDS else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
@@ -579,7 +594,7 @@ def _c_family_note(language: str, path: Path, text: str,
         extra += _entry_flags(entry, ctx.cwd)
     if os.name == "nt":
         # A macro the compile command defines can name a share for an include.
-        defined = "".join(f"#define {flag[2:]}\n" for flag in extra if flag.startswith("-D"))
+        defined = _compile_macros(extra)
         def reached(allowed: frozenset) -> Optional[set[str]]:
             return _shares_reached(
                 [text, defined, *([before] if before else [])], path.parent,

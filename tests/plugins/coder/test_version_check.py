@@ -446,3 +446,29 @@ def test_a_header_a_macro_names_whose_content_cannot_be_told_stops_the_check(tmp
     (tmp_path / "leaky.h").write_text('_Pragma("GCC dependency \\"//host/share/x\\"")\n', encoding="utf-8")
 
     assert versioncheck._shares_reached(['#define H "leaky.h"\n#include H\n'], tmp_path, [], tmp_path, True) is None
+
+
+@pytest.mark.parametrize("source", [
+    "#define S(x) <x>\n#include S(\\/host\\share\\x.h)\n",
+    "#define S(x) <x>\n#define P /\\host\\share\\x.h\n#include S(P)\n",
+    "#define STR(x) #x\n#define H STR(near.h)\n#include H\n",
+    "#define ID(x) x\n#include ID(\"near.h\")\n",
+    "#define ID(x) x\n#include ID(<near.h>)\n",
+    "#define FIRST(a,b) #a\n#include FIRST(near.h,1)\n",
+    "#define $H \"near.h\"\n#include $H\n",
+    "#define STR(x) #x\n#include STR(noext)\n",
+    "#define SECOND(a,b) <b>\n#include SECOND(1'0, \\\\host\\share\\x.h)\n",
+])
+def test_more_shapes_of_a_macro_include_are_followed(tmp_path, source):
+    for name in ("near.h", "noext"):
+        (tmp_path / name).write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True)
+
+
+@pytest.mark.parametrize("flags", [["-DH=near.h"], ["-D", "H=near.h"]])
+def test_a_macro_of_the_compile_command_is_followed(tmp_path, flags):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    source = "#define STR(x) #x\n#define XSTR(x) STR(x)\n#include XSTR(H)\n"
+
+    assert versioncheck._shares_reached([source, versioncheck._compile_macros(flags)], tmp_path, [], tmp_path, True)
