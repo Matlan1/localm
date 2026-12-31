@@ -315,7 +315,8 @@ A project from somebody else can contain things that run programs or steer the a
 - **C and C++ files:** on Windows the coder checks their syntax with the project's compiler.
   - When an include leads to a share you did not say yes to, the same question names the file and the share before the check runs.
   - Where nobody can be asked, also in a sub-agent, the compiler is not started and the note names the share.
-  - An include that a macro names is not looked into.
+  - For an include that a macro names, LocaLM looks into the files the macros name. A share name put together from pieces
+    inside a macro is not recognised.
   - On the page, **hooks** lists the answers you kept for such shares and can forget them.
 - **Network paths that the settings or build files of a project name**, for example a build folder on another computer, are not opened
   by LocaLM's own look at the project. If the git settings of a project lead there, LocaLM does not run git in it and says which setting it is. The share the
