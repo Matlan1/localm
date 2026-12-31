@@ -48,7 +48,7 @@ def _systems(decisions, answer="run"):
     (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", LINUX)}), (["scripts/page_tests.py"], set()),
     (["CHANGELOG.md"], {("gui-tests", LINUX)}), (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX), LINT}),
     (["package.json"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([], set()), (["x/package.json"], set()),
+    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([".github/images/chat.png"], set()), ([], set()), (["x/package.json"], set()),
     ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX), LINT}),
     (["tests/test_abort_callback_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
     (["localm/voice.py"], {("voice-stack", LINUX), LINT}), (["localm/plugins/builtin/voice/a.py"], {("voice-stack", LINUX), LINT}),
