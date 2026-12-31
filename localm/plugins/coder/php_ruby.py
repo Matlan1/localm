@@ -183,7 +183,7 @@ def linter_start(cwd: Path, ctx: Optional[LanguageContext], program: str) -> Opt
 
 # Options with which RuboCop writes files or starts a server: letters, which can stand together behind one dash, and
 # words, which it also takes shortened.
-_WRITING_LETTERS = re.compile(r"-[^-cfrsCo]*[aAxo]")
+_WRITING_LETTERS = re.compile(r"-[^-cfrsCoaAx]*+[aAxo]")
 _WRITING_WORDS = ("--autocorrect-all", "--auto-correct-all", "--safe-auto-correct", "--fix-layout", "--disable-uncorrectable", "--out", "--auto-gen-config",
                   "--regenerate-todo", "--server", "--start-server", "--restart-server")
 

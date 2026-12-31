@@ -192,7 +192,6 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
 # each is for.
 _OTHER_LISTS = {
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
-    "php_ruby.py _LOOKS_AT": "how the settings of a linter of PHP name the files it looks at",
     "php_ruby.py PLANS": "test tool to the function that plans its run",
     "langdetect.py package_manager": "names a packageManager field may give",
     "orders.py _NAMED": "test tools a person names when they say whether to run the tests",
