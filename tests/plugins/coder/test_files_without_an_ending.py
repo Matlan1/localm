@@ -214,5 +214,5 @@ def test_the_end_of_a_run_counts_a_changed_script_as_changed_code(tmp_path, monk
     assert agent.may_run_tests() == code
 
     agent.set_run_nothing(True)
-    said = agent.barred("Run bin/tool and tell me what it prints.", [name], [])
+    said = agent.barred("Run `bin/tool`.", [name], [])
     assert ('the task starts a program, but "run nothing" is on' in said) == (not code)
