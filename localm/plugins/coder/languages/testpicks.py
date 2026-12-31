@@ -134,3 +134,36 @@ def node(names: list[str]) -> list[str]:
 
 def deno(names: list[str]) -> list[str]:
     return ["--filter", f"/{any_of(map(escaped, names))}/"]
+
+
+def rspec(names: list[str]) -> list[str]:
+    """``-e`` runs each example whose whole description holds the name."""
+    return [word for name in names for word in ("-e", name)]
+
+
+def _literal(name: str) -> str:
+    """*name* as a regular expression of PHP or Ruby between slashes."""
+    return re.sub(r"([][/.*+?^$|(){}\\])", r"\\\1", name)
+
+
+def minitest(names: list[str]) -> list[str]:
+    """``Class#test``; test-unit prints ``test(Class)`` and takes the test alone."""
+    tests = dict.fromkeys(_literal(re.sub(r"^(?!.*#test_)(.*\S)\([A-Z][\w:]*\)$", r"\1", name)) for name in names)
+    return ["--verbose", "-n", f"/^(?:{'|'.join(tests)})$/"]
+
+
+def phpunit(names: list[str]) -> list[str]:
+    """``Class::test``, without the values behind the name of a data set; all tests of a class that failed as a whole."""
+    tests = [test + row + "".join(re.findall(r'^(?:#[0-9]+|\".*?\"(?= [(]|$))', values)) for name in names for test, row, values in [name.partition(" with data set ")]]
+    words = dict.fromkeys(_literal(test) + ("" if "::" in test else "::.*") for test in tests)
+    return ["--filter", f"/^(?:{'|'.join(words)})(?: with data set .*)?$/"]
+
+
+def pest(names: list[str]) -> list[str]:
+    """The last part of ``File > group \u2192 test``, all rows of one with a data set. A test of a class is printed with blanks
+    between the words of its name. Pest does not look at capitals. Nothing for a file that failed as a whole."""
+    if any(name.endswith(" >") for name in names):
+        return []
+    tests = [re.split(r" with data ?set ", re.split(r" > |\u2192 ", name)[-1])[0] for name in names]
+    words = dict.fromkeys(r"[ _]?".join(re.sub(r"\\/|[@#]", ".", _literal(word)) for word in test.split()) for test in tests if test)
+    return ["--filter", f"(?:{'|'.join(words)})(?: with (?:dataset|data set) .*)?$"] if words else []

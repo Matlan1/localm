@@ -32,9 +32,11 @@ _NAMED = {
     "jvm": ("ATest.java", "src/test/java/x/TestA.java", "AuditIT.java", "ASpec.kt", "ATests.kt"),
     "dotnet": ("UserTests.cs", "UnitTest1.cs", "A.Tests/ATests.fs"),
     "c": ("test_a.c", "a_test.cc", "foo_unittest.cpp", "tests/test-tokenizer-0.cpp", "FooTest.cxx"),
+    "php": ("ATest.php", "tests/Unit/UserTest.php"), "ruby": ("a_spec.rb", "spec/models/a_spec.rb", "a_test.rb", "test/test_a.rb"),
 }
 _NOT_NAMED = ("a.go", "latest.go", "src/lib.rs", "tests/common/mod.rs", "Contest.java", "EXIT.java", "A.kt", "build.gradle.kts",
-              "Latest.cs", "Program.fs", "latest.c", "attest.cc", "test_a.h", "contest.js", "a.ts", "conftest.py", "a_spec.rb")
+              "Latest.cs", "Program.fs", "latest.c", "attest.cc", "test_a.h", "contest.js", "a.ts", "conftest.py",
+              "Contest.php", "tests/TestCase.php", "test/test_helper.rb", "spec/spec_helper.rb", "latest.rb", "a_spec.rake")
 
 
 @pytest.mark.parametrize("family, path", [(family, path) for family, paths in _NAMED.items() for path in paths])

@@ -157,9 +157,13 @@ def run_verify(command: VerifyCommand, work_dir: Path,
         if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0], [work_dir / f for f in fetching or ()]):
             return VerifyOutcome(125, why, launch_failed=True, why=why)
         command, variables = own_run.offline(command if isinstance(command, str) else words, work_dir)
-    result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
-                            idle_timeout=CHECK_IDLE_TIMEOUT_S,
-                            shell_wrap=isinstance(command, str), env=test_env(command, variables))
+    with own_run.put_back(tool, work_dir) as stuck:
+        result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
+                                idle_timeout=CHECK_IDLE_TIMEOUT_S,
+                                shell_wrap=isinstance(command, str), env=test_env(command, variables))
+    if stuck:
+        from localm.debuglog import logger
+        logger.warning("verify: %s could not be put back as it was", ", ".join(stuck))
     if result.cancelled:
         return VerifyOutcome(124, "stopped with the run", cancelled=True)
     if result.timed_out:
@@ -331,7 +335,9 @@ def _has_project_check(cwd: Path) -> bool:
         if value.fresh:
             _log_no_oracle("%s needs a build folder configured first" % value.runner)
             return False
-        return True
+        from .session_tests import _test_files, test_file_kind
+        from .testrunners import BY_PATH
+        return value.runner not in BY_PATH or value.runner == "composer" or any(test_file_kind(file) in ("php", "ruby") for file in _test_files(cwd))
     _log_no_oracle(str(value))
     return False
 

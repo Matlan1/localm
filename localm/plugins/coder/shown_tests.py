@@ -46,7 +46,7 @@ _ONE_TEST = re.compile("|".join((
 _NO_GO_TEST = re.compile(r"^(?:\?|ok) +\t(\S+)\t.*\[no test(?: files|s to run)\]$")
 _NOT_LISTED = re.compile(r"\b[1-9]\d* (?:deselected|xfailed|xpassed)\b")
 # Pest's line for a class, and for each of its tests.
-_PEST_CLASS = re.compile(r"^ +(?:PASS|FAIL|WARN) +([\w\\]+)(?: - .*)?$")
+_PEST_CLASS = re.compile(r"^ *(?:PASS|FAIL|WARN)  +([\w\\]+)(?: - .*)?$")
 _PEST_TEST = re.compile(r"^ +([\u2713\u2a2f\u2193!-]) (\S(?:(?! {2}).)*+)(?: {2,}[\d.]+s)?$")
 _ENDED_WELL = ("PASS", "ok", "OK", "FLAKY", "Passed", "\u2714")
 _LEFT_OUT = ("SKIP", "skipped", "ignored", "Skipped", "Not Run (Disabled)", "\ufe63")

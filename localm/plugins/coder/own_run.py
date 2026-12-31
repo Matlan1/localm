@@ -9,6 +9,7 @@ its output shows a test that passed (:func:`unproven`, :func:`shown_files`)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -96,6 +97,30 @@ def offline(command: Union[list, str], root: Path) -> tuple[Union[list, str], di
     if tool.name == "deno" and command[1] == "task" and (task := _deno_test(root)):
         return [command[0], "test", *task[1], *tool.offline, *command[3:]], task[0]
     return " ".join([command, *tool.offline]) if isinstance(command, str) else [*command, *tool.offline], dict(tool.offline_env)
+
+
+@contextlib.contextmanager
+def put_back(name: Optional[str], root: Path) -> Iterator[list[str]]:
+    """While a run of the test tool *name* in *root* lasts, the files the tool writes there by itself (``TestTool.puts_back``)
+    are kept: they are given back what they held and their time, or taken away when they were not there. Yields the list that
+    then holds the names of those for which this failed."""
+    tool, stuck, held = tool_named(name), [], {}
+    for path in (root / file for file in tool.puts_back) if tool else ():
+        with contextlib.suppress(OSError):       # one that cannot be read is left as it is
+            if path.is_file() or not os.path.lexists(path):
+                held[path] = (path.read_bytes(), path.stat()) if path.is_file() else None
+    try:
+        yield stuck
+    finally:
+        for path, was in held.items():
+            try:
+                if was is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != was[0]:
+                    path.write_bytes(was[0])
+                    os.utime(path, ns=(was[1].st_atime_ns, was[1].st_mtime_ns))
+            except OSError:
+                stuck.append(path.name)
 
 
 def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = ()) -> str:
@@ -281,7 +306,7 @@ def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iter
         full = next((full for full in (near_path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
         rel = "" if full is None or not full.is_relative_to(top) else full.relative_to(top).as_posix()
         rel = rel if full or Path(name).is_absolute() else next((file for file in known if Path(file).name == Path(name).name), "")
-        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and (rel in changed or not _is_build_file(rel)):
+        if rel and not _SKIPPED_DIRS & set(Path(rel).parts[:-1]) and not any(languages.holds_packages(top / above) for above in Path(rel).parents[:-1]) and (rel in changed or not _is_build_file(rel)):
             found.add(rel)
     return found
 
@@ -351,7 +376,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     CTest and Meson only a skipped test named for the file counts, of the others nothing does."""
     from .shown_tests import shown_tests
     from .testresults import RAN, SKIPPED, read_tests
-    if (entry := tool_named(tool)) and entry.hides_passed:
+    if (entry := tool_named(tool)) and (entry.hides_passed or entry.by_path and entry.by_name and len(files) == 1 and read_tests(tool, text)[0] == RAN):
         return {}
     shown = shown_tests(text)
     passed, skipped = set(shown.passed), set(shown.skipped)
@@ -363,6 +388,8 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
             r"|not (?:built|run|available|supported))\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
+    if tool == "composer" and not passed:
+        return dict.fromkeys(files, "nothing shows that it ran")
     if entry and ".c" in entry.covers:
         return {file: SKIPPED for file in files if any(Path(file).stem in name for name in skipped)
                 and not any(Path(file).stem in name for name in passed)}
