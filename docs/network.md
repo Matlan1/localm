@@ -121,8 +121,7 @@ network, as IPv6 addresses often do.
 LocaLM looks a name up once, checks the addresses and connects only to those. It also checks every redirect of a page. This keeps
 a web page from sending the model to `localhost` or to a private address such as your router's.
 
-Searches, page reads and model downloads from a web address go straight to the site. They do not use a proxy set in `HTTP_PROXY` or
-`HTTPS_PROXY`.
+Behind a proxy LocaLM checks this in another way, see [Networks with a proxy](#what-is-checked-behind-a-proxy).
 
 If the coder must open a local development server, turn the check off:
 
@@ -131,7 +130,52 @@ localm config net_allow_private true
 ```
 
 This applies to every request, not only to one server. Link-local addresses and the known cloud metadata addresses
-(`169.254.x.x`, `fe80::`, `100.100.100.200`, `fd00:ec2::`) stay refused.
+(`169.254.x.x`, `fe80::`, `100.100.100.200`, `168.63.129.16`, `fd00:ec2::`) stay refused.
+
+Some VPN programs answer every name with an address that starts with `198.18.` or `198.19.`. LocaLM then opens `https` pages only, and
+only when the certificate of the site is one that every browser trusts.
+
+## Networks with a proxy
+
+On many company and school networks programs reach the internet only through a proxy. LocaLM uses the proxy that this computer is set
+to. Searches, page reads, model downloads, updates and LocaLM's own downloads all go the same way. LocaLM looks in this order and uses
+the first it finds:
+
+1. The environment variables `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, for example `http://name:password@proxy.example:8080`. The
+   proxy can also be one with `https://`, `socks5://` or `socks4://`.
+2. The proxy settings of Windows, macOS, or the Linux desktop: a fixed proxy or a script. On Linux this needs the library libproxy,
+   which GNOME and KDE bring along.
+3. A script that the network offers, if the computer is set to look for one and nothing outside can be reached directly.
+
+Addresses in `NO_PROXY` and in the exceptions of the settings are reached directly. This computer itself is never asked for through a
+proxy.
+
+If a proxy is set but does not answer, LocaLM says so and names it. It does not go around it.
+
+A proxy that asks for a name and password gets those from the environment variable. LocaLM cannot sign in with your Windows account yet.
+
+### What is checked behind a proxy
+
+Behind a proxy only the proxy sees which computer a name leads to. For searches, page reads and downloads from a web address, LocaLM
+checks the certificate of the site before it sends anything:
+
+- If every browser trusts it, the site is opened.
+- If only this computer trusts it, the site is opened when the proxy signs for all sites in this way. Many company proxies do that. If
+  not, it may be a server in your own network, and LocaLM does not open it.
+- An `http` address is tried with `https` first. If the site has no `https`, LocaLM opens it only when this computer can look up its
+  address.
+- Names of your own network, such as `intranet` or `wiki.company.example` on a computer of `company.example`, are refused. Page reads
+  also refuse ports other than 80 and 443.
+
+With `net_allow_private` on, the certificate can also be one of your own network.
+
+These things stay possible:
+
+- A server in your network that has a certificate every browser trusts can be opened, if only the proxy knows its name and the name does
+  not belong to the network's own domain.
+- A proxy or security program that opens encrypted connections decides which servers are behind it, and can read what LocaLM sends, keys
+  included. If it signs with the same key as the servers in your network, LocaLM cannot tell them apart.
+- A page can learn that a connection worked, but not why another one did not.
 
 Downloads from Hugging Face look a name up again when they connect, so this protection is weaker there.
 
@@ -307,7 +351,8 @@ refuse it too. Pages the model reads and models you download from a web address 
   [privacy](privacy.md).
 - **The update check** and the list of known issues. Only `off` applies.
 - **Transfers by other libraries.** LocaLM checks the first address of Hugging Face downloads, Python packages and compute kernels.
-  Later redirects are followed without another check.
+  Later redirects are followed without another check. Hugging Face files over 50 GB, and embedding and speech models, can come through its
+  own transfer program. Where that program finds no way out, they come the usual way.
 - **The llama.cpp and browser downloads.** Only `off` applies, not the domain lists.
 - **The Microsoft Visual C++ runtime** (Windows). LocaLM asks before it downloads and starts Microsoft's installer, checks its
   signature, and Windows then asks for administrator rights. An unattended run never installs it. `off` refuses it, unless
