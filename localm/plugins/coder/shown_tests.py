@@ -58,7 +58,7 @@ _TOTAL = re.compile(
     r"|^test result: |^ +Summary \[|^\d+% tests passed\b|^(?:Ok|Fail|Skipped|Timeout): +\d+ *$"
     r"|^(?:\[\w+\] )?Tests run: \d+, (?!.*Time elapsed)|^\S+!\s+[-:] +\S+: +\d+, "      # Maven, .NET
     r"|^\d+ tests? completed, |^Tests: +\d+|^ +Tests +\d+ |^ +\d+ (?:passing|failing|pending)\b"
-    r"|^\d+ examples?, |^\d+ (?:runs|tests), \d+ assertions, |^ +Tests: .*\(\d+ assertions?\)$|^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
+    r"|^\d+ examples?, |^\d+ (?:runs|tests), \d+ assertions, |^ +Tests: +\d+ (?!.*\btotal\b)|^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
 # Further lines about the same run.
 _SAME_PART = re.compile(r"^(?:OK|FAILED) \(.*=|^(?:Fail|Skipped|Timeout): |^ +\d+ (?:failing|pending)\b|^(?:\u2139|#) (?:fail|skipped|todo) ")
 _ALL = re.compile(r"^OK \((\d+) tests?, |\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed|runs|tests(?=, \d+ assertions)),|^Tests: (\d+), Assertions")

@@ -53,6 +53,7 @@ _LABELS = ("pytest", "py.test", "unittest", "tox", "nox", "nose2", "nosetests", 
            "script tests.py", "script run_tests.py", "script test_a.py", "npm test", "npm test:unit",
            "yarn test", "pnpm test", "bun test", "deno test", "jest", "vitest", "mocha", "ava", "avalon",
            "jasmine", "node --test", "go", "go test", "gopher", "cargo", "cargo test", "maven", "mvn",
+           "composer test", "rake test", "rails test:models", "artisan test", "sail test", "pest", "minitest",
            "gradle", "rspec", "dotnet", "phpunit", "ctest", "meson", "make", "make test", "gmake test",
            "mingw32-make test", "just test", "cmake", "playwright", "")
 _COMMANDS = (["npm", "test"], ["C:/n/npm.CMD", "test"], ["yarn.cmd", "test"], ["pnpm", "test"],

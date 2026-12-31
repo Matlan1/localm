@@ -160,8 +160,8 @@ _TOOLS = (
     _Tool(re.compile(r"^(?:Failure|Error): ((?:[^(\n]++|\((?![\w:]+\)(?::|$)))*+\([\w:]+\))(?::.*)?$"), re.compile(r"^={20,}$"), re.compile(r"^\d+ tests, \d+ assertions, .*"),
           re.compile(r"Error|expected|=>|<[^<>\n]*>|\.rb:\d+"), has=re.compile(r"^\d+ tests, \d+ assertions, ")),
     # Pest and the test command of Laravel
-    _Tool(re.compile(r"^ +FAILED +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: .*\(\d+ assertions?\))$"),
-          re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: .*\(\d+ assertions?\)$")),
+    _Tool(re.compile(r"^ +(?:FAILED|\u2022) +((?>\S.*? > )(?:(?! {2}).)*+)(?: {2,}\S+)?$"), re.compile(r"^ +(?:\u2500{10,}|Tests: )"), re.compile(r"^ +(Tests: +\d+ (?!.*\btotal\b).*)$"),
+          re.compile(r"Failed asserting|Error|Exception|\.php:\d+|\u279c"), has=re.compile(r"^ +Tests: +\d+ (?!.*\btotal\b)")),
     # PHPUnit
     _Tool(re.compile(r"^\d+\) (\S+::\S.*|[\w\\]+)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
           re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),

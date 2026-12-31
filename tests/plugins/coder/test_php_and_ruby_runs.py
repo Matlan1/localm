@@ -16,6 +16,7 @@ import pytest
 from localm.plugins.coder import own_run, verify
 from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
+from localm.plugins.coder.session_tests import SessionTests
 from localm.plugins.coder.shown_tests import shown_tests
 from localm.plugins.coder.testcalls import runner_call
 from localm.plugins.coder.testresults import _ANSI, FAILED, NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
@@ -65,25 +66,33 @@ def test_each_failing_test_has_its_section(name):
     ("rake test:prepare", None), ("rake -T test", None), ("rake", None), ("ruby -Itest -Ilib test/a_test.rb", "minitest"),
     ("ruby -I test spec/a_spec.rb", "minitest"), ("ruby app.rb", None), ("ruby -e 'puts 1'", None),
     ("ruby -Itest -e \"Dir['test/*_test.rb'].each { |f| require f }\"", "minitest"), ("ruby -rbundler/setup -S rspec", "rspec"),
-    ("ruby x/bundled.rb rspec-core rspec --color", "rspec"), ("bundle exec rspec", "rspec"), ("bundle install", None), ("bin/rspec spec", "rspec"),
+    ("ruby -c test/a_test.rb", None), ("ruby -wc test/a_test.rb", None), ("rake -D test", None), ("rake -W test", None),
+    ("php phpunit.phar", "phpunit"), ("php composer.phar test", "composer"), ("composer -d api test", "composer"),
+    ("composer exec phpunit", "phpunit"), ("composer exec -- pest", "pest"), ("./vendor/bin/sail test", "pest"),
+    ("vendor/bin/sail artisan test", "pest"), ("ruby x/bundled.rb rspec-core rspec --color", "rspec"), ("bundle exec rspec", "rspec"), ("bundle install", None), ("bin/rspec spec", "rspec"),
 ])
 def test_which_program_a_command_runs_the_tests_of(command, program):
     assert program_of(command) == program_of(shlex.split(command, posix="\\" not in command)) == program
     assert (runner_call(command) is not None) == (program is not None)
 
 
-@pytest.mark.parametrize("file, text, command", [
-    (".rspec", "--color\n--dry-run\n", "rspec"), (".rspec-local", "--dry-run", "bundle exec rspec"),
-    ("composer.json", '{"scripts": {"test": "phpunit --list-tests"}}', "composer test"),
-    ("Rakefile", 'RSpec::Core::RakeTask.new { |t| t.rspec_opts = "--dry-run" }\n', "rake spec"),
+_UNIT, _RAILS, _RSPEC = "OK (3 tests, 3 assertions)\n", "3 runs, 3 assertions, 0 failures, 0 errors, 0 skips\n", "3 examples, 0 failures\n"
+
+
+@pytest.mark.parametrize("file, text, command, green, state", [
+    (".rspec", "--color\n--dry-run\n", "rspec", _RSPEC, NONE), (".rspec-local", "--dry-run", "bundle exec rspec", _RSPEC, NONE),
+    (".rspec", "# --dry-run\n", "rspec", _RSPEC, RAN),
+    ("composer.json", '{"scripts": {"test": "phpunit --list-tests"}}', "composer test", _UNIT, NONE),
+    ("composer.json", '{"scripts": {"test": ["@lint", "@all"], "all": "phpunit --list-tests", "lint": "@test"}}', "composer test", _UNIT, NONE),
+    ("composer.json", '{"scripts": {"test": "phpunit", "cs:check": "php-cs-fixer fix --dry-run --diff"}}', "composer test", _UNIT, RAN),
+    ("composer.json", '{"scripts": ["--dry-run"]}', "composer test", _UNIT, RAN), ("composer.json", "{", "composer test", _UNIT, RAN),
+    ("Rakefile", 'RSpec::Core::RakeTask.new { |t| t.rspec_opts = "--dry-run" }\n', "rake spec", _RSPEC, NONE),
+    ("Rakefile", 'task(:release) { sh "gem release --dry-run" }\n', "rake test", _RAILS, RAN),
 ])
-def test_a_run_that_only_lists_the_tests_is_no_pass(tmp_path, monkeypatch, file, text, command):
-    green = "3 examples, 0 failures\n" if "composer" not in command else "OK (3 tests, 3 assertions)\n"
+def test_a_run_that_only_lists_the_tests_is_no_pass(tmp_path, file, text, command, green, state):
     assert read_run(command, green, tmp_path)[0] == RAN
     (tmp_path / file).write_text(text, encoding="utf-8")
-    assert read_run(command, green, tmp_path)[0] == NONE
-    (tmp_path / file).write_text(f"# {text}" if file != "composer.json" else "{}", encoding="utf-8")
-    assert read_run(command, green, tmp_path)[0] == (RAN if "\n" not in text[:-1] else NONE)
+    assert read_run(command, green, tmp_path)[0] == state
 
 
 def test_the_variable_of_rspec_counts_too(monkeypatch):
@@ -154,3 +163,66 @@ def test_each_of_several_totals_counts(tool, first, second):
         assert read_run(tool, text)[0] == FAILED
     nothing = re.sub(r"[1-9]\d*", "0", first)
     assert [read_run(tool, text)[0] for text in (first + nothing, nothing + first)] == [RAN, RAN]
+
+
+@pytest.mark.parametrize("command, output, state", [
+    ("composer test:types", " [OK] No errors\n", UNSURE), ("composer test", "all good\n", UNSURE),
+    ("composer test:lint", "\n  PASS   ............ 12 files\n", UNSURE),
+    ("composer test", "No tests executed!\n", NONE), ("composer test", "No tests executed!\n12 passed in 0.10s\n", RAN),
+    ("composer test", "No tests executed!\n3 scenarios (3 passed)\n", RAN),
+    ("vendor/bin/pest", "  Tests:  2 passed\n  Time:   0.14s\n", RAN), ("vendor/bin/pest", "  Tests:  2 skipped\n", NONE),
+    ("rake spec", "2 examples, 0 failures, 1 error occurred outside of examples\n", FAILED),
+])
+def test_a_green_exit_code_alone_says_little(command, output, state):
+    assert read_run(command, output)[0] == state
+
+
+@pytest.mark.parametrize("command, output, state", [
+    ("phpunit", "/bin/sh: 1: phpunit: not found\n", (NONE, "phpunit was not found")),
+    ("rspec", "bash: rspec: command not found\n", (NONE, "rspec was not found")),
+    ("vendor/bin/phpunit", "'vendor' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n", (NONE, "vendor was not found")),
+    ("bundle exec rspec", "bundler: command not found: rspec\nInstall missing gem executables with `bundle install`\n", (NONE, "rspec was not found")),
+    ("php artisan test", "\n   FAIL  Tests\\Unit\\ATest\n  \u2a2f basic\n\n  \u2022 Tests\\Unit\\ATest > basic\n  wrong\n\n  Tests:  1 failed, 1 passed\n  Time:   0.14s\n", ("", "")),
+    ("vendor/bin/phpunit", "PHPUnit 11.5\n\n..PHP Fatal error:  Allowed memory size of 9 bytes exhausted in a.php on line 3\n", ("", "")),
+    ("rspec --format failures", "./spec/a_spec.rb:3:expected 4\n", ("", "")),
+    ("php a.php; phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", ("", "")),
+    ("phpunit", "PHP Fatal error:  Uncaught Error in a.php:3\n", (STOPPED, "an error stopped it before a test ran")),
+])
+def test_what_a_red_exit_code_means(command, output, state):
+    assert read_failed(command, output) == state
+
+
+def test_the_older_form_of_pest_names_its_failing_tests():
+    text = "\n   FAIL  Tests\\Unit\\ATest\n\n  \u2022 Tests\\Unit\\ATest > basic\n  Failed asserting that false is true.\n\n  Tests:  1 failed, 1 passed\n"
+    assert failing_ids(text) == {"Tests\\Unit\\ATest > basic"}
+    assert "Failed asserting" in failure_report(text)
+
+
+def _recorded(tmp_path, *runs) -> SessionTests:
+    (tmp_path / "a.php").write_text("1")
+    tests = SessionTests(tmp_path)
+    tests.begin()
+    (tmp_path / "a.php").write_text("22")
+    tests.look()
+    for command, output in runs:
+        tests.record("run_shell", {"command": command}, {"state": "failed" if " failed" in output or "Failures" in output else "passed", "detail": ""}, output)
+    return tests
+
+
+@pytest.mark.parametrize("red, green", [
+    ("composer test", "composer test:lint"), ("bin/rails test", "bin/rails test:models"), ("rake test", "rake spec"), ("php artisan test", "composer test:unit"),
+])
+def test_another_task_takes_no_failure_back(tmp_path, red, green):
+    tests = _recorded(tmp_path, (red, "Tests: 2, Assertions: 2, Failures: 1.\n"), (green, _UNIT))
+    assert [run.runner for run in tests.open_reds()] == [red.removeprefix("php ").removeprefix("bin/")] and not tests.passes()
+    assert not _recorded(tmp_path, (red, "Tests: 2, Assertions: 2, Failures: 1.\n"), (red, _UNIT)).open_reds()
+
+
+@pytest.mark.parametrize("command, part", [
+    ("vendor/bin/pest", False), ("php vendor/bin/pest", False), ("php artisan test", False), ("php vendor/bin/phpunit", False), ("composer test", False),
+    ("bundle exec rake test", False), ("bin/rails test", False), ("vendor/bin/pest --group math", True), ("vendor/bin/pest --testsuite Unit", True),
+    ("vendor/bin/pest --dirty", True), ("php artisan test --filter a", True), ("composer test:unit", True), ("bin/rails test:models", True),
+])
+def test_what_a_run_is_a_part_of(tmp_path, command, part):
+    tests = _recorded(tmp_path, (command, _UNIT))
+    assert [run.part for run in tests.runs.values()] == [part]

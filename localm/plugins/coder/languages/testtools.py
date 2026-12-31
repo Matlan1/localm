@@ -106,12 +106,12 @@ _RSPEC = TestTool(
 
 # minitest and test-unit, started by themselves, by rake and by Rails. ``ruby_test_file`` stands for ruby with a test file.
 _MINITEST = TestTool(
-    name="minitest", labels="minitest", covers=(".rb",), asks="own", counts=True,
+    name="minitest", labels="minitest|rake |rails ", covers=(".rb",), asks="own", counts=True,
     programs={name: name for name in ("minitest", "rake", "rails", "ruby_test_file")}, without=_NOT_STARTED,
 )
 
 _PEST = TestTool(
-    name="pest", labels="pest", covers=(".php",), programs={"pest": "pest", "artisan": "artisan"}, asks="own", counts=True,
+    name="pest", labels="pest|artisan |sail ", covers=(".php",), programs={"pest": "pest", "artisan": "artisan", "sail": "sail"}, asks="own", counts=True,
     without=_NOT_STARTED,
 )
 
@@ -122,7 +122,7 @@ _PHPUNIT = TestTool(
 
 # The test script of composer.json, which can start any tool.
 _COMPOSER = TestTool(
-    name="composer", labels="composer", covers=(".php",), programs={"composer": "composer"}, asks="own", without=_NOT_STARTED,
+    name="composer", labels="composer", covers=(".php",), programs={"composer": "composer"}, asks="own", counts=True, without=_NOT_STARTED,
 )
 
 _ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _MINITEST, _PEST, _PHPUNIT, _COMPOSER)
