@@ -1487,12 +1487,13 @@ const _convPushChain = new WeakMap();
 // The conversations with a save on its way, by that save.
 const _savesInFlight = new Map();
 
+/** Whether *conv* is a new chat with no message in it, which the server is not sent. */
+const nothingToStore = (conv) => !conv._meta && !(conv.messages || []).length &&
+  !(conv.branches || []).length && conv.title === "New chat";
+
 /** Debounced upsert of one conversation to the server store. The save names the
  *  stored revision it replaces (`conv.rev`); when the store holds another one,
  *  resolveStaleSave decides. An index row's messages are loaded first. */
-const nothingToStore = (conv) =>
-  !conv.messages.length && !(conv.branches || []).length && conv.title === "New chat";
-
 export function pushConversation(conv) {
   if (!chat.persist || !convPersistable(conv) || _deleting.has(conv.id)) return;
   if (conv._meta) { saveIndexRowChange(conv); return; }
