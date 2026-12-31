@@ -274,7 +274,7 @@ test("an uploaded archive goes up again with its key files", async () => {
   button(line, "Add it").click();
   await settle();
   assert.deepEqual(calls[1], ["upload", { files: [{ filename: "b.zip", content_b64: "eA==" }],
-                                          embed: true, key_files: true }]);
+                                          embed: true, key_files: true, into: "upload:b.zip" }]);
   assert.equal(line.childNodes.length, 0);
 });
 
@@ -306,7 +306,33 @@ test("an archive kept beside another is asked for under the name of its file", a
   assert.match(body.textContent, /Choose b\.zip again/);
   button(body, "Choose file").click();
   await settle();
-  assert.equal(calls[0][0], "upload");
+  assert.deepEqual([calls[0][0], calls[0][1].into, calls[0][1].key_files], ["upload", "upload:b (2).zip", true]);
+});
+
+test("the file of another archive is refused in the words of the page, and the list stays", async () => {
+  const keys = [{ path: "upload:b (2).zip", members: ["a.pem"], sent_as: "b.zip" }];
+  const { win, calls, body, line, button } = setup({
+    detail: { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } },
+    add: () => ok({ reason: "other_document", detail: "in English" }, 409) });
+  runScript(win, 'pickDeviceFiles = async () => [{ name: "b.zip", size: 1 }];');
+  await info(win);
+  button(body, "Add").click();
+  await settle();
+  button(body, "Choose file").click();
+  await settle();
+  const said = /This is not the file "b \(2\)\.zip" was made from\. Nothing was added\./;
+  assert.match(win.document.getElementById("toast-errors").textContent, said);
+  assert.match(win.document.getElementById("kb-log").textContent, said);
+  assert.equal(calls.length, 1);
+  assert.match(body.textContent, /b \(2\)\.zip/, "the Info window lists it as before");
+  assert.equal(line.childNodes.length, 0);
+});
+
+test("other uploads name no document", async () => {
+  const { win, calls } = setup();
+  runScript(win, 'uploadAndIndexFiles("kb", [{ name: "b.zip", size: 5 }]);');
+  await settle();
+  assert.equal("into" in calls[0][1], false);
 });
 
 test("the Info window asks for an uploaded archive", async () => {

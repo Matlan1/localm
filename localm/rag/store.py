@@ -786,7 +786,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     model_name: Optional[str] = None,
                     owner: bool = True, key_files: bool = False,
                     sender: Optional[str] = None, limited: bool = False,
-                    may_replace: Optional[dict] = None) -> dict:
+                    may_replace: Optional[dict] = None, into: Optional[str] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -821,6 +821,9 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         one of these that has changed since, goes in under a name with a number, also the
         second of two files of one name in *uploads*. None: every one may be.
 
+        *into*: the document that the one file in *uploads* is another reading of, whatever
+        the name of that file is; without it, or when it is not there any more, its name decides.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -839,7 +842,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, owner=owner, key_files=key_files, sender=sender,
-                    limited=limited, may_replace=may_replace)
+                    limited=limited, may_replace=may_replace, into=into)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

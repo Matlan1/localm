@@ -830,10 +830,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                             owner: bool = True, key_files: bool = False,
                             sender: Optional[str] = None,
                             limited: bool = False,
-                            may_replace: Optional[dict] = None) -> dict:
+                            may_replace: Optional[dict] = None,
+                            into: Optional[str] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
         *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*,
-        *sender*, *limited*, *may_replace*: see ``add_uploads``.
+        *sender*, *limited*, *may_replace*, *into*: see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -870,7 +871,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             filename = upload_name(up)
             data = up.get("data") or b""
             digest = hashlib.sha256(data).hexdigest()
-            key = self._upload_key(filename, digest, sender, limited)
+            key = self._upload_key(filename, digest, sender, limited, into)
             known = self._meta["docs"].get(key)
             if (known and known.get("hash") != digest and may_replace is not None
                     and may_replace.get(key) != known.get("hash")):
