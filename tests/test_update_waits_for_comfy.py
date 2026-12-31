@@ -123,11 +123,11 @@ def test_a_step_that_hangs_is_still_ended_as_silent(tmp_path):
 def test_empty_lines_keep_a_step_alive_and_reach_nobody(tmp_path):
     """What is not given to *say* reaches no window, terminal or log."""
     beats = ("import time\n"
-             "for _ in range(60):\n"
+             "for _ in range(6):\n"
              "    print('', flush=True)\n"
-             "    time.sleep(0.1)\n"
+             "    time.sleep(1.3)\n"
              "print('done', flush=True)")
-    assert _step(tmp_path, beats, 3.0) == (0, "done", ["done"])
+    assert _step(tmp_path, beats, 5.0) == (0, "done", ["done"])
 
 
 def test_a_preparing_that_does_not_wait_prints_no_empty_line(other, tmp_path, monkeypatch):
