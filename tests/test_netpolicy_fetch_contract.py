@@ -799,7 +799,7 @@ class TestSearchBackendFlagDefaults:
             self, private_search_backend, monkeypatch):
         pinned = []
         monkeypatch.setattr("localm.netpin.pinned_session",
-                            lambda ips: pinned.append(list(ips)) or object())
+                            lambda ips, **_k: pinned.append(list(ips)) or object())
         netpolicy._session_for(_SEARX + "/search", search_backend=True)
         assert pinned == [["10.0.0.5"]]
 
@@ -1284,7 +1284,7 @@ class TestSessionFor:
         pinned = []
         monkeypatch.setattr("socket.getaddrinfo", resolve)
         monkeypatch.setattr("localm.netpin.pinned_session",
-                            lambda ips: pinned.append(list(ips)) or object())
+                            lambda ips, **_k: pinned.append(list(ips)) or object())
         netpolicy._session_for("https://Example.com/x")
         assert seen == ["example.com"]
         assert pinned == [["93.184.216.34"]]

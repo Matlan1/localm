@@ -13,7 +13,7 @@ import sys
 import threading
 from typing import Any
 
-from localm.wayout.routes import WayUnknown, did_not_answer, ways
+from localm.wayout.routes import WayUnknown, detected, did_not_answer, ways
 from localm.wayout.tunnel import ProxyFault, ProxySilent, open_tunnel
 
 _lock = threading.Lock()
@@ -22,12 +22,19 @@ _xet_off = False
 
 
 def connect(host: str, port: int, timeout: float | None) -> socket.socket:
-    """A socket to *host*:*port* by the first way that opens one. Raises ProxyFault or
-    WayUnknown with a sentence for the person, and OSError for a direct way that failed."""
+    """A socket to *host*:*port* by the first way that opens one, at last by a proxy found
+    on the network. Raises ProxyFault or WayUnknown with a sentence for the person, and
+    OSError for a direct way that failed."""
     scheme = "http" if port == 80 else "https"
     name = f"[{host}]" if ":" in host else host
+    url = f"{scheme}://{name}:{port}/"
     failed: OSError | None = None
-    for way in ways(f"{scheme}://{name}:{port}/"):
+
+    def in_turn():
+        yield from ways(url)
+        yield from (way for way in detected(url) if not way.direct)
+
+    for way in in_turn():
         try:
             if not way.direct:
                 return open_tunnel(way, host, port, timeout)

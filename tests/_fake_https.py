@@ -3,8 +3,7 @@
 
 ``http_ssl.verified_urlopen`` installs its redirect guard as a handler, which
 needs an opener, so the seam is ``urllib.request.build_opener`` and the SSL
-context arrives via ``urllib.request.HTTPSHandler`` rather than an ``urlopen``
-keyword.
+context is read from the ``urllib.request.HTTPSHandler`` among its handlers.
 
 *responder* is called as ``responder(req, timeout=..., context=...)``, so an
 existing ``fake_urlopen`` works unmodified. Swap
@@ -36,11 +35,6 @@ def patch_https_transport(monkeypatch, responder):
     """
     seen = {"context": None, "handlers": ()}
 
-    def capture_https_handler(*_a, context=None, **_k):
-        seen["context"] = context
-        # Stand-in handler; build_opener is faked below and never installs it.
-        return object()
-
     class _Opener:
         def __init__(self, context):
             self._context = context
@@ -50,8 +44,9 @@ def patch_https_transport(monkeypatch, responder):
 
     def fake_build_opener(*handlers):
         seen["handlers"] = handlers
+        seen["context"] = next((h._context for h in handlers
+                                if isinstance(h, urllib.request.HTTPSHandler)), None)
         return _Opener(seen["context"])
 
-    monkeypatch.setattr(urllib.request, "HTTPSHandler", capture_https_handler)
     monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
     return seen

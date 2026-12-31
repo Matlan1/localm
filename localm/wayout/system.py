@@ -306,7 +306,34 @@ def _mac_entries(mac: Any, array) -> list:
     return entries
 
 
-def _mac_ways(url: str) -> list:
+_MAC_OTHERS = ("HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable")
+#: Where a network offers its proxy script by name.
+_ON_THE_NETWORK = "http://wpad/wpad.dat"
+
+
+def _mac_detects() -> bool:
+    import ctypes as c
+    mac = _cfnetwork()
+    settings = mac.CFNetworkCopySystemProxySettings()
+    if not settings:
+        return False
+
+    def on(name):
+        key = mac.CFStringCreateWithCString(None, name.encode(), _UTF8)
+        number, value = mac.CFDictionaryGetValue(settings, key), c.c_int(0)
+        if number:
+            mac.CFNumberGetValue(number, _CF_INT, c.byref(value))
+        mac.CFRelease(key)
+        return bool(value.value)
+
+    try:
+        return on("ProxyAutoDiscoveryEnable") and not any(on(name) for name in _MAC_OTHERS)
+    finally:
+        mac.CFRelease(settings)
+
+
+def _mac_ways(url: str, script_at: str = "") -> list:
+    """The ways the settings give for *url*, or those of the script at *script_at*."""
     import ctypes as c
     mac = _cfnetwork()
     owned = []
@@ -328,14 +355,18 @@ def _mac_ways(url: str) -> list:
     try:
         text = own(mac.CFStringCreateWithCString(None, url.encode(), _UTF8))
         address = own(mac.CFURLCreateWithString(None, text, None))
-        settings = own(mac.CFNetworkCopySystemProxySettings())
-        listed = own(mac.CFNetworkCopyProxiesForURL(address, settings)) if address and settings else None
-        if not listed:
-            return [DIRECT]
-        entries = _mac_entries(mac, listed)
-        script = next((entry[3] for entry in entries if entry[3]), None)
-        if script is None:
-            return as_ways(entries, "system") or [DIRECT]
+        if script_at:
+            script = own(mac.CFURLCreateWithString(
+                None, own(mac.CFStringCreateWithCString(None, script_at.encode(), _UTF8)), None))
+        else:
+            settings = own(mac.CFNetworkCopySystemProxySettings())
+            listed = own(mac.CFNetworkCopyProxiesForURL(address, settings)) if address and settings else None
+            if not listed:
+                return [DIRECT]
+            entries = _mac_entries(mac, listed)
+            script = next((entry[3] for entry in entries if entry[3]), None)
+            if script is None:
+                return as_ways(entries, "system") or [DIRECT]
         name = _mac_text(mac, mac.CFURLGetString(script))
         answers: list = []
 
@@ -402,8 +433,8 @@ def _linux_ways(url: str) -> list:
 # --------------------------------------------------------------------------- #
 
 def detects() -> bool:
-    """True when the system is set to look for a proxy script on the network by itself. A
-    Linux desktop does that through libproxy already."""
+    """True when the system is set to look for a proxy script on the network by itself and
+    names no other proxy. A Linux desktop does that through libproxy already."""
     if sys.platform == "win32":
         import ctypes as c
         lib = _winhttp()
@@ -415,15 +446,17 @@ def detects() -> bool:
         for pointer in (found.script, found.proxy, found.bypass):
             if pointer:
                 free(pointer)
-        return bool(found.detect)
-    return False
+        return bool(found.detect) and not (found.script or found.proxy)
+    return sys.platform == "darwin" and _within_limit(_mac_detects, _ON_THE_NETWORK)
 
 
 def detected_ways(scheme: str, host: str, port: int) -> list:
     """The ways a script found on the network gives for an address, each with the source
     ``detected``. Raises WayUnknown when the network offers none."""
-    return [way if way.direct else replace(way, source="detected")
-            for way in _windows_script(None, _url_for(scheme, host, port))]
+    url = _url_for(scheme, host, port)
+    found = (_windows_script(None, url) if sys.platform == "win32" else
+             _within_limit(lambda: _mac_ways(url, _ON_THE_NETWORK), _ON_THE_NETWORK))
+    return [way if way.direct else replace(way, source="detected") for way in found]
 
 
 def settings() -> Optional[Hashable]:

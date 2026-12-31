@@ -50,6 +50,14 @@ _CLASSIFIED = {
     ("media/comfy_client.py", "comfy_port_holder"): "comfy",
     ("media/koboldcpp/server.py", "_credential_opener"): "fixed-host",
     ("netpin.py", "pinned_session"): "fixed-host",
+    ("netpin.py", "routed_session"): "fixed-host",
+    # Dials only addresses that netpolicy looked up and checked.
+    ("netpolicy.py", "_Route._direct"): "fixed-host",
+    # LocaLM's own downloads and Hugging Face's library, the proxy of the settings, and
+    # one look at a host of LocaLM's own.
+    ("wayout/hub.py", "connect"): "fixed-host",
+    ("wayout/tunnel.py", "open_tunnel"): "operator-cli",
+    ("wayout/routes.py", "_outside_reached"): "fixed-host",
     ("plugins/coder/backends/http.py", "_post_with_retry"): "operator-cli",
     ("plugins/coder/backends/http.py", "HTTPBackend._get"): "operator-cli",
     ("plugins/coder/backends/http.py", "HTTPBackend.probe"): "operator-cli",

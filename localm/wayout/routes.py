@@ -237,15 +237,18 @@ def _outside_reached() -> bool:
 def detected(url: str) -> list:
     """The ways a proxy script found on the network gives for *url*, for an address the
     direct way did not reach; [] when there is none. Looks only when the system is set to,
-    no other proxy is set, and nothing outside answers directly. One look, found or not,
+    no other proxy is set, *url* is not left out by ``NO_PROXY``, and nothing outside answers
+    directly. One look, found or not,
     holds for ``DETECTED_S``."""
     from localm.wayout import system
     parts = urllib.parse.urlsplit(url)
     scheme, host = parts.scheme.lower(), (parts.hostname or "").rstrip(".")
     port = parts.port or _DEFAULT_PORTS.get(scheme, 443)
+    if left_out(host, port, _variable("no_proxy")):
+        return []
     with _detecting:
         if _detected[1] < time.monotonic():
-            there = (_from_environment("https") is None and system.settings() is None
+            there = (not any(_variable(f"{name}_proxy") for name in ("http", "https", "all"))
                      and system.detects() and not _outside_reached())
             _detected[:] = [there, time.monotonic() + DETECTED_S]
         if not _detected[0]:

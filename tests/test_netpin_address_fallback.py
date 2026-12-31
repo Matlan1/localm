@@ -105,7 +105,7 @@ class TestResolvePinnedAll:
             "2606:50c0:8000::154", "185.199.108.133"))
         seen = {}
         monkeypatch.setattr(netpin, "pinned_session",
-                            lambda ips: seen.setdefault("ips", list(ips)))
+                            lambda ips, **_k: seen.setdefault("ips", list(ips)))
         netpolicy._session_for("https://raw.example/x")
         assert seen["ips"] == ["2606:50c0:8000::154", "185.199.108.133"]
 
