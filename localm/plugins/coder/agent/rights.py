@@ -13,7 +13,7 @@ import json
 import re
 import shlex
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..schedule_rights import starts
 
@@ -86,6 +86,7 @@ class _RightsMixin:
         cwd: Path
         restricted: bool
         _denied_unconfirmed: list
+        _session_tests: Any
 
         @property
         def plan_mode(self) -> bool: ...
