@@ -2721,7 +2721,7 @@ _CHILD_START_BY_HAND = {
     "localm/selfcmd.py": (1, "its -c code takes the working folder off the path itself"),
     "localm/updater_runtime.py": (1, "the tail of a probe's command line that is matched, not run"),
     "setup.bat": (28, "setup changes into the install folder first"),
-    "setup.sh": (28, "setup changes into the install folder first"),
+    "setup.sh": (29, "setup changes into the install folder first"),
 }
 # Modules that localm runs with -m for itself.
 _OWN_CHILD_MODULES = frozenset({"localm", "pip", "venv", "playwright"})

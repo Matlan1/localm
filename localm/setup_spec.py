@@ -24,8 +24,12 @@ CLI (one answer per line on stdout, exit 0; exit 2 on a usage error):
         will name and ``own-build`` for one that is installed and stays
     python -m localm.setup_spec backend-hint
         the offered backends as "a|b|c", or "backend" when there are none
+    python -m localm.setup_spec app-window-note
+        why the app window cannot be installed on this computer, as one sentence;
+        nothing when it can or when the install has one
     python -m localm.setup_spec extras [app-window]
-        the pip extras to install, comma-separated
+        the pip extras to install, comma-separated; without the one of the app window
+        where that cannot be installed
     python -m localm.setup_spec install-args <extras>
         the uv arguments that install localm and those comma-separated extras from
         the uv.lock in the current folder; exit 1, with a note on stderr, when
@@ -41,6 +45,8 @@ CLI (one answer per line on stdout, exit 0; exit 2 on a usage error):
 from __future__ import annotations
 
 import os
+import platform
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,14 +176,54 @@ BASE_EXTRAS = "coder,voice,monitor"
 DESKTOP_EXTRA = "desktop"
 
 
-def extras(app_window: bool = False) -> str:
-    """The pip extras setup installs into the venv; ``desktop`` only with the app
-    window."""
-    return BASE_EXTRAS + ("," + DESKTOP_EXTRA if app_window else "")
-
-
 #: The lock file shipped beside ``pyproject.toml``.
 LOCK_NAME = "uv.lock"
+
+
+def _window_glibc(root, machine: str) -> int:
+    """The minor version of the oldest glibc 2 the lock in *root* has a file of each Linux
+    app window package (``pyqt6*``) for on *machine*; 0 when it names none."""
+    lock = lock_file(root)
+    if lock is None:
+        return 0
+    needs = 0
+    for package in lock.read_text(encoding="utf-8").split("[[package]]"):
+        if not re.search(r'^name = "pyqt6[a-z0-9-]*"', package, re.M):
+            continue
+        minors = [int(m) for m in re.findall(rf"manylinux_2_(\d+)_{re.escape(machine)}\b", package)]
+        needs = max(needs, min(minors, default=0))
+    return needs
+
+
+def app_window_refusal(root=".", plat: str | None = None, machine: str | None = None,
+                       libc: tuple | None = None) -> str:
+    """Why the app window cannot be installed on this computer, as one sentence, "" when it
+    can or when the glibc version is not known: on Linux its packages in the ``uv.lock`` of
+    *root* need a certain glibc."""
+    if (sys.platform if plat is None else plat) != "linux":
+        return ""
+    name, version = platform.libc_ver() if libc is None else libc
+    found = re.match(r"2\.(\d+)", version) if name == "glibc" else None
+    needs = _window_glibc(root, platform.machine() if machine is None else machine)
+    if found is None or int(found[1]) >= needs:
+        return ""
+    return (f"The app window needs glibc 2.{needs} or newer and this system has {version}. "
+            "LocaLM opens in your browser.")
+
+
+def app_window_note(root=".") -> str:
+    """What setup says in place of its question about the app window:
+    :func:`app_window_refusal`, or "" when the install in *root* has a window already."""
+    if any(Path(root).glob(".venv/lib/python3*/site-packages/webview")):
+        return ""
+    return app_window_refusal(root)
+
+
+def extras(app_window: bool = False, root=".") -> str:
+    """The pip extras setup installs into the venv; ``desktop`` only with the app
+    window, and only where that can be installed (:func:`app_window_refusal`)."""
+    return BASE_EXTRAS + ("," + DESKTOP_EXTRA if app_window and not app_window_refusal(root) else "")
+
 
 #: The uv arguments that install the project from its lock: exact versions,
 #: each file checked against the lock's sha256, the lock left unchanged,
@@ -561,6 +607,10 @@ def main(argv=None) -> int:
     if cmd == "backend-hint" and len(args) == 1:
         print(backend_hint())
         return 0
+    if cmd == "app-window-note" and len(args) == 1:
+        if note := app_window_note():
+            print(note)
+        return 0
     if cmd == "extras" and len(args) in (1, 2):
         if len(args) == 2 and args[1] != "app-window":
             print(f"unknown option: {args[1]}", file=sys.stderr)
@@ -584,7 +634,7 @@ def main(argv=None) -> int:
         sys.stdout.write(menu_entry(args[1], args[2]))
         return 0
     print("usage: python -m localm.setup_spec backend-menu [cpu] --keys <file> | "
-          "backend-hint | extras [app-window] | install-args <extras> | plugins | plugin-defaults | "
+          "backend-hint | app-window-note | extras [app-window] | install-args <extras> | plugins | plugin-defaults | "
           "menu-entry launcher|gui <install folder>",
           file=sys.stderr)
     return 2
