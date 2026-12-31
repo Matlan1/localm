@@ -122,8 +122,7 @@ export function _catalogRow(p) {
     const dep = el("button", "btn-primary", t("plugins.installDependencies"));
     dep.style.marginLeft = "6px";
     dep.dataset.depsfor = p.name;
-    dep.onclick = () => whileBusy(dep, t("plugins.working.install"),
-      () => installPluginDeps(p.name, _depsOf(p)));
+    dep.onclick = () => installPluginDeps(p.name, { btn: dep, ..._depsOf(p) });
     actions.appendChild(dep);
   }
   tr.appendChild(actions);
@@ -271,26 +270,33 @@ function _mayInstallDeps(name, { environment, packages, shared }) {
 // `opts.silent` suppresses the note about it. `opts.environment` ({download, disk})
 // names packages of the plugin's own, `opts.packages` what is missing, and
 // `opts.shared` says whether some of it goes into LocaLM's own environment.
+// `opts.btn` shows that it installs, from the yes until the end.
 export async function installPluginDeps(name, opts = {}) {
   if (!mayDo("packages")) {
     if (!opts.silent) toast(t("remedy.packagesElsewhere"), true);
     return;
   }
   if (!await _mayInstallDeps(name, opts)) return;
+  await whileBusy(opts.btn, t("plugins.working.install"), () => _runDepsInstall(name, opts));
+}
+
+/** Start the install of the packages of *name* and follow it to its end. With `silent`
+ *  nothing is said when it does not start. */
+async function _runDepsInstall(name, { silent }) {
   const box = $("catalog-table");
   let r;
   try {
     r = await fetch(`/api/plugins/${encodeURIComponent(name)}/install-deps`,
                     { method: "POST", headers: authHeaders() });
   } catch (e) {
-    if (!opts.silent) toast(t("plugins.deps.failedToast", { message: e.message }), true);
+    if (!silent) toast(t("plugins.deps.failedToast", { message: e.message }), true);
     return;
   }
   if (r.status === 403) {
     // The server's reason: not the owner key while other devices can reach
     // LocaLM, or a key that lacks the plugins:admin scope.
     const refused = await r.json().catch(() => ({}));
-    if (!opts.silent) {
+    if (!silent) {
       toast(refused.detail
         ? t("plugins.deps.refusedToast", { detail: pageText(refused.detail) })
         : t("plugins.deps.failedPlain"), true);
@@ -299,7 +305,7 @@ export async function installPluginDeps(name, opts = {}) {
   }
   const started = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (!opts.silent) toast(started.detail
+    if (!silent) toast(started.detail
       ? t("plugins.deps.refusedToast", { detail: started.detail })
       : t("plugins.deps.failedPlain"), true);
     return;
