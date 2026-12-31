@@ -184,7 +184,7 @@ def test_stop_by_id_graceful_shutdown_success(monkeypatch, _same_process):
     captured = {}
 
     def fake_post(url, headers=None, timeout=None, verify=None,
-                 allow_redirects=None):
+                 allow_redirects=None, proxies=None):
         captured["url"] = url
         captured["headers"] = headers
         return _resp(200)

@@ -323,7 +323,7 @@ class TestMountRemoteGuiClient:
         from localm.plugins.gui import cli
         seen = {}
 
-        def _fake_post(url, headers=None, timeout=None, verify=None):
+        def _fake_post(url, headers=None, timeout=None, verify=None, proxies=None):
             seen["url"] = url
             seen["headers"] = headers
             return _MountReply(200, {"status": "mounted", "mode": "full"})

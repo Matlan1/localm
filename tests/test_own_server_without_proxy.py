@@ -4,6 +4,7 @@
 import ast
 import json
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -83,12 +84,12 @@ def _model_identity(port, root):
 
 def _capacity(port, root):
     from localm.inference.http_engine import HttpEngine
-    return HttpEngine(f"{root}/v1", None, "m").context_capacity() == 4096
+    return HttpEngine(f"{root}/v1", model="m").context_capacity() == 4096
 
 
 def _chat(port, root):
     from localm.inference.http_engine import HttpEngine
-    return list(HttpEngine(f"{root}/v1", None, "m").chat_stream([{"role": "user", "content": "hi"}])) == []
+    return list(HttpEngine(f"{root}/v1", model="m").chat_stream([{"role": "user", "content": "hi"}])) == []
 
 
 def _switch(port, root):
@@ -133,6 +134,24 @@ def test_an_address_elsewhere_still_goes_through_the_proxy(own_and_proxy):
     from localm.http_ssl import send
     _own, proxy = own_and_proxy
     assert send("GET", "http://elsewhere.example/x", timeout=3).status_code == 502
+    assert proxy.asked == ["http://elsewhere.example/x"]
+
+
+def test_a_redirect_from_this_machine_to_elsewhere_takes_the_proxy(own_and_proxy, monkeypatch):
+    from localm.http_ssl import verified_urlopen
+    own, proxy = own_and_proxy
+    handler = own.http.RequestHandlerClass
+
+    def away(self):
+        self.send_response(302)
+        self.send_header("Location", "http://elsewhere.example/x")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    monkeypatch.setattr(handler, "do_GET", away)
+    with pytest.raises(urllib.error.HTTPError) as answer:
+        verified_urlopen(f"http://127.0.0.1:{own.port}/x", timeout=3)
+    assert answer.value.code == 502
     assert proxy.asked == ["http://elsewhere.example/x"]
 
 

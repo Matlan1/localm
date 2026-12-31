@@ -306,11 +306,20 @@ class CredentialRedirect(urllib.request.HTTPRedirectHandler):
     http_error_401 = http_error_403 = _refused
 
 
+class _ProxyForElsewhere(urllib.request.ProxyHandler):
+    """The proxies of the environment or of the system's settings, for every request but
+    one to this machine. Each hop of a redirect is judged by its own address."""
+
+    def proxy_open(self, req, proxy, type):
+        from localm.bindhost import is_this_machine
+        if is_this_machine(req.full_url):
+            return None
+        return super().proxy_open(req, proxy, type)
+
+
 def _open(req, timeout, context, handlers):
-    from localm.bindhost import is_this_machine
-    own = (urllib.request.ProxyHandler({}),) if is_this_machine(getattr(req, "full_url", req)) else ()
     opener = urllib.request.build_opener(
-        *handlers, *own, urllib.request.HTTPSHandler(context=context))
+        *handlers, _ProxyForElsewhere(), urllib.request.HTTPSHandler(context=context))
     return opener.open(req, timeout=timeout)
 
 
