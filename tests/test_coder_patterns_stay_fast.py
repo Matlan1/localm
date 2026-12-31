@@ -292,12 +292,23 @@ def slow_text(pattern, flags: int, at_start: str, ends: tuple = ("", "\n\x00")) 
     return ""
 
 
+# Repetitions within repetitions, far more of them than characters in any text timed here.
+NESTED_REPEATS = r"(?:(?:ab){0,60}+;?){0,450}="
+
+
 @pytest.mark.parametrize("pattern, slow", [
     (r"\s*\d+\b", True), (r"\w+@\w+", True), (r"<a.*?</a>", True), (r"(?s)/\*.*?\*/", True),
-    (r"(?:(?:ab){0,60}+;?){0,45}=", True), (r"[^\n]{0,600}x", False),
+    (NESTED_REPEATS, True), (r"[^\n]{0,600}x", False),
     (r"(?<!\s)\s*+\d+\b", False), (r"\d+\b", False), (r"(?i)\b(?:every|cada) (?:\w+ )?(?:day|noche)\b", False)])
 def test_what_is_called_slow(pattern, slow):
     assert bool(slow_text(pattern, 0, "")) is slow
+
+
+def test_a_faster_machine_calls_it_slow_too(monkeypatch):
+    """Every time measured counts as an eighth of itself."""
+    real = _took
+    monkeypatch.setitem(globals(), "_took", lambda pattern, at_start, text: real(pattern, at_start, text) / 8)
+    assert slow_text(NESTED_REPEATS, 0, "")
 
 
 def test_a_disturbed_measurement_calls_no_pattern_slow(monkeypatch):

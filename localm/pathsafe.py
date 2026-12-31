@@ -72,10 +72,10 @@ def confined_name(base: Path, name: str) -> Path:
     ``C:evil`` joins to ``C:evil`` (outside *base*), and an absolute name
     replaces the join entirely. This verifies the *resolved* path's parent is
     *base* and the basename is unchanged, which also rejects ``..`` and nested
-    subpaths AND, as a side effect, an OS-level alias substitution (an NTFS 8.3
-    short name resolving to a pre-existing, differently-named file: the resolved
-    name differs from the requested one, so this check catches it without any
-    dedicated alias-detection logic). It is narrower than
+    subpaths and an OS-level alias of an existing entry: an NTFS 8.3 short name
+    (the resolved name differs from the requested one), and a name the file
+    system takes for an entry the folder holds under another spelling (other
+    capitals on a file system that ignores them). It is narrower than
     model_manager/gguf.py's ``_safe_models_filename``, which additionally
     accepts a case-only variant of an existing name; this function does not.
 
@@ -97,9 +97,22 @@ def confined_name(base: Path, name: str) -> Path:
         resolved = (base / name).resolve()
     except (OSError, ValueError) as e:
         raise HTTPException(400, "Invalid file name") from e
-    if resolved.parent != base.resolve() or resolved.name != name:
+    if resolved.parent != base.resolve() or resolved.name != name or _listed_otherwise(resolved):
         raise HTTPException(400, "Invalid file name")
     return resolved
+
+
+def _listed_otherwise(path: Path) -> bool:
+    """True when the system finds *path* but its folder lists no entry of exactly
+    this name, and when the folder cannot be listed. False for a path it does
+    not find."""
+    if not os.path.lexists(path):
+        return False
+    try:
+        with os.scandir(path.parent) as entries:
+            return all(entry.name != path.name for entry in entries)
+    except OSError:
+        return True
 
 
 def confined_file(base: Path, name: str, kind: str) -> Path:

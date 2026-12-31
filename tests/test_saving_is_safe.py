@@ -112,58 +112,6 @@ JSON_MARKS = {
         (1, "Rewrites the file list inside the release just extracted into this update's own work folder, which is not yet installed."),
     'localm/video_gen/comfy.py _write_video_sidecar':
         (1, 'The settings file belongs to the clip that was just saved, and a torn one is listed without settings.'),
-    'scripts/bump_tts_bundle.py build_bundle':
-        (1, 'Writes into the temporary build folder made for this run.'),
-    'scripts/check_hygiene.py _write_import_baseline':
-        (1, 'Rewrites a git-tracked baseline counted from the code, and a broken one makes the check fail saying it is not valid JSON.'),
-    'scripts/check_mutation_floors.py main':
-        (1, 'A developer script, not part of LocaLM.'),
-    'scripts/check_pins.py main':
-        (1, 'It is a report of this run that running the check again makes again.'),
-    'scripts/check_pretokenizer_redos.py main':
-        (1, 'Writes a measurement report that running the script again produces again.'),
-    'scripts/confirm_comfyui_runtime.py _save_receipt':
-        (1, 'It is a confirmation receipt that a new run makes again, and a torn one is refused as missing or unreadable, never believed.'),
-    'scripts/confirm_llama_runtime.py _write_receipt':
-        (1, 'Writes a receipt that another run produces again, and bump_llama_pin refuses one it cannot read.'),
-    'scripts/confirm_rocm_runtime.py child_main':
-        (1, 'Writes the stage result to a file the parent deleted just before starting the child.'),
-    'scripts/confirm_rocm_runtime.py run_child':
-        (1, "Writes a child stage's input from memory just before starting that child, and every run writes it again."),
-    'scripts/confirm_sdcpp_runtime.py confirm':
-        (1, "The candidate pins are written into this run's own folder for its child processes."),
-    'scripts/confirm_sdcpp_runtime.py run_child':
-        (1, "Writes the child's input into this run's own scratch folder, built from values held in memory."),
-    'scripts/crash_recovery_watchdog.py write_exit_record':
-        (1, 'Writes the exit record named after the dead instance, and _read_exit_record treats an unreadable one as none.'),
-    'scripts/export_openapi.py write_schema':
-        (1, 'The schema is generated from the code and running the script again writes it again.'),
-    'scripts/hf_remote_code_census.py cached_repos':
-        (1, 'A developer script, not part of LocaLM.'),
-    'scripts/hf_remote_code_census.py main':
-        (1, 'Writes the raw results just fetched for a developer census, which a rerun fetches and writes again.'),
-    'scripts/log_audit.py main':
-        (1, 'Writes a report of the audit, which running it again on the same logs makes again.'),
-    'scripts/model_census.py main':
-        (1, 'Writes the --json copy of the census rows, which a rerun computes again from the models folder.'),
-    'scripts/model_census.py make_home':
-        (1, 'Writes the config into a home folder just made by mkdtemp.'),
-    'scripts/mutation_parts.py mark':
-        (1, "Writes the part marker into the job's own results folder from the two command line arguments, and merge reports an unreadable one."),
-    'scripts/mutation_parts.py merge':
-        (1, 'The merged file is made from the part result files, which are only read, so merging again writes it again.'),
-    'scripts/mutation_scope.py main':
-        (1, "Writes a generated map that is either CI's new proposed file or the git-tracked one, which git restores."),
-    'scripts/real_update.py setup':
-        (1, 'Rewrites the config of a test install this run has just made inside its own new work folder.'),
-    'scripts/real_update.py sign':
-        (1, "Writes the signature of the release zip just built in the run's throwaway work folder."),
-    'scripts/run_affected_tests.py run_shard':
-        (2, "Writes this shard's result into the job's own output folder, and the verifying step reports an unreadable one. Writes the shard's skip list from the plan before pytest reads it, and every run writes it again."),
-    'scripts/run_affected_tests.py write_plan':
-        (1, 'Writes a test plan computed from the diff, made again by running again, and load_plan refuses a cut one.'),
-    'scripts/tests_since.py main':
-        (1, "Writes a result computed again from the pull request's CI data on every job, and a cut file fails its reader loudly."),
 }
 
 NAME_MARKS = {

@@ -5,6 +5,7 @@ crash relaunch of the first brings it back on its own port beside the second."""
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
 import signal
@@ -16,6 +17,8 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+
+from localm import instances
 
 REPO = Path(__file__).resolve().parents[1]
 _NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -30,12 +33,23 @@ def _load_wd():
     return mod
 
 
+#: Ports given out in this test process.
+_given = itertools.count()
+
+
 def _free_port() -> int:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    """A port that can be bound now, below the range the system hands out by itself,
+    out of a block of its own for each test worker."""
+    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    for _ in range(500):
+        port = 20000 + worker % 24 * 500 + next(_given) % 500
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    pytest.fail("no free port for a test server")
 
 
 class _Servers:
@@ -58,6 +72,12 @@ class _Servers:
         answer = self.wd.probe_whoami("127.0.0.1", port, "http", 2.0)
         return answer and answer.get("instance_id")
 
+    def serves(self, port: int) -> bool:
+        """Whether a server of this home answers on *port*."""
+        answering = self.who(port)
+        return bool(answering) and any(
+            entry.get("instance_id") == answering for entry in instances.list_entries(self.home))
+
     def wait(self, found, seconds: float, what: str):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -78,7 +98,7 @@ class _Servers:
                  "--debug", "--port", str(port), *extra], env=self.env, cwd=str(self.work),
                 stdout=out, stderr=out, stdin=subprocess.DEVNULL, **_NO_WINDOW))
         self.ports.append(port)
-        self.wait(lambda: self.who(port), 120, f"the server on port {port} did not start")
+        self.wait(lambda: self.serves(port), 120, f"the server on port {port} did not start")
         return port
 
     def post(self, port: int, route: str) -> None:
@@ -161,7 +181,6 @@ def test_the_first_of_two_servers_comes_back_from_a_crash(servers):
 
 @pytest.mark.parametrize("restarting", [True, False])
 def test_a_restarted_server_does_not_look_for_a_server_to_attach_to(monkeypatch, restarting):
-    from localm import instances
     from localm.plugins.gui import cli as gui_cli
 
     looked = []

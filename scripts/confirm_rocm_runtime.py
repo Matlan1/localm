@@ -74,6 +74,7 @@ REPO = SCRIPTS.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import bump_rocm_pin as bump  # noqa: E402
+from save_whole import save_text  # noqa: E402
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 INCONCLUSIVE = "INCONCLUSIVE"
@@ -502,7 +503,7 @@ def run_child(stage: str, payload: dict, workdir: Path, *, extra_env: Optional[d
     out_path = stage_dir / f"{stage}.out.json"
     log_path = logs / f"{stage}.log"
     out_path.unlink(missing_ok=True)
-    in_path.write_text(json.dumps(payload), encoding="utf-8")
+    save_text(in_path, json.dumps(payload), encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     if timeout is None:
         timeout = STAGE_TIMEOUTS.get(stage, 900)
@@ -788,7 +789,7 @@ def child_main(stage: str, in_path: str, out_path: str) -> int:
             out = {"error": f"unknown stage {stage!r}"}
     except BaseException:  # noqa: BLE001 - every failure is data for the orchestrator
         out = {"error": traceback.format_exc()}
-    Path(out_path).write_text(json.dumps(out, default=str), encoding="utf-8")
+    save_text(Path(out_path), json.dumps(out, default=str), encoding="utf-8")
     return 0
 
 

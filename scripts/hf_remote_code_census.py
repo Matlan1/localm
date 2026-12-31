@@ -38,6 +38,8 @@ from localm.model_manager.missing_packages import (  # noqa: E402
     third_party_imports,
 )
 from localm.model_manager.model_packages import ON_DEMAND, REFUSED  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 TASKS = ("text-generation", "image-text-to-text", "feature-extraction", "sentence-similarity",
          "automatic-speech-recognition", "text-to-speech", "text-classification",
@@ -233,7 +235,7 @@ def cached_repos(api, limit: int, cache: Path | None) -> dict:
     repos = collect_repos(api, limit)
     if listing is not None:
         listing.parent.mkdir(parents=True, exist_ok=True)
-        listing.write_text(json.dumps(
+        save_text(listing, json.dumps(
             {r: (None if f is None else sorted(f), d) for r, (f, d) in repos.items()}),
             encoding="utf-8")
     return repos
@@ -274,7 +276,7 @@ def main() -> int:
             results = list(pool.map(lambda kv: census_repo(api, fetch, kv[0], *kv[1]),
                                     repos.items()))
         if args.json:
-            args.json.write_text(json.dumps(results, indent=1), encoding="utf-8")
+            save_text(args.json, json.dumps(results, indent=1), encoding="utf-8")
 
     shipped = shipped_distributions(args.lock)
     need: dict[str, list[str]] = defaultdict(list)

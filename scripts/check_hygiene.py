@@ -1889,8 +1889,10 @@ def _write_import_baseline() -> int:
         print("Import baseline NOT written.", file=sys.stderr)
         return 1
     data = {k: dict(sorted(counts[k].items())) for k in _IMPORT_BASELINE_KEYS}
-    (REPO / _IMPORT_BASELINE).write_text(
-        json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    path = REPO / _IMPORT_BASELINE
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
     total = {k: sum(v.values()) for k, v in data.items()}
     print(f"Wrote {_IMPORT_BASELINE}: {total}")
     return 0

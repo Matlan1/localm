@@ -145,18 +145,37 @@ def hops():
         tb.join(timeout=5)
 
 
-def test_object_info_refuses_redirect_never_reaches_hop_b(hops):
+@pytest.fixture
+def raised(monkeypatch):
+    """The exceptions ``_comfy_urlopen`` raised, in order."""
+    seen: list = []
+    real = c._comfy_urlopen
+
+    def recording(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except Exception as e:
+            seen.append(e)
+            raise
+
+    monkeypatch.setattr(c, "_comfy_urlopen", recording)
+    return seen
+
+
+def test_object_info_refuses_redirect_never_reaches_hop_b(hops, raised):
     a, b = hops
     # A refused redirect reads the same as could-not-be-fetched (None) and never
     # surfaces hop B's data.
-    assert c.comfy_object_info(a.base_url, timeout=2) is None
+    assert c.comfy_object_info(a.base_url, timeout=30) is None
+    assert [type(e) for e in raised] == [c.ComfyRedirectRefused], raised
     assert b.hit_paths == []          # the redirect target was NEVER dialed
     assert a.hit_paths == ["/api/object_info"]
 
 
 def test_comfy_alive_refuses_redirect_never_reaches_hop_b(hops):
     a, b = hops
-    assert c._comfy_alive(a.base_url, timeout=2) is False
+    assert c._comfy_alive(a.base_url, timeout=30) is False
+    assert "HTTP 302" in (c._redirect_detail(a.base_url) or "")
     assert b.hit_paths == []
 
 

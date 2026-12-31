@@ -82,6 +82,7 @@ Usage:
 
 from __future__ import annotations
 
+import sys
 import argparse
 import fnmatch
 import json
@@ -89,6 +90,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 MANIFEST_KEYS = ("run", "models", "downloads", "warnings", "errors", "toasts")
 KIND_KEYS = {"model-load": "models", "download": "downloads", "warning": "warnings",
@@ -395,7 +398,7 @@ def main(argv: Optional[list[str]] = None) -> int:
           + (f"; {len(unseen)} manifest model/download entr{'y' if len(unseen) == 1 else 'ies'}"
              " not seen" if unseen else ""))
     if args.json:
-        args.json.write_text(json.dumps({
+        save_text(args.json, json.dumps({
             "logs": info,
             "events": [{"verdict": e.verdict, "kind": e.kind, "subject": e.subject,
                         "log": e.log, "line": e.line, "lines": e.lines, "time": e.time,

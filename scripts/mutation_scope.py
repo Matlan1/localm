@@ -69,6 +69,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import ci_runner_files  # noqa: E402
 import mutation_parts  # noqa: E402
+from save_whole import save_text  # noqa: E402
 
 MAP_FILE = "scripts/mutation_test_map.json"
 MAP_SCHEMA = 1
@@ -323,7 +324,7 @@ def main(argv: list[str]) -> int:
                 kept = {}
             proposed = merge_maps(built, kept, [str(m) for m in section.get("only_mutate", [])])
             args.write_map.parent.mkdir(parents=True, exist_ok=True)
-            args.write_map.write_text(json.dumps(proposed, indent=2) + "\n", encoding="utf-8")
+            save_text(args.write_map, json.dumps(proposed, indent=2) + "\n", encoding="utf-8")
             print(f"Wrote {args.write_map}")
         if args.check_map:
             try:

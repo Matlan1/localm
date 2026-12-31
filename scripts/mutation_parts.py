@@ -34,6 +34,8 @@ import re
 import shutil
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 PARTS = {"auth": 5, "config": 5}
 
@@ -102,7 +104,7 @@ def mark(module: str, part: int, out_dir: Path) -> Path:
         raise ValueError(f"no part {part} of module {module!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{module}.part.json"
-    path.write_text(json.dumps({"module": module, "part": part}), encoding="utf-8")
+    save_text(path, json.dumps({"module": module, "part": part}), encoding="utf-8")
     return path
 
 
@@ -163,7 +165,7 @@ def merge(parts_dir: Path, out_dir: Path) -> list[str]:
             continue
         merged, more = merge_metas(metas)
         problems += [f"{module}: {p}" for p in more]
-        (out_dir / f"{module}.py.meta").write_text(json.dumps(merged), encoding="utf-8")
+        save_text((out_dir / f"{module}.py.meta"), json.dumps(merged), encoding="utf-8")
     return problems
 
 

@@ -94,6 +94,8 @@ REPO = Path(__file__).resolve().parent.parent
 BUMP_PATH = REPO / "scripts" / "bump_sdcpp_pin.py"
 PINS_PATH = REPO / "localm" / "media" / "sdcpp" / "pins.py"
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 V_PASS, V_FAIL, V_INCONCLUSIVE = "PASS", "FAIL", "INCONCLUSIVE"
@@ -986,7 +988,7 @@ def run_child(spec: dict, run_dir: Path, env: dict, timeout: float = CHILD_TIMEO
     spec_path = run_dir / f"spec-{backend}.json"
     out_path = run_dir / f"result-{backend}.json"
     log_path = run_dir / f"child-{backend}.log"
-    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    save_text(spec_path, json.dumps(spec), encoding="utf-8")
     cmd = command or [sys.executable, str(Path(__file__).resolve()), "--internal-run",
                       str(spec_path), str(out_path)]
     pid = None
@@ -1234,7 +1236,7 @@ def confirm(tag: str | None, current: bool, workdir: Path, *, keep: bool = False
         override = not current
         payload = pins_payload(cand["tag"], cand["commit"], cand["assets"], cand["extra"])
         pins_file = run_dir / "candidate-pins.json"
-        pins_file.write_text(json.dumps(payload), encoding="utf-8")
+        save_text(pins_file, json.dumps(payload), encoding="utf-8")
         child_env = dict(env)
         if override:
             child_env[PINS_ENV] = str(pins_file)
