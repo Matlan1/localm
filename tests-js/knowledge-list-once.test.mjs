@@ -10,7 +10,9 @@ const ok = (body) => ({ ok: true, status: 200, statusText: "", headers: { get: (
 const failed = { ...ok({}), ok: false, status: 500, statusText: "broken" };
 const listed = (name) => ok({ collections: [{ name, n_docs: 1, n_chunks: 1, has_vectors: false }] });
 
-/** The page with *n* redraws that all wait for the list; answer(i, response) lets redraw i go on. */
+/** The page with *n* redraws that wait. A redraw asks for the embedding model first and for the
+ *  list once it has that; asks(...) lets the named redraws go on and returns their questions for
+ *  the list. The one of the chat's settings comes before that and is not among them. */
 async function redraws(n) {
   let racing = false;
   const waiting = [];
@@ -32,16 +34,19 @@ async function redraws(n) {
     status: () => win.document.querySelector("#kb-table").textContent };
 }
 
-const embedding = (page) => page.waiting.filter((w) => !w.list);
-const lists = (page) => page.waiting.filter((w) => w.list);
-const ready = ok({ status: "ready", model: "m", internal: [] });
+async function asks(page, ...redraws) {
+  const waiting = page.waiting.filter((w) => !w.list), before = page.waiting.length;
+  for (const i of redraws) waiting[i].go(ok({ status: "ready", model: "m", internal: [] }));
+  await settle();
+  return page.waiting.slice(before).filter((w) => w.list);
+}
 
 test("three redraws at once leave the list there once", async () => {
   const page = await redraws(3);
-  embedding(page).forEach((w) => w.go(ready));
-  await settle();
-  lists(page).forEach((w) => w.go(listed("now")));
-  await Promise.race([Promise.all(page.runs), settle(60)]);
+  const lists = await asks(page, 0, 1, 2);
+  assert.ok(lists.length);
+  lists.forEach((w) => w.go(listed("now")));
+  await Promise.all(page.runs);
   assert.equal(page.tables(), 1);
   assert.deepEqual(page.names(), ["now"]);
 });
@@ -49,15 +54,11 @@ test("three redraws at once leave the list there once", async () => {
 for (const [what, late] of [["an earlier answer", listed("old")], ["an earlier failure", failed]]) {
   test(`${what} that comes last does not take the place of the latest one`, async () => {
     const page = await redraws(1);
-    embedding(page)[0].go(ready);
-    await settle();
-    const first = lists(page)[0];
+    const [first] = await asks(page, 0);
     const second = page.win.refreshKnowledgePage();
     await settle();
     assert.deepEqual(page.names(), ["before"], "what is there stays until the new list has come");
-    embedding(page)[1].go(ready);
-    await settle();
-    lists(page).at(-1).go(listed("new"));
+    (await asks(page, 1))[0].go(listed("new"));
     await second;
     first.go(late);
     await settle();
@@ -69,9 +70,7 @@ for (const [what, late] of [["an earlier answer", listed("old")], ["an earlier f
 
 test("a failure of the latest one is told in the place of the list", async () => {
   const page = await redraws(1);
-  embedding(page)[0].go(ready);
-  await settle();
-  lists(page)[0].go(failed);
+  (await asks(page, 0))[0].go(failed);
   await page.runs[0];
   assert.equal(page.tables(), 0);
   assert.match(page.status(), /broken/);
