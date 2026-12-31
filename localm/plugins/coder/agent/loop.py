@@ -964,6 +964,8 @@ class _LoopMixin:
     _repeating: bool = False
     # True when the reply just read had thinking in it.
     _reply_thought: bool = False
+    # Tokens of the last reply (``_record_prompt_usage``).
+    _usage_completion: int = 0
     # True while the next reply is to be made without thinking.
     _quiet_once: bool = False
 
@@ -1695,6 +1697,8 @@ class _LoopMixin:
                     self._after_provider_call()
                     if self._repeating:
                         response = first_round(response)
+                        # The kept text is sized by itself, not by the reply as the backend counted it.
+                        self._usage_completion = 0
                     self._shown_messages = [*messages,
                                             {"role": "assistant", "content": response}]
                 except (CoderServerError, ContextCapacityExceededError) as e:
