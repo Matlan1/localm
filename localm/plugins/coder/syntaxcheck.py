@@ -294,10 +294,10 @@ def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
 # --------------------------------------------------------------------------- #
 
 _PHP_ERROR_RE = re.compile(r"^(?:PHP )?(?:Parse|Fatal) error: ++(\S.*)$", re.M)
-_RUBY_ERROR_RE = re.compile(r"^(?:-: |ruby: )?-:(\d+): (.+?)(?: \(SyntaxError\))?$", re.M)
+_RUBY_ERROR_RE = re.compile(r"^(?:[^|\n]*: )?-:(\d+): (.+?)(?: \(SyntaxError\))?$", re.M)
 # A line whose options ruby follows also when it only reads the text: with -I and the name of an encoding it runs a file.
 _RUBY_START_RE = re.compile(r"^(\ufeff?)#![^\n]*ruby[^\n]*", re.M)
-_RUBY_LINE_RE = re.compile(r"^>? *(\d+) \||^ *\| +\^[ ^~]*(\S.*)$", re.M)
+_RUBY_LINE_RE = re.compile(r"^>? *(\d+) \||^ *\| +\^[ ^~]*([^\s^~].*)$", re.M)
 
 
 def _script_errors(language: str, exe: str, text: str) -> list[tuple[int, str]]:
