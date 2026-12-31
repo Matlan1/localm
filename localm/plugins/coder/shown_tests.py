@@ -41,9 +41,13 @@ _ONE_TEST = re.compile("|".join((
     r"^ *--- (?P<go_end>PASS|SKIP|FAIL): (?P<go>\S+)(?: \(.*\))?$",
     r"^  (?P<dotnet_end>Passed|Skipped|Failed) (?P<dotnet>\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]$",
     r"^(?!> )(?P<gradle>\S[^>]* > .*\S) (?P<gradle_end>PASSED|SKIPPED|FAILED)$",
+    r"^(?P<minitest>(?>\S.*?#test_)(?:(?! = ).)*+) = [\d.]+ s = (?P<minitest_end>[.SFE])$",
     r"^\s*(?P<node_end>\u2714|\ufe63) (?P<node>.+?)(?: \([\d.]+ms\))?(?: # (?:SKIP|TODO).*)?$")))
 _NO_GO_TEST = re.compile(r"^(?:\?|ok) +\t(\S+)\t.*\[no test(?: files|s to run)\]$")
 _NOT_LISTED = re.compile(r"\b[1-9]\d* (?:deselected|xfailed|xpassed)\b")
+# Pest's line for a class, and for each of its tests.
+_PEST_CLASS = re.compile(r"^ +(?:PASS|FAIL|WARN) +([\w\\]+)(?: - .*)?$")
+_PEST_TEST = re.compile(r"^ +([\u2713\u2a2f\u2193!-]) (\S(?:(?! {2}).)*+)(?: {2,}[\d.]+s)?$")
 _ENDED_WELL = ("PASS", "ok", "OK", "FLAKY", "Passed", "\u2714")
 _LEFT_OUT = ("SKIP", "skipped", "ignored", "Skipped", "Not Run (Disabled)", "\ufe63")
 
@@ -54,14 +58,14 @@ _TOTAL = re.compile(
     r"|^test result: |^ +Summary \[|^\d+% tests passed\b|^(?:Ok|Fail|Skipped|Timeout): +\d+ *$"
     r"|^(?:\[\w+\] )?Tests run: \d+, (?!.*Time elapsed)|^\S+!\s+[-:] +\S+: +\d+, "      # Maven, .NET
     r"|^\d+ tests? completed, |^Tests: +\d+|^ +Tests +\d+ |^ +\d+ (?:passing|failing|pending)\b"
-    r"|^\d+ examples?, |^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
+    r"|^\d+ examples?, |^\d+ (?:runs|tests), \d+ assertions, |^ +Tests: +\d+ (?!.*\btotal\b)|^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
 # Further lines about the same run.
 _SAME_PART = re.compile(r"^(?:OK|FAILED) \(.*=|^(?:Fail|Skipped|Timeout): |^ +\d+ (?:failing|pending)\b|^(?:\u2139|#) (?:fail|skipped|todo) ")
-_ALL = re.compile(r"^OK \((\d+) tests?, |\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed),|^Tests: (\d+), Assertions")
+_ALL = re.compile(r"^OK \((\d+) tests?, |\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed|runs|tests(?=, \d+ assertions)),|^Tests: (\d+), Assertions")
 _WORDS = {
     "red": "failed|failing|failures?|errors?|fail|timeout",
     "green": "passed|passing|pass|ok|xfailed|xpassed",
-    "left": "skipped|ignored|pending|todo"}
+    "left": "skipped|ignored|pendings?|todos?|skips|omissions|incomplete"}
 _NUMBERS = {
     what: re.compile(rf"(?<![\w.])(\d+) +(?:tests? +)?(?:{words})\b|(?<![\w])(?:{words})(?:[:=] *| )(\d+)\b", re.IGNORECASE)
     for what, words in _WORDS.items()}
@@ -70,7 +74,7 @@ _NUMBERS = {
 def shown_tests(text: str) -> Shown:
     """Read the output *text* of a test run."""
     passed, skipped, failed = set(), set(), set()
-    sums, counted, listed, hidden, parts = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0
+    sums, counted, listed, hidden, parts, pest = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0, ""
     for line in _ANSI.sub("", text or "").splitlines():
         line = line.rstrip()
         if len(line) > _LINE_MAX:
@@ -78,10 +82,18 @@ def shown_tests(text: str) -> Shown:
         if found := _PYTEST_END.search(line) and _PYTEST_TEST.match(line) or _ONE_TEST.match(line):
             said = {key: value for key, value in found.groupdict().items() if value is not None}
             end = next(value for key, value in said.items() if key.endswith("_end"))
+            end = {".": "ok", "S": "skipped"}.get(end, end)
             name = _name(next(value for key, value in said.items() if not key.endswith("_end")))
             listed += 1
             name = re.sub(r"(?<=\S) <- \S.*", "", name)          # pytest -vv: where an inherited test stands
             (passed if end.startswith(_ENDED_WELL) else skipped if end.startswith(_LEFT_OUT) else failed).add(name)
+        elif found := _PEST_CLASS.match(line):
+            pest = found[1]
+        elif pest and (found := _PEST_TEST.match(line)):
+            left = found[1] in "\u2193-"
+            name = _name(f"{pest} > {found[2].rpartition(' \u2192 ')[0] or found[2] if left else found[2]}")
+            listed += 1
+            (skipped if left else failed if found[1] == "\u2a2f" else passed).add(name)
         elif _TOTAL.match(line):
             line = line.replace("expected failures=", "expected=")
             hidden = hidden or bool(_NOT_LISTED.search(line))

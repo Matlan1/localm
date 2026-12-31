@@ -55,7 +55,7 @@ class TestTool:
     maps each runner it starts to the function (``testpicks.py``) that turns the names of tests, as this runner prints them,
     into its arguments. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
     with ``names_tests`` its output names each test, or holds the lines of the tests alone;
-    with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
+    with ``hides_passed`` it does not say which tests passed; one that ``counts`` ends every run in which a test ran with its numbers. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
     when the tool takes no test's name as a bare word. ``without`` gives the
     reason for each point the entry leaves empty."""
@@ -73,6 +73,7 @@ class TestTool:
     offline_env: tuple[tuple[str, str], ...] = ()
     names_tests: str = ""
     hides_passed: bool = False
+    counts: bool = False
     picks: str = ""
     value_options: Optional[frozenset[str]] = None
     without: Mapping[str, str] = field(default_factory=dict)

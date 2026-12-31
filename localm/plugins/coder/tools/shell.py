@@ -542,7 +542,8 @@ def tool_run_shell(
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
     if is_test_command(command):
-        state, why = read_failed(command, combined) if rc else read_run(command, combined, entered_folder(command, cwd)[0])
+        folder = entered_folder(command, cwd)[0]
+        state, why = read_failed(command, combined, project=folder) if rc else read_run(command, combined, folder)
     said = _said(state, why)
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
@@ -1557,7 +1558,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
         return ToolResult.error(f"{plan.runner} does not take this path. " + (
             "To run part of the tests, give a target of the Makefile as extra_args." if plan.runner == "make" else
             "To run part of the tests, name them with tests= and leave path out."))
-    from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, english_env, narrows, read_failed, read_run, test_program
+    from ..testresults import FAILED, NONE, NOT_BUILT, RAN, STOPPED, UNSURE, english_env, narrows, read_failed, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
     env = {**(os.environ if env is None else env), **variables} if variables else env
@@ -1625,9 +1626,9 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT, STOPPED) else "",
         test_output="\n\n".join(outputs),
-        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT) else []), *outputs]),
+        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT, STOPPED) else []), *outputs]),
         **({"outcome": CALL_FAILED, "why": because("build_failed")} if building
            else _test_facts(state if state == NOT_BUILT else status, "\n\n".join(outputs), code)),
     )
@@ -1640,16 +1641,16 @@ _LOOK_AGAIN = " Read the output, and run the tests another way."
 def _failed_status(state: str, why: str, code: Optional[int]) -> str:
     """The status of a test run that ended with the exit *code*, for what
     ``testresults.read_failed`` says about it."""
-    from ..testresults import NONE, NOT_BUILT
-    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})"}.get(state, f"failed (exit {code})")
+    from ..testresults import NONE, NOT_BUILT, STOPPED
+    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})", STOPPED: f"failed ({why})"}.get(state, f"failed (exit {code})")
 
 
 def _said(state: str, why: str) -> str:
     """The sentence about a test run that *state* and its reason *why*
     (``testresults.read_run``, ``read_failed``) say more about than its exit
     code, "" for any other state."""
-    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
-    return {NONE: f"No test ran: {why}.", FAILED: f"Tests failed: {why}.",
+    from ..testresults import FAILED, NONE, NOT_BUILT, STOPPED, UNSURE
+    return {NONE: f"No test ran: {why}.", STOPPED: f"{why[:1].upper()}{why[1:]}.", FAILED: f"Tests failed: {why}.",
             NOT_BUILT: f"{why[:1].upper()}{why[1:]}.",
             UNSURE: f"The exit code is 0, but that does not show that all tests passed: {why}."}.get(state, "")
 
@@ -2053,7 +2054,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             "yarn, pnpm, bun, deno, maven, gradle, dotnet, ctest, meson, make")
 
     from ..testresults import (
-        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_env, test_program,
+        FAILED, NO_SCRIPT, NONE, NOT_BUILT, STOPPED, UNSURE, narrows, read_failed, read_run, test_env, test_program,
     )
     program = test_program(cmd)
     if program == "js" and _js_test_script(cwd) == "" and _runner_label(cmd) != "bun test":
@@ -2161,7 +2162,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         elif state == UNSURE:
             status, note = _UNCLEAR, f"\n<note>{_said(state, why)}{_LOOK_AGAIN}</note>"
     else:
-        state, why = read_failed(cmd, combined)
+        state, why = read_failed(cmd, combined, project=cwd)
         status = _failed_status(state, why, result.returncode)
     return ToolResult(
         ok=ok,
@@ -2171,8 +2172,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT, STOPPED) else "",
         test_output=combined,
-        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT) else shown,
+        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT, STOPPED) else shown,
         **_test_facts(state if state == NOT_BUILT else status, combined, result.returncode),
     )

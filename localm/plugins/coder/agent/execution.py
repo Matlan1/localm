@@ -47,7 +47,7 @@ from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
 from ..said_paths import telling, told, told_result
-from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
+from ..testresults import FAILED, NONE, NOT_BUILT, RAN, STOPPED, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
     only_tests, runner_call, shows_failure, unknown_run, verdict)
@@ -263,6 +263,8 @@ def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     if result.tests_state == NOT_BUILT and tool != "run_tests":
         part = "a part of " if (result.shown or "").startswith("A part") else ""
         return {"state": "failed", "detail": f"{part}the code does not compile"}
+    if result.tests_state == STOPPED:
+        return {"state": "failed", "detail": "an error stopped it before a test ran"}
     if result.tests_state == UNSURE:
         return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":

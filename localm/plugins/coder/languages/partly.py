@@ -21,7 +21,7 @@ PHP = Language(
     lexer=Lexer(line_comments=("//", "#"), squote="string", bail=re.compile(r"\?>|<<<")),
     outline=(("class", rf"^(\s*)(?:(?:abstract|final)\s+)?(?:class|interface|trait|enum)\s+({IDENT})"),
              ("function", rf"^(\s*)(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?({IDENT})")),
-    test_tools=("phpunit",), without=_EMPTY,
+    test_tools=("pest", "phpunit", "composer"), without=_EMPTY,
 )
 
 _RUBY_FILES = (".rb", ".rake", ".gemspec")
@@ -36,7 +36,7 @@ RUBY = Language(
     grammar="ruby",
     outline=(("class", rf"^(\s*)(?:class|module)\s+({IDENT}(?:::{IDENT})*)"),
              ("function", rf"^(\s*)def\s+(?:self\.)?({IDENT}[?!=]?)")),
-    test_tools=("rspec",), without={**_EMPTY, "lexer": _NOT_YET},
+    test_tools=("rspec", "minitest"), without={**_EMPTY, "lexer": _NOT_YET},
 )
 
 SWIFT = Language(

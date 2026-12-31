@@ -30,7 +30,7 @@ NOT_FETCHED = re.compile(
     r"|\bNETSDK10(?:04|05|47|64)\b|\bENOTCACHED\b|Network access disabled by the environment|npx canceled due to missing packages"
     r"|; GOTOOLCHAIN=local\)|^error: toolchain '.*' is not installed|No matching distribution found for |network was disabled"
     r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency (?:(?!ERROR: Dependency ).)* not found"
-    r"|missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
+    r"|\(Bundler::GemNotFound\)|can't find (?:gem|executable) \S+|^Could not open input file: |missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
 
 # The lines with which a compiler, an interpreter or a build tool places an error in FILE.
 _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Za-z]:)?(?=\S)[^:\n(\"'`]{1,400}?\.\w+)"), re.M) for line in (
@@ -47,6 +47,9 @@ _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Z
     r"^(?:\[\w+\] )*(?:.{0,200}(?:Non-parseable|Malformed|Non-readable) POM |error: failed to parse manifest at `"
     r"|(?:Build|Settings) file '|CMake Error at |\[ERROR\] +The project \S+ \()FILE(?![\w./\\-])",
     r"^ImportError while loading conftest 'FILE'", r"^ ?Exception during run: \w*Error\b.*\n(?: +at .*(?:node:|node_modules).*\n)* +at (?:.* \()?FILE:\d+:\d+",
+    r"^FILE:\d+: (?:syntax error|[^(\n]*\(SyntaxError\))", r"in [`'][^`'\n]*[`']: --> FILE$", r"^FILE:\d+:in [`'].*\(\w*(?:Error|Exception)\)$",  # Ruby
+    r"^(?:An error occurred while loading|While loading) FILE(?:\.(?: -|$)| a `)",
+    r"^(?:PHP )?(?:Parse|Fatal) error: .* in FILE(?: on line |:)\d+", r"^Message: .*\nLocation: FILE:\d+$", r"^  at FILE:\d+\n(?: +(?:\u279c +)?\d+\u2595.*\n?)",  # PHP
     r"^error: .{0,300}\bconfig.{0,300}?FILE(?![\w./\\-])", r"^npm (?:error|ERR!) code EJSONPARSE\nnpm (?:error|ERR!) path FILE$"))
 _NO_PLACE = re.compile(r"^(?:CSC|FSC|VBC) : error [A-Z]+\d+: |undefined reference to |unresolved external symbol |multiple definition of "
                        r"|Undefined symbols for |duplicate symbol ", re.M)
@@ -235,7 +238,24 @@ def _broken(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Ite
         return False
     if missing := _NO_MODULE.search(text):
         return _own_module(missing.group(1), cwd, root)
+    if _NO_FILE.search(text):
+        return not not_in_project(text, root)
     return bool(_NO_PLACE.search(text) or places(text, cwd, root, known, changed))
+
+
+# A file or package that Ruby code asks for and that is not there.
+_NO_FILE = re.compile(r"cannot load such file -- (?P<name>\S+)")
+
+
+def not_in_project(text: str, cwd: Path) -> str:
+    """The package that Ruby code asks for in the output *text* and that is not there, "" for a file of the project *cwd*."""
+    found = _NO_FILE.search(text)
+    name = found.group("name") if found else ""
+    if not name or re.match(r"\.|/|[A-Za-z]:", name) or any(
+            (near_path(cwd) / folder / part).exists() for folder in ("", "lib", "app", "test", "spec")
+            for part in (name.partition("/")[0], f"{name.partition('/')[0]}.rb")):
+        return ""
+    return name
 
 
 def _own_module(name: str, cwd: Path, root: Path) -> bool:
