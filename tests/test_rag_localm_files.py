@@ -188,6 +188,36 @@ def test_a_text_stays_with_the_key_whose_file_was_read(home):
     assert _found("m", bob) == {"palladium", "osmium"} and _found("m", alice) == {"palladium"}
 
 
+def test_a_file_that_changes_hands_while_it_is_read_is_nobodys(home, monkeypatch):
+    from localm.rag._store import indexing
+    alice, bob = _key(["rag", "image"]), _key(["rag", "image"])
+    _galleries(home, a=alice)
+    real = indexing.extract_text
+
+    def read(path, *a, **kw):
+        text = real(path, *a, **kw)
+        if Path(path).name == "a.png.json":
+            _galleries(home, a=bob, more=bob)
+        return text
+
+    monkeypatch.setattr(indexing, "extract_text", read)
+    _add("m", home, alice)
+    assert _found("m", None) >= {"iridium"}, "it was read"
+    assert _found("m", bob) == {"palladium"}
+
+
+def test_a_picture_read_with_a_model_is_its_makers_too(home):
+    from PIL import Image
+    alice = _key(["rag", "image"])
+    _galleries(home, a=alice)
+    Image.new("RGB", (8, 8)).save(home / "gui_images" / "a.png")
+    Collection("m").add_paths([home], policy=_policy(home, owner=True),
+                              describe_image_fn=lambda *_a, **_kw: "A photo of vanadium.")
+    (home / "gui_images" / "a.png").unlink()
+    _galleries(home)
+    assert "a.png" in _listed("m", alice) and "vanadium" in _found("m", alice)
+
+
 def test_a_revoked_key_finds_nothing_of_it(home):
     made = auth.create_key("k", ["rag", "image"])
     media = auth.key_hash_of(made["id"])

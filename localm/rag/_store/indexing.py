@@ -10,7 +10,7 @@ from collections import namedtuple
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from localm.debuglog import logger as _log
 from localm.models_folder import data_file_owners
@@ -53,9 +53,16 @@ _HASH_BLOCK = 1 << 20
 
 # A file read with a model, before the collection locks are taken: its size,
 # mtime_ns and content hash when read, and its text or the ExtractError reading
-# it raised (None when it needed no reading: unchanged, or tried before), and
-# the ``ArchiveKeys`` an archive was read with.
-_Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys", defaults=(None,))
+# it raised (None when it needed no reading: unchanged, or tried before), the
+# ``ArchiveKeys`` an archive was read with, and whose it was before (``_file_of``).
+_Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys whose", defaults=(None, {}))
+
+
+def _file_of(owners: Any, path: str) -> dict:
+    """The mark of a file of a gallery that a key has made, as *owners* (``data_file_owners``)
+    says now; empty for any other file."""
+    made = owners.maker(owned_parts(path)) if owners is not None else None
+    return {_FILE_OF: made} if made else {}
 
 
 def _brought_by(entry: dict) -> dict:
@@ -451,11 +458,6 @@ class _CollectionIndexing(_CollectionLeftOut):
         # before the expand, so an add that finds no indexable file still records
         # the folder.
         owner = by_owner(policy)
-
-        def file_of(path: str) -> dict:
-            made = owners.maker(owned_parts(path)) if owners is not None else None
-            return {_FILE_OF: made} if made else {}
-
         keys = KeyRun(self, owner, key_files, named)
         keys.limited_to = sender if limited else None
         roots_changed = self._record_roots(paths, keys)
@@ -543,6 +545,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             # unchanged mtime is re-indexed, and a touched file with the same
             # content is skipped. Legacy entries lacking "hash" compare unequal
             # and self-heal on the next add.
+            whose = ready.whose if ready is not None else _file_of(owners, key)
             try:
                 digest = ready.digest if ready is not None else _sha256_file(f)
             except OSError as e:
@@ -557,7 +560,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
-                if (whose := file_of(key)) and known.get(_FILE_OF) != whose[_FILE_OF]:
+                if whose and whose == _file_of(owners, key) and known.get(_FILE_OF) != whose[_FILE_OF]:
                     known.update(whose)
                     meta_dirty = True
                 skipped += 1
@@ -626,7 +629,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
-                **_brought_by(known if known else {_BY: sender, _LIMITED: limited}), **file_of(key),
+                **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
+                **(whose if whose == _file_of(owners, key) else {}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
@@ -742,8 +746,10 @@ class _CollectionIndexing(_CollectionLeftOut):
         transcribe = _checked(transcribe_audio_fn, say)
         docs = self._meta.get("docs") or {}
         ready: dict = {}
+        owners = data_file_owners()
         for n, f in enumerate(todo, 1):
             key = str(f)
+            whose = _file_of(owners, key)
             try:
                 stat = f.stat()
                 if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:
@@ -766,7 +772,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                     key, f.name, digest, None, only, f.read_bytes,
                     lambda choice, data, f=f: _extract(f, data, choice, describe,
                                                        transcribe, say))
-            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome, choice)
+            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome, choice, whose)
         return ready
 
     def _prepare_model_uploads(self, uploads: list, *, describe_image_fn=None,

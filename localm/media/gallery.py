@@ -350,8 +350,8 @@ def _owner_in(media_kind: str, name: str, entries: dict) -> Optional[str]:
 
 
 class DataFileOwners:
-    """Whose the files of the data folder are, as it is when they are first asked about: each
-    list is read once. A file is named by its parts below the data folder
+    """Whose the files of the data folder are: the keys are read once, the list of a gallery
+    again only when it was changed. A file is named by its parts below the data folder
     (``models_folder.data_parts``)."""
 
     def __init__(self) -> None:
@@ -387,13 +387,18 @@ class DataFileOwners:
                 paths.MUSIC_DIR_NAME: "music"}.get(parts[0]) if len(parts) == 2 else None
         if kind is None:
             return None
-        if kind not in self._made:
+        try:
+            st = os.stat(_index_path(kind))
+            now = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            now = None
+        if kind not in self._made or self._made[kind][0] != now:
             try:
                 with _LOCK:
-                    self._made[kind] = _read_effective(kind)
+                    self._made[kind] = now, _read_effective(kind)
             except GalleryIndexUnreadable:
-                self._made[kind] = {}
-        return _owner_in(kind, parts[1], self._made[kind])
+                self._made[kind] = now, {}
+        return _owner_in(kind, parts[1], self._made[kind][1])
 
 
 def rename_owner(media_kind: str, old_name: str, new_name: str) -> Optional[str]:
