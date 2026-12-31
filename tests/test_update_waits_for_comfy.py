@@ -49,11 +49,13 @@ def test_a_waiting_caller_says_so_once_and_takes_the_lock_when_it_is_free(other,
 
 
 def test_preparing_an_update_waits_and_then_goes_on(other, tmp_path, monkeypatch):
+    from localm import updater_components as uc
     from localm.cli import update_prepare
     from localm.media import managed_comfy_update as upd
     from localm.update_mechanism import job, steps
     monkeypatch.setattr(upd, "prepare", lambda *a, **k: upd.Prepared("t", "p"))
     monkeypatch.setattr(upd, "package_indexes", lambda: [])
+    monkeypatch.setattr(uc, "plan_comfy", lambda tree: {"update": True})
     monkeypatch.setattr(mc, "why_managed_comfy_is_unsettled", lambda s: None)
     monkeypatch.setattr(steps, "sweep", lambda f: None)
     monkeypatch.setattr(job, "own_part", lambda *a: None)
@@ -66,6 +68,22 @@ def test_preparing_an_update_waits_and_then_goes_on(other, tmp_path, monkeypatch
 
     done = update_prepare._prepare_comfyui(tmp_path, "u", {"label": "ComfyUI"}, say)
     assert said == [LINE] and done["kind"] == "comfyui"
+
+
+def test_after_the_wait_a_comfyui_that_was_removed_is_left_alone(other, tmp_path, monkeypatch):
+    from localm.cli import update_prepare
+    from localm.media import managed_comfy_update as upd
+
+    def never(*_a, **_kw):
+        raise AssertionError("ComfyUI was prepared although it is gone")
+
+    monkeypatch.setattr(upd, "prepare", never)
+
+    done = update_prepare._prepare_comfyui(
+        tmp_path, "u", {"label": "ComfyUI"}, lambda _t: other.release())
+
+    assert done is None
+    assert mc._held_lock is None
 
 
 def test_the_update_window_shows_the_waiting_line():

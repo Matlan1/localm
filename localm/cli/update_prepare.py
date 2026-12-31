@@ -72,7 +72,9 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
             if part:
                 out["parts"].append(part)
     if plans["comfyui"]["update"]:
-        out["parts"].append(_prepare_comfyui(root, update_id, plans["comfyui"], say))
+        part = _prepare_comfyui(root, update_id, plans["comfyui"], say)
+        if part:
+            out["parts"].append(part)
     note = _prepare_browser(root, update_id, say)
     if note:
         out["notes"].append(note)
@@ -279,17 +281,27 @@ def _command(name: str, item: str) -> str:
             else "localm setup-music --force")
 
 
-def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
+def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> Optional[dict]:
     from localm.media import managed_comfy as mc
     from localm.media import managed_comfy_update as mcu
     from localm.update_mechanism import job, steps
     folder = mc.managed_comfy_paths().root
+    waited: list = []
+
+    def wait_begins() -> None:
+        waited.append(True)
+        say("Waiting for another ComfyUI update or removal to finish...")
+
     # The update is stopped by ending this process (applier._end_preparing).
-    acquired, busy = mc._acquire_update_lock(
-        "update", lambda: say("Waiting for another ComfyUI update or removal to finish..."))
+    acquired, busy = mc._acquire_update_lock("update", wait_begins)
     if not acquired:
         raise PrepareFailed(str(busy))
     try:
+        if waited:
+            # The other job may have updated or removed ComfyUI.
+            from localm import updater_components as uc
+            if not uc.plan_comfy(Path(__file__).resolve().parents[2])["update"]:
+                return None
         why = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
         if why:
             raise PrepareFailed(f"the managed ComfyUI cannot be updated now: {why}")
