@@ -1752,7 +1752,8 @@ def comfy_port_held_message(api_url: str, holder: dict, *,
         f"Port {holder['port']} at {api_url} is held by {who}, which accepts "
         "connections but does not answer as ComfyUI (a ComfyUI that hung after "
         f"a GPU crash looks like this). {started}: end that process yourself, or "
-        "point localm at another port with FLUX_API_URL.", public)
+        "point localm at another port: enter its address as \"ComfyUI API URL\" in "
+        "Settings > Media.", public)
 
 
 # ---------------------------------------------------------------------------
@@ -2734,8 +2735,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             "launch-comfyui.bat, or the stock comfyui.bat / run.bat).\n"
             "To name a specific launcher instead of auto-detecting:\n"
             '  localm config comfy_launch_cmd "<path>\\launch-comfyui.bat"\n'
-            "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or "
-            "set the FLUX_API_URL environment variable if it runs elsewhere.",
+            "Or start ComfyUI yourself first (default http://127.0.0.1:8188); if it "
+            "runs elsewhere, enter its address as \"ComfyUI API URL\" in Settings > Media.",
             "noStart", api_url, folder=str(workdir or ""), no_file=bool(workdir),
             starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 

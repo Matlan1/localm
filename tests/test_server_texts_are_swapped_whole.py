@@ -17,7 +17,7 @@ WHOLE = {f"remedy.{name}" for name in (
     "projectorWhich removeOther noProjector nothingToSync goneDocs searchAnew nothingAdded coderNoServer videoModel serverKey "
     "serverStopped stopJob trustProject noCollections turnsUsed packagesHere ownBuild nothingSynced comfyNoVersion").split()}
 WHOLE |= {f"said.{name}" for name in (
-    "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder whisperMissing lessonsKept noInstaller "
+    "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder comfyYourself whisperMissing lessonsKept noInstaller "
     "needsFile musicSlow comfyDeps nameTaken orSha shaOther shaMany shaWrong alreadyThere starterChanged janInPlace builtInOnly "
     "notTrusted notTrustedTool projectProgram notesLink projectAsks projectWhole projectNumber projectNearest projectNoTool projectNoList "
     "projectUnreadable customLong gitPrograms languageUnknown versionOther noAddOn").split()}
