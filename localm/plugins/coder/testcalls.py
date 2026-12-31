@@ -796,12 +796,18 @@ def _printed_lines(text: str) -> list[str]:
             if line.strip() and line.strip() != "STDERR:"]
 
 
+# What pytest prints at exit 4 when one of its own options cannot be used as written.
+_PYTEST_OPTION = re.compile(
+    r"^ERROR: (?:usage: |Wrong expression passed to |Keyword expressions do not |Unknown marker\(s\) in '-m' "
+    r"|-o/--override-ini expects |--?[\w-]+ must be a (?:filename|directory), given: |.*\. Check your '-)", re.MULTILINE)
+
+
 def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     """True when *text* holds the message with which *call*'s own runner, the
     program that starts it in ``call.part`` or the shell reports that no test was
     started."""
-    if call.runner == "pytest" and (code == "5" or code == "4" and re.search(
-            r"^ERROR: (?:usage: |(?:file or directory )?not found: )", text, re.MULTILINE)):
+    if call.runner == "pytest" and (code == "5" or code == "4" and (_PYTEST_OPTION.search(text) or re.search(
+            r"^ERROR: (?:file or directory )?not found: ", text, re.MULTILINE))):
         return "INTERNALERROR" not in text
     if call.runner in ("unittest", "pytest") and code == "5":
         return True
@@ -866,6 +872,8 @@ def not_begun(call: RunnerCall, text: str) -> str:
     text = _ANSI.sub("", text or "")
     if all_skipped(text):
         return reason("skipped")
+    if call.runner == "pytest" and _PYTEST_OPTION.search(text):
+        return reason("command")
     if re.search(r"^(?:=*\s*no tests ran in |NO TESTS RAN)", text, re.MULTILINE):
         return reason("none")
     if re.search(r"No module named |not found|not recognized|Failed to spawn|"
