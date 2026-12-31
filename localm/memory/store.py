@@ -2013,7 +2013,7 @@ class MemoryStore:
             if live is None:
                 snapshot.last_used = time.time()  # prune evicts by the time of the last use
                 self._records.append(snapshot)    # EVICTED: re-add as a live record
-                record = live = snapshot
+                record, all_kept = snapshot, True
             else:
                 # SUPERSEDED: revert in place. What it said until now becomes an earlier
                 # wording; a long text, or one there is no room for, goes to the archive.
@@ -2024,13 +2024,14 @@ class MemoryStore:
                         raise MemoryFileInUse
                     live.text = snapshot.text
                 live.created, live.updated, live.last_used = snapshot.created, now, now
-                wordings.adopt(live, snapshot)
+                all_kept = wordings.adopt(live, snapshot)
                 record = live
             self._drop_vector(record.id)
             self._put_vector(record, embed_fn)
             self._save()
             try:
-                self._drop_forgotten(entry)
+                if all_kept:
+                    self._drop_forgotten(entry)
             except OSError as e:
                 # The restore/revert above already succeeded and is persisted; only
                 # the archive-trim cleanup failed, so it must NOT surface as a

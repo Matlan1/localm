@@ -743,7 +743,7 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
     gone, long by now, split by "Both are true", or has no room) is a fact of its own."""
     target = next((r for r in records if r.id == step.target), None)
     if step.kind in ("changed", "below"):
-        if same_words(target.text if target else step.before, step.text):
+        if says_the_same(target.text if target else step.before, step.text):
             step = step._replace(kind="same")
         elif target is None or len(target.text) > SHORT_TEXT_LEN:
             pass

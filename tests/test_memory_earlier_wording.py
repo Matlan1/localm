@@ -42,10 +42,10 @@ def _add(home, text, *past, source="synth", **more) -> MemoryRecord:
     return _open(home).add(fact)
 
 
-def _learn(home, said, decision="UPDATE", sure=0.9, during=None, **more):
+def _learn(home, new, decision="UPDATE", sure=0.9, during=None, **more):
     def complete(prompt):
         if "CANDIDATE:" not in prompt:
-            return json.dumps({"facts": [{"fact": said, "confidence": 0.9}]})
+            return json.dumps({"facts": [{"fact": new, "confidence": 0.9}]})
         if during:
             during()
         return json.dumps({"decision": decision, "confidence": sure})

@@ -48,7 +48,7 @@ PAIRS = [
     ("Der Nutzer war früher Bäcker", "Der Nutzer war Bäcker", False),
     ("Anna liebt Tarek", "Tarek liebt Anna", False),
     # French
-    ("L'utilisateur habite à Lyon avec son chat", "L'utilisateur habite à Lyon", True),
+    ("L'utilisateur habite à Lyon avec un chat gris", "L'utilisateur habite à Lyon", True),
     ("L'utilisateur ne mange plus de viande", "L'utilisateur mange de la viande", False),
     ("L'utilisateur n'aime pas le café", "L'utilisateur aime le café", False),
     ("L'utilisateur habite à Lyon", "L'utilisateur habite à Lille", False),
