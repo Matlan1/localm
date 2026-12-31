@@ -88,7 +88,7 @@ def test_installed_packages_are_no_files_of_the_project(project):
     root = project.put({**_PEST, "vendor/a/b/tests/XTest.php": "<?php\n", "vendor/bundle/x/a_spec.rb": "", "go/vendor/y/y.go": ""})
     assert _test_files(root) == ["tests/CalcTest.php"]
     assert not [file for file in files_state(root) if file.startswith("vendor/")] and "go/vendor/y/y.go" in files_state(root)
-    assert not [file for file in _find_files(root).files if file.startswith("vendor/")]
+    assert not [file for file in _find_files(root, 1000, None).files if file.startswith("vendor/")]
     assert languages.holds_packages(root / "vendor/bundle") and not languages.holds_packages(root / "go/vendor")
 
 
@@ -101,8 +101,7 @@ def test_an_error_in_an_installed_package_is_no_broken_code_of_the_project(proje
 
 # --- starting ---------------------------------------------------------------
 
-_LOAD = ["-Itest", "-Ilib"]
-_ALL = [*_LOAD, "-e", php_ruby._ALL_FILES, "--"]
+_FILES = php_ruby._FILES
 _STARTS = {
     "phpunit": (_UNIT, {}, ["/bin/php", "vendor/bin/phpunit"]),
     "phpunit without settings": ({k: v for k, v in _UNIT.items() if k != "phpunit.xml"}, {}, ["/bin/php", "vendor/bin/phpunit", "tests"]),
@@ -117,19 +116,19 @@ _STARTS = {
     "rspec": (_GEM, {}, ["/bin/ruby", _START, "rspec-core", "rspec"]),
     "rspec without a Gemfile": ({k: v for k, v in _GEM.items() if k != "Gemfile"}, {}, ["/bin/ruby", "-S", "rspec"]),
     "rspec file": (_GEM, {"path": "spec/calc_spec.rb"}, ["/bin/ruby", _START, "rspec-core", "rspec", "spec/calc_spec.rb"]),
-    "minitest": (_PLAIN, {}, ["/bin/ruby", *_ALL, "test"]),
-    "minitest file": ({**_PLAIN, "Gemfile": ""}, {"path": "test/calc_test.rb"}, ["/bin/ruby", "-rbundler/setup", *_LOAD, "test/calc_test.rb"]),
-    "minitest folder": (_PLAIN, {"path": "test"}, ["/bin/ruby", *_ALL, "test"]),
+    "minitest": (_PLAIN, {}, ["/bin/ruby", _FILES, "test"]),
+    "minitest file": ({**_PLAIN, "Gemfile": ""}, {"path": "test/calc_test.rb"}, ["/bin/ruby", "-rbundler/setup", _FILES, "test/calc_test.rb"]),
+    "minitest folder": (_PLAIN, {"path": "test"}, ["/bin/ruby", _FILES, "test"]),
     "rake": ({**_PLAIN, "Rakefile": _RAKE}, {}, ["/bin/ruby", "-S", "rake", "test"]),
     "rake with a Gemfile": ({**_PLAIN, "Rakefile": _RAKE, "Gemfile": ""}, {}, ["/bin/ruby", _START, "rake", "rake", "test"]),
     "rake word": ({**_PLAIN, "Rakefile": _RAKE}, {"extra_args": "TEST=test/calc_test.rb"}, ["/bin/ruby", "-S", "rake", "test", "TEST=test/calc_test.rb"]),
-    "no option for rake": ({**_PLAIN, "Rakefile": _RAKE}, {"extra_args": "-n test_adds"}, ["/bin/ruby", *_ALL, "test", "-n", "test_adds"]),
-    "rakefile without tests": ({**_PLAIN, "Rakefile": "task :build do\nend\n"}, {}, ["/bin/ruby", *_ALL, "test"]),
+    "no option for rake": ({**_PLAIN, "Rakefile": _RAKE}, {"extra_args": "-n test_adds"}, ["/bin/ruby", _FILES, "test", "-n", "test_adds"]),
+    "rakefile without tests": ({**_PLAIN, "Rakefile": "task :build do\nend\n"}, {}, ["/bin/ruby", _FILES, "test"]),
     "rails": (_RAILS, {}, ["/bin/ruby", "bin/rails", "test"]),
     "rails folder": (_RAILS, {"path": "test/models"}, ["/bin/ruby", "bin/rails", "test", "test/models"]),
-    "both, the folder decides": (_BOTH, {"path": "test"}, ["/bin/ruby", "-rbundler/setup", *_ALL, "test"]),
-    "both, the file decides": (_BOTH, {"path": "test/calc_test.rb"}, ["/bin/ruby", "-rbundler/setup", *_LOAD, "test/calc_test.rb"]),
-    "both by name": (_BOTH, {"runner": "minitest"}, ["/bin/ruby", "-rbundler/setup", *_ALL, "test"]),
+    "both, the folder decides": (_BOTH, {"path": "test"}, ["/bin/ruby", "-rbundler/setup", _FILES, "test"]),
+    "both, the file decides": (_BOTH, {"path": "test/calc_test.rb"}, ["/bin/ruby", "-rbundler/setup", _FILES, "test/calc_test.rb"]),
+    "both by name": (_BOTH, {"runner": "minitest"}, ["/bin/ruby", "-rbundler/setup", _FILES, "test"]),
 }
 
 
@@ -284,7 +283,7 @@ def test_each_file_runs_with_its_own_tool(project):
     root = project.put(_BOTH)
     project.output = "1 example, 0 failures\n"
     run_session_tests(root, ["spec/calc_spec.rb", "test/calc_test.rb"])
-    assert [argv[1:3] for argv in project.started] == [[_START, "rspec-core"], ["-rbundler/setup", "-Itest"]] and project.started[1][-1] == "--verbose"
+    assert [argv[1:3] for argv in project.started] == [[_START, "rspec-core"], ["-rbundler/setup", _FILES]] and project.started[1][-1] == "--verbose"
     assert [(project_checks.check_name(command), own) for command, own in runners_of(root)] == [("rspec", ""), ("minitest", "")]
 
 
@@ -310,14 +309,14 @@ def test_a_change_of_these_files_outdates_a_run(project, name):
 def test_a_run_of_rspec_does_not_cover_a_file_of_minitest(project):
     root = project.put(_BOTH)
     tests = SessionTests(root)
-    tests.record("run_tests", {}, {"runner": "rspec", "state": "passed"}, "1 example, 0 failures\n")
+    tests.record("run_tests", {}, {"state": "passed", "detail": ""}, "<runner>rspec</runner>\n1 example, 0 failures\n")
     [run] = tests.runs.values()
     assert run.reaches(root / "spec/calc_spec.rb") and not run.reaches(root / "test/calc_test.rb")
 
 
 # --- what the person sees ---------------------------------------------------
 
-@pytest.mark.parametrize("files, name", [(_PEST, "pest"), (_UNIT, "phpunit"), (_GEM, "rspec"), (_PLAIN, "minitest"), (_RAILS, "rails test"),
+@pytest.mark.parametrize("files, name", [(_PEST, "pest"), ({**_PEST, "artisan": "", "bootstrap/cache/config.php": "<?php\n"}, "pest"), (_UNIT, "phpunit"), (_GEM, "rspec"), (_PLAIN, "minitest"), (_RAILS, "rails test"),
                                          ({**_PLAIN, "Rakefile": _RAKE}, "rake test"), ({"composer.json": '{"scripts": {"test": "x"}}'}, "composer test")])
 def test_the_question_names_the_test_tool(project, files, name):
     assert project_checks.check_name(verify.detect_verify_command(project.put(files))) == name
@@ -340,5 +339,6 @@ def test_a_program_of_these_languages_is_a_runtime():
 
 def test_the_start_file_is_known_as_the_program_it_starts():
     from localm.plugins.coder.testresults import test_program
+    assert test_program(["ruby", "-rbundler/setup", _FILES, "test"]) == "minitest" == test_program(["ruby", _FILES, "test/a_test.rb", "--verbose"])
     assert test_program(["ruby", _START, "rspec-core", "rspec"]) == "rspec" and test_program(["ruby", _START, "rake", "rake", "test"]) == "minitest"
     assert json.dumps(testrunners.preferred_order(php_ruby.Path("."))).count("rspec") == 1

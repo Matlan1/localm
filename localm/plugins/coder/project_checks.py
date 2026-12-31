@@ -17,6 +17,7 @@ from typing import Optional
 
 from . import languages
 from .testcalls import started
+from .tools.shell import extra_words
 from .hook_trust import (
     TrustStoreUnreadable, checks_answer, checks_sdks, config_key, forget_checks, remember_checks)
 
@@ -97,11 +98,12 @@ def download_refusal(agent, sdks: list[str]) -> str:
 
 
 def check_name(command) -> str:
-    """The text of a str *command*, else a name after the program the list starts."""
+    """The text of a *command* the person wrote, else a name after the program that a list or a command localm found starts."""
     from .hooks import display_safe
-    if isinstance(command, str):
+    from .verify import FoundCommand
+    if isinstance(command, str) and not isinstance(command, FoundCommand):
         return display_safe(command)
-    words = [str(part) for part in command]
+    words = [str(part) for part in (extra_words(command.rpartition(" && ")[2]) if isinstance(command, str) else command)]
     if "-m" in words[:-1]:
         return display_safe(words[words.index("-m") + 1])
     started_by = [str(word) for word in started(words)]

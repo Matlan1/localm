@@ -743,6 +743,8 @@ def _php(text: str) -> tuple[str, str]:
     if re.search(r"^[ \t]*INFO[ \t]+No tests found\.", text, re.M):
         none = none or "Pest found no tests"
     none = none or ("phpunit found no tests" if "No tests executed!" in text else "")
+    if lacks := re.search(r"^Class '?([\w\\]+)'? (?:cannot|could not) be found in ", text, re.M):
+        none = none or f"phpunit found no test class {lacks.group(1)}"
     return (NONE, none) if none else (UNREAD, "")
 
 
