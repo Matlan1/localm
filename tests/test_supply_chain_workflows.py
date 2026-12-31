@@ -107,12 +107,21 @@ def test_release_attest_build_job_never_attests_or_uploads_to_the_release():
 def test_release_attest_attests_every_file_it_attaches():
     steps = _steps(_load("release-attest.yml"), "attest")
     attest = next(s for s in steps if "attest-build-provenance" in s.get("uses", ""))
-    subjects = attest["with"]["subject-path"].split()
+    assert attest["with"] == {"subject-checksums": "out/subjects.sha256"}
+    listing = next(s for s in _steps(_load("release-attest.yml"), "build") if s.get("name") == "List the files to attest")["run"]
     upload = next(s for s in steps if "gh release upload" in s.get("run", ""))["run"]
-    for pattern in ("out/*.tar.gz", "out/*.whl", "out/*.cdx.json"):
-        assert pattern in subjects
-        assert pattern in upload
-    assert "out/*.zip" in subjects
+    for pattern in ("*.tar.gz", "*.whl", "*.cdx.json"):
+        assert f" {pattern}" in listing and f"out/{pattern}" in upload
+    assert 'cat "${RUNNER_TEMP}/files.sha256" "${RUNNER_TEMP}/zip.sha256" > out/subjects.sha256' in listing
+
+
+def test_nothing_of_ours_downloads_a_release_of_localm():
+    """GitHub counts every download of a release file, whoever makes it."""
+    texts = {f: f.read_text(encoding="utf-8") for f in [
+        *(REPO_ROOT / ".github" / "workflows").glob("*.yml"), REPO_ROOT / "scripts" / "real_update.py"]}
+    assert [f.name for f, text in texts.items() if "release download" in text or '"release", "download"' in text] == []
+    zip_step = next(s for s in _steps(_load("release-attest.yml"), "build") if s.get("name") == "Read the checksum of the release zip")
+    assert ".digest" in zip_step["run"]
 
 
 def test_release_attest_attaches_the_provenance_bundle_as_intoto_jsonl():

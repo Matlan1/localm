@@ -13,8 +13,9 @@ build, with its port held while it restarts, so the build's server comes up on a
 update program has to find it there; and the build's server is asked to go back.
 
 The update server is a stand-in on this machine with a certificate made for the run. The
-build is signed with a key made for the run, which the installed copy of the last release is
-told to trust; the way back is the published release with its own signature.
+last release is packed from its tag, the way the build is packed from its commit: the
+published file is not fetched, because GitHub counts that as a download of a user. Both are
+signed with one key made for the run, which the installed copy is told to trust before each step.
 
 Meant for a machine that is thrown away (the job real-update of ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
 openssl, and the packages cryptography, certifi and huggingface-hub.
@@ -102,14 +103,15 @@ def pack(commit: str, target: Path, version: str | None) -> str:
     return version
 
 
-def sign(target: Path) -> str:
-    """Sign *target* with a new key and return the public key."""
+def sign(*targets: Path) -> str:
+    """Sign every one of *targets* with one new key and return the public key."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     key = Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
-        {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
+    for target in targets:
+        save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
+            {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
     return public
 
 
@@ -454,8 +456,11 @@ def main(argv: list[str]) -> int:
         ["gh", "api", f"repos/{repo}/releases/latest"], check=True, capture_output=True, text=True)).stdout)["tag_name"]
     last = tag.lstrip("v")
     old, new = work / "last" / f"localm-{last}.zip", work / "new.zip"
-    fetch(old.name, lambda: subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(old.parent), "--clobber",
-                                            "-p", old.name, "-p", f"{old.name}.sig"], check=True))
+    fetch(f"the tag {tag}", lambda: subprocess.run(
+        ["git", "-C", str(REPO), "fetch", "--depth", "1", f"https://github.com/{repo}", f"refs/tags/{tag}:refs/tags/{tag}"],
+        check=True))
+    if (packed := pack(tag, old, None)) != last:
+        raise Wrong(f"the tag {tag} holds version {packed}")
     root = work / "LocaLM"
     with zipfile.ZipFile(old) as z:
         z.extractall(root)
@@ -473,7 +478,7 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"updated to {version}"
         tell(f"== {step}")
-        public = sign(new)
+        public = sign(new, old)
         trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.update()
@@ -482,6 +487,7 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"back to {last}"
         tell(f"== {step}")
+        trust_key(root, public)
         Updates.version, Updates.build = last, old
         install.update("--to", last)
         nothing_taken_for_the_persons(install)
@@ -498,6 +504,7 @@ def main(argv: list[str]) -> int:
         install.says(port, model)
         step = f"back to {last} the way the page takes"
         tell(f"== {step}")
+        trust_key(root, public)
         Updates.version, Updates.build = last, old
         port = install.by_the_page(port, last, {"version": last}, port_held=False)
         look(install, last, torch)

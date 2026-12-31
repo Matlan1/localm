@@ -129,13 +129,18 @@ jobs:
           print(f"SBOM OK: {len(components)} components")
           PY
 
-      - name: Fetch the release zip
+      # The zip is attested by the checksum GitHub states for it. Fetching the file
+      # would count as a download of a user.
+      - name: Read the checksum of the release zip
         run: |
           set -euo pipefail
           mkdir -p out
           for attempt in 1 2 3 4 5; do
-            if gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}"                 --pattern "localm-*.zip" --dir out/ 2>/dev/null; then
-              ls -l out/*.zip
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq \
+              '.assets[] | select(.name | test("^localm-.*[.]zip$")) | select(.digest // "" | test("^sha256:[0-9a-f]{64}$")) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+              > "${RUNNER_TEMP}/zip.sha256" 2>/dev/null || true
+            if [ -s "${RUNNER_TEMP}/zip.sha256" ]; then
+              cat "${RUNNER_TEMP}/zip.sha256"
               exit 0
             fi
             echo "no localm-*.zip on ${TAG} yet (attempt ${attempt}/5)"
@@ -185,7 +190,9 @@ jobs:
         run: |
           set -euo pipefail
           ls -l out/
-          (cd out && sha256sum *) | tee "$GITHUB_STEP_SUMMARY"
+          (cd out && sha256sum *.tar.gz *.whl *.cdx.json) > "${RUNNER_TEMP}/files.sha256"
+          cat "${RUNNER_TEMP}/files.sha256" "${RUNNER_TEMP}/zip.sha256" > out/subjects.sha256
+          tee "$GITHUB_STEP_SUMMARY" < out/subjects.sha256
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -215,11 +222,7 @@ jobs:
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: |
-            out/*.zip
-            out/*.tar.gz
-            out/*.whl
-            out/*.cdx.json
+          subject-checksums: out/subjects.sha256
 
       - name: Attach the sdist, wheel, SBOM and provenance bundle to the release
         env:
