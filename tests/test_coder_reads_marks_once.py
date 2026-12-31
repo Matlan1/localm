@@ -7,6 +7,7 @@ from __future__ import annotations
 import random
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -24,16 +25,17 @@ def many(part: str) -> str:
 
 def quick(call, most: float = 1) -> None:
     """Fails when *call* keeps the processor busy for *most* seconds or longer, in the best of three tries. What
-    measures the coverage of a run stands still meanwhile: it makes the same call many times slower."""
+    measures the coverage of a run stands still meanwhile, in every thread: one that it watches makes each call of the process many times slower."""
     took: list[float] = []
     while len(took) < 3 and (not took or took[-1] < 5):
-        watching = sys.gettrace()
-        sys.settrace(None)
+        watching, for_new_threads = sys.gettrace(), threading.gettrace()
+        threading.settrace_all_threads(None)
         try:
             began = time.process_time()
             call()
             took.append(time.process_time() - began)
         finally:
+            threading.settrace(for_new_threads)
             sys.settrace(watching)
         if took[-1] < most:
             return
