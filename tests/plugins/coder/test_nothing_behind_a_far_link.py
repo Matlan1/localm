@@ -422,8 +422,9 @@ def test_a_listing_and_a_search_say_what_they_left_out(traced):
     assert not refused.ok and "another computer" in refused.output
 
 
-@pytest.mark.parametrize("on_page, file", [(False, "sub/local.py"), (True, "sub/local.py"), (True, "a/b/local.py")])
-def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page, file):
+@pytest.mark.parametrize("on_page, file, offered", [
+    (False, "sub/local.py", True), (True, "sub/local.py", True), (True, "a/b/local.py", True), (True, "a/b/local.py", False)])
+def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, monkeypatch, on_page, file, offered):
     proj, trace = traced
     away = tmp_path / "elsewhere" / "undo_target.txt"
     away.write_text("on the other computer\n", encoding="utf-8")
@@ -438,6 +439,9 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page, 
 
     if on_page:
         agent.__dict__["page"] = object()
+    if not offered:
+        # The question about links names no computer of this link.
+        monkeypatch.setattr(hook_trust, "link_shares", lambda cwd: set())
 
     diff = agent.session_diff()
     stats = agent.changed_file_stats()
@@ -451,8 +455,6 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page, 
     assert [(one["path"], one["added"]) for one in stats] == [(file, None)] and not held
 
     named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
-    # The question looks one folder deep: a yes for a link below that is offered nowhere.
-    offered = file.count("/") == 1
     assert "another computer" in said and (named in said) is offered
     assert ("--trust-hooks" in said) is (offered and not on_page) and ("hooks card" in said) is (offered and on_page)
     assert not trace.hits, trace.found()
@@ -479,7 +481,7 @@ def test_a_link_behind_too_many_links_is_not_followed(traced):
     found = tool_files.tool_search_files(data_guard.near_path(proj), "again/" * 40 + "src/*").output
 
     assert not refused.ok and "more links than are followed" in refused.output
-    assert "again/again" not in found
+    assert "again/again" not in found.split("[Left out")[0] and "too many links lie on the way" in found
     assert not trace.hits, trace.found()
 
 
