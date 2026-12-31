@@ -135,6 +135,14 @@ _THINK_BARE_OPEN_RE = re.compile(
 _THINK_BARE_CLOSE_RE = re.compile(
     r"<\s{0,4}/\s{0,4}(?:reasoning|thinking|thought|reflection)\s{0,4}>", re.IGNORECASE)
 
+# The same tags with the blanks and the visible character after them that can show
+# that the line names the tag (_Line.names_tag). A bracket or brace is left out: it
+# can open a marker or a call, or end one.
+_AFTER_A_NAME = (r"(?:[ \t]{0,4}[!-/:;=?@\\^_`|~\u2018-\u201f\u2026]"
+                 r"|[ \t]{1,4}[0-9A-Za-z\u00c0-\u1fff\u3040-\ud7ff])")
+_NAMED_OPEN_RE = re.compile(_THINK_BARE_OPEN_RE.pattern + _AFTER_A_NAME, re.IGNORECASE)
+_NAMED_CLOSE_RE = re.compile(_THINK_BARE_CLOSE_RE.pattern + _AFTER_A_NAME, re.IGNORECASE)
+
 # Markers that scrub to nothing wherever they sit. A turn-open marker followed by
 # one of these is left for the next pass, so the role word the marker owns is
 # adjacent to it once the inert marker is gone.
@@ -203,6 +211,7 @@ _SCRUB_SUBS = (
     (_KIMI_MARK_RE, None),                             # Kimi section markers
     (_THINK_OPEN_RE, "<think>\n"),
     (_THINK_CLOSE_RE, "\n</think>\n"),
+    (_NAMED_OPEN_RE, None), (_NAMED_CLOSE_RE, None),   # the same, or its name in a line
     (_THINK_BARE_OPEN_RE, "<think>"),                  # native <reasoning> etc.
     (_THINK_BARE_CLOSE_RE, "</think>"),
     (_MARKER_RE, ""),
@@ -228,6 +237,8 @@ _ESCAPED_QUOTE = chr(92) + chr(34)
 _G_CALL, _G_KIMI_CALL, _G_KIMI_MARK, _G_THINK_OPEN, _G_THINK_CLOSE = (
     f"s{i}" for i, (rx, _r) in enumerate(_SCRUB_SUBS)
     if rx in (_HARMONY_CALL_RE, _KIMI_CALL_RE, _KIMI_MARK_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
+_G_NAMED_OPEN, _G_NAMED_CLOSE = (
+    f"s{i}" for i, (rx, _r) in enumerate(_SCRUB_SUBS) if rx in (_NAMED_OPEN_RE, _NAMED_CLOSE_RE))
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
 
@@ -259,7 +270,14 @@ def _inert_replacement(m: re.Match[str]) -> str:
     group = str(m.lastgroup)
     if group in (_G_KIMI_CALL, _G_KIMI_MARK, _G_QUOTE):
         return m.group()
+    if group in (_G_NAMED_OPEN, _G_NAMED_CLOSE):
+        return _canonical(m.group(), group)
     return _SCRUB_REPLACEMENTS.get(group, "")
+
+
+def _canonical(source: str, group: str) -> str:
+    """*source*, a native reasoning tag with the text behind it, with the tag as ``<think>``."""
+    return (_THINK_OPEN if group == _G_NAMED_OPEN else _THINK_CLOSE) + source[source.index(">") + 1:]
 
 
 class _ScrubState:
@@ -638,6 +656,9 @@ class _ScrubState:
         elif (group == _G_THINK_CLOSE and not self.think and "final" in source
               and not self._tail):
             replacement = ""
+        elif group in (_G_NAMED_OPEN, _G_NAMED_CLOSE):
+            replacement = (source if self._split.names_tag(source[source.index(">") + 1:])
+                           else _canonical(source, group))
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
         if not self.call:
@@ -1123,6 +1144,43 @@ def _fence_close(text: str, start: int, fence: int) -> Optional[re.Match]:
     return _fence_close_re(fence).search(text, start)
 
 
+class _Line:
+    """The line of answer text written last: whether something visible stands in it,
+    and its last character."""
+
+    __slots__ = ("visible", "last")
+
+    def __init__(self) -> None:
+        self.visible = False
+        self.last = ""
+
+    def copy(self) -> _Line:
+        other = _Line()
+        other.visible, other.last = self.visible, self.last
+        return other
+
+    def advance(self, text: str) -> None:
+        if text:
+            head, brk, tail = text.rpartition("\n")
+            self.visible = bool(tail.strip()) or (self.visible and not brk)
+            self.last = text[-1]
+
+    def names_tag(self, after: str) -> Optional[bool]:
+        """Whether a tag that comes next, followed by *after*, is a word of the line
+        (``the <think> tag``, ``"<think>"``) and opens no block: text stands before it
+        with a space, a quote or a bracket, and behind it comes neither a line break
+        nor, at once, the first word of a thought. None while *after* does not say."""
+        if not self.visible or self.last not in _BEFORE_A_WORD:
+            return False
+        rest = after.lstrip(" \t")
+        if not rest:
+            return None
+        return rest[0] not in "\r\n<" and (len(rest) < len(after) or not rest[0].isalnum())
+
+
+_BEFORE_A_WORD = " \t\"'`\u201c\u2018([{*_"
+
+
 def _exit_markers(exit_marker) -> tuple[str, ...]:
     """*exit_marker* (a text, several texts, or None) as a tuple of texts."""
     if isinstance(exit_marker, str):
@@ -1188,6 +1246,10 @@ class _CallFollower:
         return self._state.in_args()
 
 
+# Blanks and the character behind them.
+_NEXT_WORD_RE = re.compile(r"[ \t]*[\s\S]")
+
+
 def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     """Split *text* (already scrubbed to canonical ``<think>...</think>``) into
     ``(content, reasoning)``: the visible answer with the think block(s) removed,
@@ -1200,7 +1262,7 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     in a fence nothing closes it opens a block: a model that left its fence
     open writes its reasoning there. A ``<think>`` inside the arguments of a
     call the model writes itself (:class:`_CallFollower`) is text of that
-    call.
+    call, and one that a line names (:meth:`_Line.names_tag`) is text of that line.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
     once, and looks for the close of an open fence once per fence, so it stays
@@ -1215,6 +1277,7 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     close_at = -1         # where the run that closes the open fence starts
     never = False         # nothing after it closes the open fence
     calls = _CallFollower()
+    line = _Line()
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
@@ -1236,10 +1299,12 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
                 break
             code.advance(text[i:j])
             calls.feed(text[i:j])
+            line.advance(text[i:j])
             if calls.in_args():
                 content.append(text[i:j + len(_THINK_OPEN)])
                 code.advance(_THINK_OPEN)
                 calls.feed(_THINK_OPEN)
+                line.advance(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             opens = not code.in_code()
@@ -1249,10 +1314,14 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
                 never = found is None
             if code.fence and never:
                 opens = True
+            elif opens:
+                after = _NEXT_WORD_RE.match(text, j + len(_THINK_OPEN))
+                opens = not line.names_tag(after.group() if after else "")
             if not opens:
                 content.append(text[i:j + len(_THINK_OPEN)])
                 code.advance(_THINK_OPEN)
                 calls.feed(_THINK_OPEN)
+                line.advance(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             content.append(text[i:j])
@@ -1392,8 +1461,9 @@ class ThinkSplitter:
     fence closes (it was text of the code) or the stream ends (it opened a
     block). With *calls* (the default), a ``<think>`` inside the arguments of
     a call the model writes itself is text of that call, as in
-    :func:`split_think`; without it, every ``<think>`` outside code opens a
-    block.
+    :func:`split_think`; without it, a call is text like any other. A
+    ``<think>`` within a line is held until the next visible character or the end
+    of the line says whether the line names it.
 
     After each :meth:`feed` or :meth:`flush`, ``spans`` holds the
     ``(start, end)`` offsets, in the whole stream fed so far, of the slices that
@@ -1414,6 +1484,7 @@ class ThinkSplitter:
         self._close_at = -1      # stream offset where the run that closes the open fence starts
         self._never = False      # nothing after it closes the open fence
         self._final = False      # the stream has ended: nothing more can close a fence
+        self._line = _Line()
         self.spans: list[tuple[int, int]] = []
 
     def copy(self) -> ThinkSplitter:
@@ -1424,6 +1495,7 @@ class ThinkSplitter:
         other._fence_scan, other._final = self._fence_scan, self._final
         other._close_at, other._never = self._close_at, self._never
         other._code = self._code.copy()
+        other._line = self._line.copy()
         return other
 
     def in_code(self) -> bool:
@@ -1436,6 +1508,13 @@ class ThinkSplitter:
             code.advance(self._buf)
             return code.in_code()
         return self._code.in_code()
+
+    def names_tag(self, after: str) -> bool:
+        """Whether a reasoning tag that comes next, followed by *after*, is a word of the
+        answer: in a code span, or named by its line (:meth:`_Line.names_tag`)."""
+        if self._in_think or self._buf:
+            return False
+        return bool(self._code.copy().in_code() and not self._code.fence or self._line.names_tag(after))
 
     def _fence_opens(self) -> Optional[bool]:
         """Whether the ``<think>`` the buffer starts with, in an open fence,
@@ -1466,6 +1545,7 @@ class ThinkSplitter:
             if content:
                 self.spans.append((self._pos, self._pos + n))
                 self._code.advance(self._buf[:n])
+                self._line.advance(self._buf[:n])
                 if self._calls is not None:
                     self._calls.feed(self._buf[:n])
         self._skip(n)
@@ -1519,6 +1599,11 @@ class ThinkSplitter:
                     self._fence_scan = max(len(_THINK_OPEN), len(self._buf.rstrip("`")))
                     break
                 self._fence_scan = 0
+                if opens and not self._code.fence:
+                    named = self._line.names_tag(self._buf[len(_THINK_OPEN):])
+                    if named is None and not self._final:
+                        break
+                    opens = not named
                 if not opens:
                     self._take(len(_THINK_OPEN), out_c, True)
                     continue
