@@ -75,16 +75,42 @@ def _tagged_body_kind(buf: str) -> Optional[str]:
         return None
     return "native" if rest == _NATIVE_BODY else "json"
 
-def _json_end(buf: str, at: int) -> int:
-    """Where the JSON value that starts at *at* in *buf* ends, or -1 while it is
-    not whole."""
-    if buf.find("]", at) < 0 and buf.find("}", at) < 0:
-        return -1
-    try:
-        _value, end = json.JSONDecoder().raw_decode(buf, at)
-    except (ValueError, RecursionError):
-        return -1
-    return end
+def _wrapper_at(buf: str, at: int) -> Optional[int]:
+    """Where the call wrapper that may follow a ``[TOOL_CALLS]`` marker starts,
+    after white space from *at*; -1 when something else stands there, None while
+    *buf* ends before that is known."""
+    while at < len(buf) and buf[at] in _JSON_WS:
+        at += 1
+    partial = False
+    for wrapper in ("[tool_call]", "<tool_call", "<|tool_call"):
+        rest = buf[at:at + len(wrapper)].lower()
+        if rest == wrapper:
+            return at
+        partial = partial or wrapper.startswith(rest)
+    return None if partial else -1
+
+
+def _opens_call(buf: str, at: int, listed: bool) -> Optional[bool]:
+    """Whether what stands at *at* in *buf*, after white space, opens a call
+    behind a square-bracket marker: an object whose first character is a
+    quote, or a native ``<`` tag; with *listed* (after ``[TOOL_CALLS]``) an
+    object or a list of objects. None while *buf* ends before that is known."""
+    steps = ["[{", "{", "\"'"] if listed else ["<{", "\"'"]
+    j = at
+    while steps:
+        while j < len(buf) and buf[j] in _JSON_WS:
+            j += 1
+        if j >= len(buf):
+            return None
+        c, allowed = buf[j], steps.pop(0)
+        if c not in allowed:
+            return False
+        if c == "<":
+            return True
+        if allowed == "[{" and c == "{":
+            steps.pop(0)
+        j += 1
+    return True
 
 
 def _other_format(fmt):
@@ -103,7 +129,7 @@ def _call_progress(pending: str, fmt, tool_names) -> Optional[tuple[str, str]]:
     from localm.inference import tool_formats as tf
     other = _other_format(fmt)
     tagged = ("<tool_call" in pending or "<|tool_call" in pending
-              or "[tool_call]" in pending.lower())
+              or "[tool_call]" in pending.lower() or "[tool_calls]" in pending.lower())
     if fmt.name == tf.TOOL_FORMAT_LLAMA3_JSON and fmt.owns(pending):
         tagged = True
     native = "<function=" in pending
@@ -2115,9 +2141,11 @@ ws     ::= [ \t\n\r]*
     _TC_CLOSERS = ("</tool_call>", "<tool_call|>", "<|/tool_call>", "<|tool_call|>",
                    "[/tool_call]")
 
+    _CLOSER_LEN = max(map(len, _TC_CLOSERS))
+
     _TC_OPEN_RE = re.compile("|".join(map(re.escape, _TC_OPENERS)), re.IGNORECASE)
     _TC_CLOSE_RE = re.compile("|".join(map(re.escape, _TC_CLOSERS)), re.IGNORECASE)
-    _TC_LIST_RE = re.compile(r"\[tool_calls\][ \t\r\n]*", re.IGNORECASE)
+    _TC_LIST_RE = re.compile(r"\[tool_calls\]", re.IGNORECASE)
 
     # A fence-open LINE longer than this before its terminating newline arrives
     # is treated as not a real fence header, and the text is released.
@@ -2183,7 +2211,7 @@ ws     ::= [ \t\n\r]*
         belongs to a tool-call block and should not be displayed.
         """
         from localm.inference.tool_formats import parse_native_calls, typed_json_open
-        from ..parser import _object_end_from
+        from ..parser import _list_end_from, _object_end_from
         def _find_first(haystack, needles, offset=0):
             best = -1
             best_len = 0
@@ -2339,6 +2367,7 @@ ws     ::= [ \t\n\r]*
         # For the native call being hidden: how much of it _native_end has read,
         # and where it ended while a "</tool_call>" may still follow it.
         native_seen = {"upto": 0, "tail": -1, "final": False}
+        close_from = 0         # buf index already searched for a closer
         for piece in itertools.chain(pieces, (None,)):
             if piece is None:
                 native_seen.update(upto=0, final=True)
@@ -2473,32 +2502,48 @@ ws     ::= [ \t\n\r]*
                     buf, bare_state = buf[end:], None
                     continue
 
-                if in_call and call_mode == "tagged":
+                if in_call and call_mode == "tagged" and buf.startswith("["):
+                    # A square-bracket marker in prose opens no call.
                     listed = cls._TC_LIST_RE.match(buf)
-                    if listed:
-                        call_mode = "list"
+                    head = listed.end() if listed else buf.find("]") + 1
+                    wrapper = _wrapper_at(buf, head) if listed else -1
+                    if wrapper is None and not native_seen["final"]:
+                        break
+                    if wrapper is not None and wrapper >= 0:
+                        yield _out(buf[:wrapper], True)   # the list marker alone
+                        buf = buf[wrapper:]
+                        in_call, call_mode = False, None
                         continue
-                    kind = "json" if buf.startswith("[") else _tagged_body_kind(buf)
+                    opens = _opens_call(buf, head, listed is not None)
+                    if opens is None and not native_seen["final"]:
+                        break
+                    if not opens:
+                        yield _out(buf[:head], False)
+                        buf = buf[head:]
+                        in_call, call_mode = False, None
+                        continue
+                    call_mode, close_from = ("list" if listed else "json"), 0
+                    continue
+
+                if in_call and call_mode == "tagged":
+                    kind = _tagged_body_kind(buf)
                     if kind is None:
                         break
-                    call_mode = kind
+                    call_mode, close_from = kind, 0
                     continue
 
                 if in_call and call_mode == "list":
-                    # Matched again: white space after the marker may arrive late.
-                    listed = cls._TC_LIST_RE.match(buf)
-                    at = listed.end() if listed else 0
-                    head = buf[at:at + len("[tool_call]")].lower()
-                    if not head or "[tool_call]".startswith(head) and len(head) < len("[tool_call]"):
-                        break
-                    if head == "[tool_call]" or head[0] not in "[{":
-                        # The marker alone: what follows is read on its own.
-                        yield _out(buf[:at], head[0] in "<[")
-                        buf = buf[at:]
-                        in_call, call_mode = False, None
-                        continue
-                    end = _json_end(buf, at)
+                    # The extent the parser reads: a list, or one object.
+                    at = cls._TC_LIST_RE.match(buf).end()
+                    while buf[at] in _JSON_WS:
+                        at += 1
+                    end = -1
+                    if buf[at] == "[" and buf.find("]", close_from) >= 0:
+                        end = _list_end_from(buf, at)
+                    elif buf[at] == "{" and buf.find("}", close_from) >= 0:
+                        end = _object_end_from(buf, at, buf.rfind("}"))
                     if end < 0:
+                        close_from = len(buf)
                         break
                     yield _out(buf[:end], True)
                     buf = buf[end:]
@@ -2519,8 +2564,9 @@ ws     ::= [ \t\n\r]*
                 if in_call:
                     # Search past the opener so <|tool_call|> as an opener
                     # is not immediately matched as its own closer
-                    closed = cls._TC_CLOSE_RE.search(buf, 2)
+                    closed = cls._TC_CLOSE_RE.search(buf, max(2, close_from - cls._CLOSER_LEN))
                     if closed is None:
+                        close_from = len(buf)
                         break
                     end = closed.end()
                     yield _out(buf[:end], True)

@@ -611,7 +611,28 @@ class TestSquareBracketWrappers:
         shown, _hidden = _hide(pieces, tool_names={"read_file"})
         assert shown == "I read it.\n\nDone."
 
-    def test_a_marker_followed_by_prose_is_shown(self):
-        shown, _hidden = _hide(list("The [TOOL_CALLS] token starts a list."),
-                               tool_names={"read_file"})
-        assert shown == "The [TOOL_CALLS] token starts a list."
+    @pytest.mark.parametrize("size", [1, 3, 500])
+    @pytest.mark.parametrize("text", [
+        "The [TOOL_CALLS] token starts a list. More.",
+        "The [TOOL_CALLS] [brackets] come before the list. The rest.",
+        "Use [TOOL_CALLS] {name} as the placeholder. The rest.",
+        "The token [TOOL_CALLS][/INST] and then the explanation.",
+        "See [TOOL_CALLS] [1] in the notes. More.",
+        "It also takes [tool_call] tags. The rest.",
+        "It ends with [tool_call]",
+        "It ends with [TOOL_CALLS]",
+        "An [tool_call] {like this} aside. More.",
+    ])
+    def test_a_marker_in_prose_is_shown(self, text, size):
+        pieces = [text[i:i + size] for i in range(0, len(text), size)]
+        shown, hidden = _hide(pieces, tool_names={"read_file"})
+        assert (shown, hidden) == (text, "")
+
+    @pytest.mark.parametrize("call", [
+        '[TOOL_CALLS][{"name": "read_file", "arguments": {"path": "a.txt"},}]',
+        "[TOOL_CALLS][{'name': 'read_file', 'arguments': {'path': 'C:\\Users'}}]",
+        '[TOOL_CALLS] <tool_call>{"name": "read_file", "args": {}}</tool_call>',
+    ])
+    def test_a_loosely_written_list_ends_where_the_parser_reads_it_to(self, call):
+        shown, _hidden = _hide(list(f"Before.\n{call}\nAfter."), tool_names={"read_file"})
+        assert shown == "Before.\n\nAfter."
