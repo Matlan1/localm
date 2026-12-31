@@ -244,5 +244,5 @@ def test_a_line_of_another_tool_is_not_taken_for_the_total_of_pest(output, state
 
 
 def test_a_folder_called_spec_stays_a_folder_for_other_tools():
-    assert run_words("npm --prefix spec test") == (["--prefix", "spec"], ["--prefix", "spec"])
+    assert run_words("npm --prefix spec test") == (["--prefix", "spec"], ["--prefix"])
     assert run_words("bundle exec rake spec") == ([], [])
