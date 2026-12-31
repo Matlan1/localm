@@ -156,6 +156,9 @@ EXCEPTIONS: dict[tuple[str, str], Row] = {
     ("POST", "/v1/models/unload"): _needs(model="used-model"),
     ("POST", "/v1/models/rename"): _needs(model="used-model", new_name="used-model-2"),
     ("POST", "/v1/rerank"): _needs(query="hello", documents=["hello"]),
+    ("POST", "/v1/embeddings"): Row(
+        "Without a model name the answer names the configured embedding model.",
+        send={"input": "hello"}),
     ("POST", "/v1/responses"): _needs(input="hello", model="used-model"),
     ("GET", "/api/fs/dirs"): Row("Without a path it lists the root of the real disk.", query={"path": "$project"}),
     ("GET", "/api/coder/languages"): Row("Takes a folder.", query={"cwd": "$project"}),
