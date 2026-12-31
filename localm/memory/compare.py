@@ -175,7 +175,7 @@ def _has_names(text: str, other: str) -> bool:
     held, asked = _told(text)[1], _told(other)[1]
     known = [(without_accents(w.lower()), w in _names(text, held)) for w in held]
     known = [(piece, name) for w, name in known for piece in _pieces([w])]
-    for name in _pieces([w for w in _names(other, asked)]):
+    for name in _pieces(_names(other, asked)):
         plain = without_accents(name.lower())
         if name.islower() and name not in asked or any(
                 plain == word or not name[0].isdigit() and (
@@ -185,6 +185,11 @@ def _has_names(text: str, other: str) -> bool:
             continue
         return False
     return True
+
+
+def adds_to(stored: str, new: str) -> bool:
+    """True when *new* has all the telling words of *stored*, by their first letters, and more."""
+    return telling(stored) < telling(new)
 
 
 def another_thing(stored: str, new: str) -> bool:

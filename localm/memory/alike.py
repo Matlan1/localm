@@ -21,7 +21,8 @@ _COMMON = stems(
     "likes loves enjoys prefers wants uses dislikes hates really very often currently now "
     "mag liebt gern gerne bevorzugt nutzt benutzt hasst oft derzeit jetzt "
     "aime adore pr\u00e9f\u00e8re utilise d\u00e9teste souvent actuellement maintenant "
-    "gusta encanta prefiere usa odia menudo actualmente ahora")
+    "gusta encanta prefiere usa odia menudo actualmente ahora "
+    "year years old jahr jahre alt ans a\u00f1os")
 _KINDS = tuple(re.compile(rf"\b(?:{words})\b") for words in (
     r"liv(?:es?|ed|ing)|mov(?:es?|ed|ing)|resid\w+|home|hometown|flat|apartment|"
     r"wohn\w*|lebt|zieht|zog|umzieh\w*|umgezogen|gezogen|umzug|"

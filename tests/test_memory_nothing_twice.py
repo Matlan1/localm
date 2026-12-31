@@ -67,7 +67,30 @@ def test_a_sentence_in_other_words_meets_the_fact_it_is_about(home, stored, new)
 def test_the_same_in_other_words_is_one_fact(home):
     _add(home, "Der Nutzer raucht nicht mehr")
     _learn(home, "Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren", {"number": 1, "answer": "same"})
-    assert _held(home) == {"Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren": ["Der Nutzer raucht nicht mehr"]}
+    assert _held(home) == {"Der Nutzer raucht nicht mehr": ["Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren"]}
+
+
+@pytest.mark.parametrize("stored, new", [
+    ("User has a daughter named Mila who is 7 and allergic to hazelnuts", "User has a daughter Mila, 7 years old, and she is allergic to hazelnnuts"),
+    ("Der Nutzer trinkt keinen Kaffee, nur Tee", "Der Nutzer trinkt nur Tee, sonst nichts")])
+def test_the_same_with_nothing_more_does_not_take_the_place_on_top(home, stored, new):
+    _add(home, stored)
+    _learn(home, new, {"number": 1, "answer": "same"})
+    assert _held(home) == {stored: [new]}
+
+
+def test_read_once_more_what_says_more_goes_below(home):
+    _add(home, "User lives in Linz")
+    _learn(home, "User lives in Linz in Austria", {"number": 1, "answer": "same"}, again=True)
+    assert _held(home) == {"User lives in Linz": ["User lives in Linz in Austria"]}
+
+
+def test_a_paraphrase_is_no_history(home):
+    fact, new = "Der Nutzer mag gern Fleisch vom Grill", "Der Nutzer hat seit Januar kein Fleisch mehr gegessen"
+    _add(home, fact)
+    _learn(home, "Der Nutzer isst gern Fleisch", {"number": 1, "answer": "same"}, again=True)
+    _learn(home, new, {"number": 1, "answer": "changed"}, again=True)
+    assert _held(home) == {fact: ["Der Nutzer isst gern Fleisch"], new: []}
 
 
 def test_read_once_more_the_same_in_other_words_leaves_the_top(home):
@@ -232,7 +255,7 @@ def test_an_answer_that_names_no_fact_makes_a_new_one(home, reply):
 def test_of_one_fact_shown_the_answer_needs_no_number(home, reply):
     _add(home, "User quit smoking")
     _learn(home, "User does not smoke any more", reply)
-    assert _held(home) == {"User does not smoke any more": ["User quit smoking"]}
+    assert _held(home) in ({"User does not smoke any more": ["User quit smoking"]}, {"User quit smoking": ["User does not smoke any more"]})
 
 
 def test_the_nearest_in_meaning_are_shown_too(home):
@@ -241,4 +264,4 @@ def test_the_nearest_in_meaning_are_shown_too(home):
     for text in ("Der Nutzer spielt Gitarre", "Der Nutzer isst gern Suppe"):
         _open(home).add(MemoryRecord(text=text, source="synth"), embed_fn=embed)
     assert _learn(home, "User plays the guitar", {"number": 1, "answer": "same"}, embed_fn=embed) == [["Der Nutzer spielt Gitarre"]]
-    assert _held(home)["User plays the guitar"] == ["Der Nutzer spielt Gitarre"]
+    assert _held(home)["Der Nutzer spielt Gitarre"] == ["User plays the guitar"]

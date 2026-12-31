@@ -42,7 +42,7 @@ from localm.textnorm import strip_think
 
 from .alike import MOST, by_words, of_a_kind
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
-from .compare import (about_somebody_else, another_person, another_thing, joined_of, misses_nothing_telling, says_it_too, says_more,
+from .compare import (about_somebody_else, adds_to, another_person, another_thing, joined_of, misses_nothing_telling, says_it_too, says_more,
                       says_something_else_too, says_the_same, stands_in)
 from .corrections import PendingCorrection
 from .gating import writes_allowed
@@ -833,10 +833,11 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         if answer == "changed" and about_somebody_else(matched.text, text):
             return "new", None
         if answer == "changed":
-            # Read once more: below a fact with a history, beside one without.
+            # Read once more: below a fact that changed before, beside another one.
             if not again or trusted:
                 return "changed", matched
-            return ("below", matched) if earlier(matched) or says_more(matched.text, text) else ("new", None)
+            changed = any(w.at for w in earlier(matched))
+            return ("below", matched) if changed or says_more(matched.text, text) else ("new", None)
         # What the model calls the same is only dropped when it stands there word for word.
         says = says_it_too if trusted else says_the_same
         if any(says(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))):
@@ -848,7 +849,7 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         if trusted:
             return "below" if misses_nothing_telling(matched.text, text) else "changed", matched
         if not another_thing(matched.text, text):
-            return "below" if again else "changed", matched
+            return "changed" if not again and adds_to(matched.text, text) else "below", matched
 
     passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD)
     if passage and _compare(complete, [passage], text)[0] == "same" and stands_in(passage, text):

@@ -143,7 +143,8 @@ def _writes(monkeypatch):
 
 @pytest.mark.parametrize("block", range(6))
 def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypatch, block):
-    """30 memories of 10 passes each per block. Every kind of step has to come up in every block."""
+    """30 memories of 10 passes each per block. Every kind of step has to come up in every block, except a
+    changed fact that is gone meanwhile (``test_the_person_deletes_the_fact_while_the_model_decides``)."""
     steps: Counter = Counter()
     land = consolidate._land
 
@@ -163,7 +164,7 @@ def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypa
                      said=run.dice.choice([None, (run.now, run.now)]))
             run.check()
     print(f"steps {dict(steps)} acts {dict(acts)}")
-    assert {("new", "added"), ("same", "noop"), ("changed", "updated"), ("changed", "added"), ("changed", "card"),
+    assert {("new", "added"), ("same", "noop"), ("changed", "updated"), ("changed", "card"),
             ("below", "updated")} <= steps.keys(), f"{steps}"
     assert acts.keys() >= {"delete", "edit", "both", "accept", "reject", "type"}, f"{acts}"
 
