@@ -296,6 +296,8 @@ def test_only_the_whole_name_counts_in_a_file_read_as_text(text, ending, name, l
     ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "total", []),
     ("apt-get install x\ngrand-total() { :; }\n.venv/bin/python run\n", ".sh", "venv", [(3, "other")]),
     ("echo $((total-1))\n", ".sh", "total", [(1, "other")]),
+    ("Get-Item x\n", ".ps1", "Get", []),
+    ("bin/venv/python run\n", ".sh", "venv", [(1, "other")]),
     ("function global:Get-Total { 1 }\nMyModule\\Get-Total\n", ".ps1", "Get-Total", [(1, "declared"), (2, "called")]),
     (".\\bin\\total.ps1\n", ".ps1", "total", [(1, "called")]),
     ("$rate = 1\n$Script:rate = 2\nWrite-Output \"$rate items\"\n", ".ps1", "rate", [(1, "declared"), (2, "declared"), (3, "other")]),
