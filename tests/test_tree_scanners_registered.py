@@ -18,6 +18,7 @@ only when nothing those tests reach depends on the system (`system_signs`).
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import textwrap
 from pathlib import Path
@@ -39,11 +40,15 @@ def _selector():
     return mod
 
 
-def _judges() -> dict[str, tuple[str, ...]]:
+def _judging_tests():
     spec = importlib.util.spec_from_file_location("judging_tests_registry", _SELECTOR.with_name("judging_tests.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.JUDGES
+    return mod
+
+
+def _judges() -> dict[str, tuple[str, ...]]:
+    return _judging_tests().JUDGES
 
 
 @pytest.fixture(scope="module")
@@ -146,6 +151,16 @@ def test_every_judging_test_exists_in_a_scanner(selector):
     every = {t: reading_tests((REPO_ROOT / t).read_text(encoding="utf-8"))[1] for t in judges}
     assert {t: sorted(set(names) - every[t]) for t, names in judges.items() if set(names) - every[t]} == {}
     assert [t for t, names in judges.items() if not names or len(set(names)) != len(names)] == []
+
+
+def test_every_file_a_judge_also_reads_is_one_its_scan_selects(selector):
+    """An entry for another file would never be looked at."""
+    mod = _judging_tests()
+    assert mod.ALSO_READS and sorted(set(mod.ALSO_READS) - set(mod.JUDGES)) == []
+    wrong = {t: [rel for rel in files if not (REPO_ROOT / rel).is_file()
+                 or not any(fnmatch.fnmatchcase(rel, p) for p in selector._TREE_SCANNERS[t][0])]
+             for t, files in mod.ALSO_READS.items()}
+    assert {t: files for t, files in wrong.items() if files} == {}
 
 
 def test_a_test_that_walks_the_checkout_itself_is_named_a_judge():

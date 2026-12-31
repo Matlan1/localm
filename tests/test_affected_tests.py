@@ -1479,6 +1479,31 @@ def test_a_scan_is_what_is_left_when_the_definitions_drop_the_import(repo, monke
     assert not scanned and "imports localm.b" in selected["tests/test_b.py"]
 
 
+@pytest.mark.parametrize("text,also,by_name", [
+    ("def test_look():\n    assert 'b.py'\n", (), True),
+    ("def test_look():\n    assert 'ab.py'\n", (), False),
+    ("def test_look():\n    assert True\n", ("localm/b.py",), True),
+    ("def test_look():\n    assert True\n", ("localm/a.py",), False)])
+def test_a_scan_that_also_reads_the_changed_file_runs_whole(repo, monkeypatch, text, also, by_name):
+    """tests/test_look.py names its judges. It is no mere scan for a file it spells or ALSO_READS gives it,
+    whether the definitions of the change are read (one is added) or not (all of the module changes)."""
+    mod, root = repo
+    look = "tests/test_look.py"
+    (root / look).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {look: (("localm/*.py",), "reads all")})
+    monkeypatch.setattr(mod.judging_tests, "ALSO_READS", {look: also})
+    whole = _FILES["localm/b.py"]
+    for changed in (whole + "\n\ndef added():\n    return 2\n", "import os\nos.getcwd()\n" + whole):
+        (root / "localm/b.py").write_text(changed, encoding="utf-8")
+        for judges, found in (({look: ("test_look",)}, by_name), ({}, False)):
+            monkeypatch.setattr(mod.judging_tests, "JUDGES", judges)
+            selected = mod.select(["localm/b.py"], mod.Graph(), scanned=(scanned := set()))
+            assert selected[look][0] == "reads all under localm/*.py: localm/b.py changed"
+            assert selected[look][1:] == (["reads by its name localm/b.py, which changed"] if found else [])
+            assert (look in scanned) is not found
+
+
 def test_a_common_name_selects_only_the_tests_that_read_the_file(repo, monkeypatch):
     mod, root = repo
     (root / "tests/test_sample.py").write_text("def test_s():\n    assert 'README.md'\n", encoding="utf-8")
