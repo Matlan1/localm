@@ -66,7 +66,9 @@ def _is_senders_own(path, policy: dict) -> bool:
     """Whether the localm file *path* (``is_localm_file``) is one of the key of *policy* now:
     in what it may use (``DataFileOwners.reaches``) or made by it."""
     sender, owners = policy.get("sender"), policy.get("owners")
-    parts = owned_parts(path) if sender and owners is not None and owners.reach(sender) is not None else ()
+    if not sender or owners is None or owners.reach(sender) is None:
+        return False
+    parts = owned_parts(path)
     return bool(parts) and (owners.reaches(sender, parts) or owners.maker(parts) == sender)
 
 
