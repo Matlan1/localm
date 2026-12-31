@@ -1064,18 +1064,21 @@ def release_other_native_media(
     if not isinstance(need, int) or isinstance(need, bool) or need <= 0:
         return ReleaseResult()
     own = _own_native_runtime(media_label, settings)
-    cards = _discover().job_card_numbers()
-    others = []
+    loaded = []
     for key in _NATIVE_RUNTIME_NAME:
         if key == own:
             continue
         try:
-            if _native_runtime_loaded(key) and _may_lie_on(key, cards):
-                others.append(key)
+            if _native_runtime_loaded(key):
+                loaded.append(key)
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("media: could not tell whether the %s is loaded (%s)",
                          _NATIVE_RUNTIME_NAME[key], e)
+    cards = _discover().job_card_numbers()
+    others = [key for key in loaded if _may_lie_on(key, cards)]
+    if others != loaded and _discover().job_may_take_another_card(own, settings):
+        others = loaded
     if not others:
         return ReleaseResult()
     from localm.discover import FREE_SCOPE_DEVICE

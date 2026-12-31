@@ -230,8 +230,11 @@ def _cards_chosen(monkeypatch, *, engine_on, main, ids=None, unusable=(), there=
     is not restricted) while the card *main* (or the cards *split*) is chosen, on a computer with the
     cards *there*, of which llama.cpp cannot use those in *unusable*."""
     from localm import card_code, discover
+    from localm.media import vulkan_cards
     cards = [{"index": i, "name": f"RTX {i}", "total": 16 * GB, "free": 15 * GB} for i in there]
     monkeypatch.setattr(card_code, "answer", lambda engine, ask=False: {})
+    monkeypatch.setattr(discover, "media_card", lambda maker, *a, **k: discover.MediaCard(index=main))
+    monkeypatch.setattr(vulkan_cards, "environment", lambda card: {vulkan_cards.VARIABLE: "0"})
     monkeypatch.setattr(discover, "last_gpu_reading", lambda: cards)
     monkeypatch.setattr(discover, "last_known_gpus", lambda: cards)
     monkeypatch.setattr(discover, "left_out_cards", lambda readings: dict.fromkeys(unusable, object()))
@@ -259,6 +262,38 @@ def test_an_engine_on_a_card_that_is_not_chosen_is_left_running(monkeypatch, eng
     _cards_chosen(monkeypatch, engine_on=engine_on, main=main, ids=ids)
     assert _release(_Job(), "music", _settings(10), _reading(3)) == stopped
     assert rt.calls == stopped
+
+
+@pytest.mark.parametrize("job, sd_backend, card, shown, stopped", [
+    ("image", "cuda", 1, False, False),
+    ("image", "vulkan", 1, True, False),
+    ("image", "vulkan", 1, False, True),
+    ("image", "vulkan", None, True, True),
+    ("music", "cuda", 1, False, True),
+    ("music", "cuda", 1, True, False),
+], ids=["a CUDA picture job", "a Vulkan job shown its card", "a Vulkan job not shown its card",
+        "a Vulkan job with no chosen card there", "a music job not shown its card",
+        "a music job shown its card"])
+def test_a_job_that_may_take_another_card_stops_the_engines_there_too(
+        monkeypatch, job, sd_backend, card, shown, stopped):
+    from types import SimpleNamespace
+
+    from localm import discover
+    from localm.media import vulkan_cards
+    from localm.media.sdcpp import runtime
+    from localm.media.koboldcpp import server
+    rt = _Runtimes(monkeypatch, sd_loaded=job == "music", music_loaded=job == "image")
+    _cards_chosen(monkeypatch, engine_on=0, main=1)
+    monkeypatch.setattr(server, "lies_on", lambda: 0)
+    monkeypatch.setattr(runtime, "resolve", lambda choice="auto": SimpleNamespace(backend=sd_backend))
+    monkeypatch.setattr(discover, "media_card", lambda maker, *a, **k: discover.MediaCard(index=card))
+    monkeypatch.setattr(vulkan_cards, "environment", lambda c: {"V": "0"} if shown else None)
+
+    released = _release(_Job(), job, _settings(10), _reading(3))
+
+    other = "sdcpp" if job == "music" else "koboldcpp"
+    assert released == ([other] if stopped else [])
+    assert rt.calls == released
 
 
 def _stop_if_idle(monkeypatch, rt):

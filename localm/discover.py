@@ -6708,6 +6708,22 @@ def job_card_numbers() -> Optional[frozenset]:
     return _numbers_there(load_config())
 
 
+def job_may_take_another_card(runtime_key: Optional[str], settings: dict) -> bool:
+    """Whether a media job on the native runtime *runtime_key* with *settings* may compute on a card
+    that is not chosen: its engine may be a Vulkan one and the chosen card cannot be shown to it alone
+    (``vulkan_cards.environment``). Blocks."""
+    if runtime_key == "sdcpp":
+        from localm.media.sdcpp import runtime
+        found = runtime.resolve((settings.get("native") or {}).get("runtime") or "auto")
+        if found is None or found.backend != "vulkan":
+            return False
+    elif runtime_key != "koboldcpp":
+        return False
+    from localm.media.vulkan_cards import environment
+    card = media_card("vulkan")
+    return card.index is None or environment(card) is None
+
+
 def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Optional[frozenset]:
     """The numbers of the cards a chat load with the ``--device`` *device* goes on: none for a load on
     the CPU, the one "cuda:N" names (not for a GGUF, which does not take it), else the chosen cards.
