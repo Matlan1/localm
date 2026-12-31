@@ -403,6 +403,7 @@ def test_a_window_that_died_leaves_the_wait_for_comfyui_to_its_limit(tmp_path, m
         (_, err), = _end(proc)
         assert proc.returncode == 1, err
         assert "preparing it did not end within" in update.result()["note"], err
+        assert "Waiting for another ComfyUI" in log.read_text(encoding="utf-8"), "no window ran"
         assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
         assert holder.poll() is None, "the holder of the lock was ended"
 
