@@ -67,7 +67,7 @@ def test_a_sentence_in_other_words_meets_the_fact_it_is_about(home, stored, new)
 def test_the_same_in_other_words_is_one_fact(home):
     _add(home, "Der Nutzer raucht nicht mehr")
     _learn(home, "Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren", {"number": 1, "answer": "same"})
-    assert _held(home) == {"Der Nutzer raucht nicht mehr": ["Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren"]}
+    assert _held(home) == {"Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren": ["Der Nutzer raucht nicht mehr"]}
 
 
 @pytest.mark.parametrize("stored, new", [
