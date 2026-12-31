@@ -624,6 +624,13 @@ def test_a_call_that_stands_in_the_answer_of_a_search_is_never_meant(tmp_path, s
     assert agent.denied_unconfirmed == [("run_shell", "lenient")] and len(backend.checks) == 1
 
 
+def test_line_numbers_do_not_use_up_what_is_looked_at_in_a_long_text():
+    from localm.plugins.coder.parser import calls_standing_in
+    call = json.dumps({"name": "read_file", "args": {"path": "a.py", "x": "y" * 1500}})
+    calls, unread = calls_standing_in("".join(f"  {n:4d}: {call}\n" for n in range(1, 151)), {"read_file"}, {})
+    assert calls and not unread
+
+
 def test_a_change_owed_beside_a_refused_quotation_is_asked_for_and_then_forced(tmp_path):
     _readme(tmp_path, _call_json())
     quote = "The README documents:\n" + _loose("run_shell", **README) + "\nThat is all."

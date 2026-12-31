@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from localm import textfile
+from localm.plugins.coder.diffutil import unified_diff_lines
 from localm.plugins.coder.run_baseline import added_line_numbers
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
 
@@ -48,6 +49,22 @@ def test_a_missed_edit_and_an_added_line_have_the_same_number(tmp_path):
     said = _session(tmp_path, [_xml("edit_file", path="s.txt", old="alpha = 9\nbeta = 9", new="x")], {"s.txt": before})
     assert "   3: alpha = 1\n   4: beta = 2" in said
     assert added_line_numbers(before, before + "new\n") == {5}
+
+
+def test_the_nearest_line_is_shown_also_when_it_holds_another_separator(tmp_path):
+    before = "a = 1\nmsg = 'ab\u2028" + "c" * 60 + "'\nz = 2\n"
+    said = _session(tmp_path, [_xml("edit_file", path="s.txt", old="msg = 'ab\u2028" + "c" * 59 + "X'", new="x")], {"s.txt": before})
+    assert "   2: msg = 'ab\u2028ccc" in said
+
+
+def test_a_diff_the_counts_and_an_undo_have_the_lines_of_a_read(tmp_path):
+    before = "x = 1\x0c\ny = 2\n"
+    assert "".join(unified_diff_lines(before, before.replace("2", "3"), "a", "b")) == "--- a\n+++ b\n@@ -1,2 +1,2 @@\n x = 1\x0c\n-y = 2\n+y = 3\n"
+    (tmp_path / "s.txt").write_bytes(before.encode())
+    agent = _agent(tmp_path, _Backend([_xml("edit_file", path="s.txt", old="x = 1", new="x = 5"), "Done."]), on_event=lambda e: None)
+    agent.run_task("change s.txt")
+    assert [(one["added"], one["removed"]) for one in agent.changed_file_stats()] == [(1, 1)]
+    assert "(2 lines)" in agent.undo()
 
 
 def test_a_dash_is_named_with_its_line(tmp_path):

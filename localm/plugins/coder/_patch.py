@@ -212,7 +212,7 @@ def _closest_index(text: str, old: str, min_score: float = 0.55) -> int:
     (what a failed ``old`` string was probably meant to match), or -1 when no
     line is similar enough to help."""
     text_lines = textfile.lines(text)
-    old_lines = [l for l in old.splitlines() if l.strip()]
+    old_lines = [l for l in textfile.lines(old) if l.strip()]
     if not text_lines or not old_lines:
         return -1
     probe = old_lines[0].strip()
@@ -235,7 +235,7 @@ def closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
     if best_i < 0:
         return ""
     text_lines = textfile.lines(text)
-    old_lines = [l for l in old.splitlines() if l.strip()]
+    old_lines = [l for l in textfile.lines(old) if l.strip()]
     start = max(0, best_i - 1)
     end = min(len(text_lines), best_i + len(old_lines) + 1)
     return quoted("\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end)))

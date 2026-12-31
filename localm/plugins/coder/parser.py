@@ -1532,6 +1532,7 @@ def _readings_of(text: str) -> list[str]:
         plain = _RE_LINE_PREFIX.sub("", one)
         if plain != one:
             readings.append(plain)
+    readings = list(dict.fromkeys(readings))
     if "&quot;" in text or "&#" in text:
         import html
         readings += [html.unescape(r) for r in list(readings)]

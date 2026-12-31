@@ -230,8 +230,8 @@ class _PersistenceMixin:
                                 if original is not None else "")
                     added = removed = 0
                     matcher = difflib.SequenceMatcher(
-                        None, old_text.splitlines(keepends=True),
-                        new_text.splitlines(keepends=True))
+                        None, textfile.lines(old_text, keepends=True),
+                        textfile.lines(new_text, keepends=True))
                     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
                         if tag in ("replace", "delete"):
                             removed += i2 - i1
@@ -600,7 +600,7 @@ class _PersistenceMixin:
             try:
                 if fp.is_file():
                     text = textfile.read_text(fp)[:4000]
-                    body = "".join("+" + ln + "\n" for ln in text.splitlines())
+                    body = "".join("+" + ln + "\n" for ln in textfile.lines(text))
                     parts.append(f"--- /dev/null\n+++ b/{p}\n{body}")
             except Exception:
                 pass          # unreadable/binary new file: skip its snapshot
@@ -1059,7 +1059,7 @@ class _PersistenceMixin:
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
             note = replace_file(path, old)
-            lines = len(textfile.decode(old).splitlines())
+            lines = len(textfile.lines(textfile.decode(old)))
             return (f"restored {path} ({lines} lines)" + (f" [not atomic] {note}" if note else ""),
                     True)
         except Exception as e:
