@@ -58,7 +58,7 @@ def _agent(root, page=True, **kwargs):
     backend = MagicMock()
     backend.model_id, backend.native_tools = "test-model", False
     check = {"verify_cmd": detect_verify_command(root)} if page else {}
-    return Agent(backend=backend, cwd=root, auto_approve=True, self_verify=False, **{**check, **kwargs})
+    return Agent(backend=backend, cwd=root, auto_approve=True, **{"self_verify": False, **check, **kwargs})
 
 
 def _run(agent, *calls):

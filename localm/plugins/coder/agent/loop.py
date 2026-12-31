@@ -4369,6 +4369,8 @@ class _LoopMixin:
             command = self.check_at_end()
             due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
             state = project_checks.stand(self, "verify", command)[0] if due else ""
+        if command is None:
+            return ""
         then = "" if due == "due" else ", if you change a file first"
         if state == "yes":
             return f"LocaLM runs `{command_text(command)}` itself " + (
