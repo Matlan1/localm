@@ -26,9 +26,9 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
-from .confine import LocalmFolders, by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
-from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _LOCALMS, _SENT_AS, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut, is_key_name, localms_place, upload_name)
+from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
+from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
+                      _CollectionLeftOut, is_key_name, upload_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -464,7 +464,6 @@ class _CollectionIndexing(_CollectionLeftOut):
         keys.limited_to = sender if limited else None
         keys.parts = {str(keys.known_folder(p)) for t, p in zip(typed, paths, strict=True) if t in parts}
         roots_changed = self._record_roots(paths, keys)
-        folders = LocalmFolders()
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
         files = self._expand(paths, policy, not_indexed, keys)
@@ -567,10 +566,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if whose and whose == _file_of(owners, key) and known.get(_FILE_OF) != whose[_FILE_OF]:
                     known.update(whose)
                     meta_dirty = True
-                place = localms_place(key, folders)
-                if place is not None and known.get(_LOCALMS) != place:
-                    known[_LOCALMS] = place
-                    meta_dirty = True
                 skipped += 1
                 _finished(index)
                 continue
@@ -631,9 +626,6 @@ class _CollectionIndexing(_CollectionLeftOut):
             else:
                 added += 1
             self._put_doc_chunks(key, bool(known) and only is None, new_chunks, vectors)
-            place = localms_place(key, folders)
-            if place is None and known:
-                place = known.get(_LOCALMS)
             self._meta["docs"][key] = {
                 "mtime": stat.st_mtime, "size": stat.st_size,
                 "hash": digest,
@@ -642,7 +634,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                    or known and known.get(_KEY_FILE) else {}),
                 **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
                 **(whose if whose == _file_of(owners, key) else {}),
-                **({} if place is None else {_LOCALMS: place}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")

@@ -18,8 +18,8 @@ from .commit import finish_save, read_current
 from .confine import LocalmFolders
 from .files import _STATS_CACHE_KEY
 from .shown import namer, sendable, shown_names, told_a_key
-from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _PLACES, _below, _CollectionLeftOut,
-                      note_places, only_for_owner, opened_block, senders, tidy_left_out)
+from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
+                      only_for_owner, opened_block, senders, tidy_left_out)
 
 # What a key other than the owner's gets of a document: no hash, size or time.
 _OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
@@ -283,31 +283,7 @@ class _CollectionIntrospection:
             return None
         if not isinstance(meta, dict):
             return None
-        if note_places(meta):
-            cls.store_places(checked_name, base)
         return checked_name, coll_dir, meta
-
-    @classmethod
-    def store_places(cls, name: str, base: Optional[Path] = None) -> bool:
-        """Store which documents of the collection *name* are localm's own (``note_places``),
-        once. False when that could not be done now: a run holds the collection, or the disk
-        refuses it."""
-        base = base or _st.rag_dir()
-
-        def store() -> bool:
-            coll_dir = _st.collection_dir(name, base)
-            finish_save(coll_dir)
-            try:
-                meta = json.loads(read_current(coll_dir, "meta.json", lambda p: p.read_text(encoding="utf-8")))
-            except (FileNotFoundError, ValueError, RecursionError):
-                return True
-            if isinstance(meta, dict) and isinstance(meta.get("docs"), dict) and not meta.get(_PLACES):
-                if not note_places(meta):
-                    return False
-                with _files_changing(coll_dir):
-                    _st._storekit_atomic_write(coll_dir / "meta.json", _st.meta_json(meta))
-            return True
-        return bool(_st._if_free(name, base, store))
 
     @classmethod
     def _stats_from_meta(cls, checked_name: str, coll_dir: Path,
