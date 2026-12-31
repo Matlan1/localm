@@ -1133,7 +1133,7 @@ localm key list
 | `--never-expires` | `change` | Lets the key work for ever | |
 | `--name NAME` | `change` | Its new name | |
 | `--fs-access ACCESS` | `create`, `change` | `none`, or `host` for all files of this computer | `none` |
-| `--rag-root FOLDER` | `create`, `change` | Limits Knowledge to [this folder](rag.md#per-key-folder-scoping). Repeatable. With `change` these replace the ones the key has. | no own limit |
+| `--rag-root FOLDER` | `create`, `change` | The key may add files to Knowledge only from [this folder](rag.md#per-key-folder-scoping). Repeatable. With `change` these replace the ones the key has. | no own limit |
 | `--general-folders` | `change` | No folders of its own for Knowledge any more | |
 | `--allow-privileged` | `create`, `change` | Permits privileged scopes | refused |
 | `--allow-owner-provider-keys` | `create`, `change` | Lets the coding agent of this key use your OpenAI and Anthropic keys, at your cost | |

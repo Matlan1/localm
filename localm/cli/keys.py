@@ -468,11 +468,9 @@ def key_list():
                    "whole server disk). Defaults to none so a shared key cannot "
                    "browse your disk.")
 @click.option("--rag-root", "rag_roots", multiple=True,
-              help="A folder this key may index/query via RAG (repeatable). "
-                   "Setting this CONFINES the key's RAG reach to exactly these "
-                   "folders instead of your home dir + working dir + configured "
-                   "allowed roots. Omit to leave the key unrestricted (falls back "
-                   "to the global RAG indexing policy, same as today).")
+              help="A folder this key may add files to Knowledge from (repeatable), in "
+                   "place of the general rule: your home folder, the folder LocaLM "
+                   "was started in and the allowed folders.")
 @click.option("--expires-in", "expires_in", type=float, default=None,
               help="Expire this key after N seconds from now (e.g. 3600 for "
                    "1 hour, 86400 for 1 day). Omit for a key that never expires.")
@@ -502,9 +500,8 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
     has full host access; this is how you let (or deny) a shared device key browse
     the server disk.
 
-    --rag-root grants a per-key RAG-indexing folder allowlist (repeatable, default
-    unrestricted). The owner key is never confined by this; use it to hand a
-    shared key access to specific document folders only.
+    --rag-root names the only folders the key may add files to Knowledge from
+    (repeatable, default the general rule).
 
     --expires-in sets a relative time-to-live in seconds from now. Omit for a
     key that never expires.
@@ -641,7 +638,8 @@ def key_chat(key_id, switch):
 @click.option("--fs-access", "fs_access", type=click.Choice(["none", "host"]), default=None,
               help="Whether it may use the files on this computer: none, or host for all.")
 @click.option("--rag-root", "rag_roots", multiple=True,
-              help="A folder for Knowledge (repeatable). The folders given replace the ones it has.")
+              help="A folder it may add files to Knowledge from (repeatable). The folders given "
+                   "replace the ones it has.")
 @click.option("--general-folders", is_flag=True, default=False,
               help="No folders of its own for Knowledge: the general rule counts.")
 @click.option("--allow-owner-provider-keys/--no-owner-provider-keys", "owner_provider_keys", default=None,

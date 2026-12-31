@@ -893,8 +893,8 @@ def _run_rag(job: Job) -> str:
     (``indexing_policy(key_roots=...)``: the global policy for the owner and for a
     key without ``rag_roots``), so it never indexes a path an interactive add by
     that key would refuse, including a root that has since fallen outside the
-    allowed folders. Only the owner's job reads key and password files again. A job whose creating key has ``rag_roots`` that do not cover
-    the collection raises PermissionError and is not run. Deletion is non-destructive by design (see
+    allowed folders; what was indexed from there stays as it is. Only the owner's job reads
+    key and password files again. Deletion is non-destructive by design (see
     ``Collection.resync``).
 
     Privacy: a collection is explicit user data and is written in every session
@@ -916,12 +916,6 @@ def _run_rag(job: Job) -> str:
         raise JobRefused(
             "The key that created this job could not be re-confirmed at run "
             "time, so the job was not run")
-    if key_roots and not Collection.confined_to(name, key_roots, sender=sender):
-        logger.warning("jobs: job %s was not run: its key's RAG folders do not "
-                       "cover collection %s", job.id, name)
-        raise JobRefused(
-            f"The key that created this job is confined to RAG folders that do "
-            f"not cover every document in '{name}', so the job was not run")
     docs = coll.documents()
     if not docs and not coll.roots() or docs and coll.hidden_from(sender).issuperset(docs):
         return (f"'{name}' has nothing to re-sync: no indexed folders and no "

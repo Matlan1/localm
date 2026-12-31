@@ -425,13 +425,6 @@ class TestWhileASaveIsPending:
         assert not (pending / "kb" / commit.MARKER).exists()
         assert Collection.peek_stats("kb", pending)["n_docs"] == 4
 
-    def test_confinement_is_judged_on_the_documents_that_are_served(
-            self, pending):
-        keys = [k for k in Collection("kb", base=pending).documents()
-                if not k.endswith("d.txt")]
-        assert len(keys) == 3
-        assert Collection.confined_to("kb", keys, pending) is False
-
     def test_a_backfill_that_cannot_finish_it_writes_nothing(
             self, pending, monkeypatch):
         old = (pending / "kb" / "meta.json").read_bytes()

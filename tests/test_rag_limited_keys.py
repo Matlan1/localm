@@ -398,18 +398,6 @@ def test_a_deleted_collection_stays_deleted_when_the_owner_removes_the_hidden_fi
     assert kb.ask("owner", "DELETE", "/vault").status_code == 200 and not (rag_dir() / "vault").exists()
 
 
-def test_hidden_documents_outside_the_folders_of_a_key_do_not_shut_it_out(kb, tmp_path):
-    folder = tmp_path / "private"
-    folder.mkdir()
-    (folder / ".env").write_text("API_TOKEN=standin-panda", encoding="utf-8")
-    Collection("den").create().add_paths([folder / ".env"], key_files=True, named_keys=[str(folder / ".env")])
-    me, roots = kb.hash_of("adds"), [str(tmp_path / "of the key")]
-    Collection("den").create(me)
-    assert Collection.confined_to("den", roots, sender=me) is True and Collection.confined_to("den", roots) is False
-    coll = Collection("den")
-    assert coll.is_confined_to(roots, me) is True and coll.is_confined_to(roots) is False
-
-
 def test_the_list_and_the_details_count_no_hidden_vectors(kb):
     coll = Collection("kb")
     coll._vectors = [[1.0, 0.0, 0.0] if c["source"].endswith("prod.env") else None for c in coll._chunks]

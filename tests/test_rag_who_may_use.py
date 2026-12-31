@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from localm import auth
@@ -547,24 +547,6 @@ def test_a_scheduled_job_of_a_key_without_access(kb):
     kb.access("keys", "adds")
     with pytest.raises(JobError, match="There is no collection 'kb'"):
         _run_rag(job)
-
-
-def test_making_a_job_on_it_tells_nothing(kb, tmp_path):
-    from fastapi import HTTPException
-
-    from localm.plugins.builtin.jobs.plug import _check_rag_job_confinement
-    outside, inside = tmp_path / "outside", tmp_path / "inside"
-    for folder in (outside, inside):
-        folder.mkdir()
-    (outside / "x.md").write_text("tandems", encoding="utf-8")
-    Collection("kb").add_paths([outside])
-    kb.key("jobs", ["rag", "jobs"], rag_roots=[str(inside)])
-    asked = Request({"type": "http", "method": "POST", "path": "/api/jobs", "query_string": b"", "app": kb.client.app,
-                     "headers": [(b"authorization", f"Bearer {kb.keys['jobs']}".encode())], "client": ("127.0.0.1", 1)})
-    with pytest.raises(HTTPException):
-        _check_rag_job_confinement("rag", "kb", asked)
-    kb.access("owner")
-    assert _check_rag_job_confinement("rag", "kb", asked) is _check_rag_job_confinement("rag", "nowhere", asked) is None
 
 
 # --------------------------------------------------------------------------- #

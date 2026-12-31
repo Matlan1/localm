@@ -23,7 +23,6 @@
   "embedding_model": "bge-small-en-v1.5",
   "embedding_model_mixed": false,
   "exists": true,
-  "is_confined_to_nothing": true,
   "queries": [
    {
     "hits": [
@@ -373,7 +372,6 @@
   "embedding_model": "bge-small-en-v1.5",
   "embedding_model_mixed": false,
   "exists": true,
-  "is_confined_to_nothing": true,
   "queries": [
    {
     "hits": [
@@ -745,7 +743,6 @@
   "embedding_model": null,
   "embedding_model_mixed": false,
   "exists": true,
-  "is_confined_to_nothing": true,
   "queries": [
    {
     "hits": [
@@ -1093,7 +1090,6 @@
   "embedding_model": "bge-small-en-v1.5",
   "embedding_model_mixed": true,
   "exists": true,
-  "is_confined_to_nothing": true,
   "queries": [
    {
     "hits": [

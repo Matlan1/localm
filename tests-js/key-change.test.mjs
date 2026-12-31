@@ -219,7 +219,7 @@ test("the form shows what the key reaches, and Save sends none of it untouched",
     ["own", ["D:\\docs", "D:\\notes"], true, false]);
   const row = p.window.document.querySelectorAll("#keys-list .key-row")[2].textContent;
   assert.match(row, /uses the folders on this computer/);
-  assert.match(row, /Knowledge from 2 folders/);
+  assert.match(row, /adds files from 2 folders/);
   assert.deepEqual(await p.save(), { name: "helper" });
 });
 

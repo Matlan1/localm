@@ -1202,7 +1202,7 @@ The answer has the new key in `key`. It is shown only this once.
 | `name`, `scopes` | The scopes are a list. An unknown one is a `400` that suggests the closest. |
 | `expires_in`, `expires` | Seconds from now, or a Unix time. Without either the key does not expire. |
 | `fs_access` | `host` lets the key browse this computer's files. Default `none`. |
-| `rag_roots` | The only folders the key may use for Knowledge |
+| `rag_roots` | The only folders the key may add files to Knowledge from |
 | `owner_provider_keys` | `true` lets it use your Claude and OpenAI keys, at your cost |
 | `memory` | `own` (default) gives the key a [memory](memory.md) of its own, `owner` lets it use yours. Owner or `admin` only. |
 
