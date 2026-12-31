@@ -894,13 +894,9 @@ class NotReached(UnresolvableHost):
         self.plain = plain or message
 
 
-class ServerNotProven(NetworkPolicyError):
+class ServerNotProven(NotReached):
     """Behind the proxy, LocaLM cannot tell whether the server is one of the person's own
-    network. *plain* as in ``NotReached``."""
-
-    def __init__(self, message: str, plain: str):
-        super().__init__(message)
-        self.plain = plain
+    network."""
 
 
 def told(exc: BaseException) -> str:
@@ -1084,19 +1080,16 @@ def _refuse_inside_name(host: str, inside_too: bool) -> None:
             _behind_proxy(host))
 
 
-def _routed_session(scheme: str, host: str, ways: list, pinned: list):
-    """The session to *host* when *ways* holds a proxy, or None when the way is direct
+def _route(scheme: str, host: str, ways: list, pinned: list) -> Optional[_Route]:
+    """The route to *host* when *ways* holds a proxy, or None when the way is direct
     after all: a server at a private address the settings allow is never asked for
     through a proxy."""
-    from localm import netpin
-    from localm.wayout import proof
     inside_too = bool(_config().get("net_allow_private", False))
     if any(_is_blocked_ip(ipaddress.ip_address(ip)) for ip in pinned):
         return None
     if not pinned:
         _refuse_inside_name(host, inside_too)
-    return netpin.routed_session(_Route(scheme, host, ways, pinned, pinned, inside_too),
-                                 proof.tls_context())
+    return _Route(scheme, host, ways, pinned, pinned, inside_too)
 
 
 def _session_for(url: str, *, search_backend: bool = False,
@@ -1133,15 +1126,15 @@ def _session_for(url: str, *, search_backend: bool = False,
         ips = [ip for ip in ips
                if ":" not in ip or ipaddress.ip_address(ip) in _NAT64_WELL_KNOWN_NET]
     if not exempt:
-        from localm.wayout import routes
+        from localm.wayout import proof, routes
         try:
             ways = routes.ways(url)
         except routes.WayUnknown as exc:
             raise NotReached(str(exc)) from exc
-        if any(not way.direct for way in ways):
-            session = _routed_session(parsed.scheme, host, ways, ips)
-            if session is not None:
-                return session
+        route = (_route(parsed.scheme, host, ways, ips)
+                 if any(not way.direct for way in ways) else None)
+        if route is not None:
+            return netpin.routed_session(route, proof.tls_context())
     if not ips:
         raise UnresolvableHost(_not_found(parsed.hostname or ""))
     return netpin.pinned_session(ips)

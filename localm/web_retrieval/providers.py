@@ -471,6 +471,7 @@ class ServiceSearchProvider:
             self._not_refused += 1
             if isinstance(exc, services.ServiceFailure):
                 failure = exc
+                self.notice.way_out = self.notice.way_out or exc.way_out
             else:
                 logger.warning("web search: the answer of %s could not be "
                                "handled (%s)", services.label(service_id),
