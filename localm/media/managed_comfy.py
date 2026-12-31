@@ -41,6 +41,7 @@ from typing import Callable, Optional
 import filelock  # noqa: F401
 
 from localm import config as localm_config
+from localm import models_folder
 from localm import storekit
 from localm.debuglog import logger
 
@@ -56,7 +57,7 @@ _remove_lock = threading.Lock()
 # Directory names under LOCALM_HOME. Kept as constants so S2/S3 and the CLI all
 # agree on the one layout.
 _INSTALL_DIRNAME = "comfyui"
-_MODELS_DIRNAME = "comfyui-models"
+_MODELS_DIRNAME = models_folder.COMFY_MODELS
 
 # The managed instance runs on its OWN loopback port, distinct from the ComfyUI
 # default (8188), so localm's managed ComfyUI and a user's own ComfyUI can run at

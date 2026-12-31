@@ -4816,9 +4816,22 @@ def _register_with_dedup(
 
 
 
+def _in_own_comfy_models(resolved: Path) -> bool:
+    """Whether the resolved path *resolved* lies in the models folder of localm's ComfyUI,
+    with no link or mounted folder from that folder down to it, itself included."""
+    comfy = _data_folder() / models_folder.COMFY_MODELS
+    if not comfy.is_dir() or models_folder.is_link(comfy):
+        return False
+    root = comfy.resolve()
+    return root in resolved.parents and not any(
+        models_folder.is_link(folder) for folder in resolved.parents if root in folder.parents)
+
+
 def is_owned_model_path(path, models_root: Optional[Path] = None) -> bool:
     """THE definition of "this file is localm's to delete": it lives strictly
-    inside ``<data dir>/models``.
+    inside ``<data dir>/models``, or inside ``<data dir>/comfyui-models``, the models
+    folder of localm's ComfyUI, with no link or mounted folder on the way
+    (:func:`_in_own_comfy_models`).
 
     Every caller that decides whether a registered file is managed MUST route
     through this. Today that is the deletion in :func:`remove_model`, the
@@ -4846,12 +4859,15 @@ def is_owned_model_path(path, models_root: Optional[Path] = None) -> bool:
     rmtree of the whole library.
 
     *models_root* lets a caller hoist an already-resolved root out of a loop
-    (sync_models_dir walks the whole registry); it must be a RESOLVED path.
+    (sync_models_dir walks the whole registry); it must be a RESOLVED path, and
+    only what lies inside it counts then.
     An unresolvable path is not one we are willing to delete under, so it is
     reported as not owned rather than raising at the call site."""
-    root = models_root if models_root is not None else _mm.MODELS_DIR.resolve()
     try:
-        return root in Path(path).resolve().parents
+        resolved = Path(path).resolve()
+        if models_root is not None:
+            return models_root in resolved.parents
+        return _mm.MODELS_DIR.resolve() in resolved.parents or _in_own_comfy_models(resolved)
     except (OSError, ValueError):
         # ValueError, not just OSError: a stored path containing an embedded NUL
         # makes resolve() raise ValueError, and this gate is reached from the
@@ -5084,7 +5100,7 @@ def is_shared_model_path(path) -> bool:
     if models_folder.is_shared(own):
         return not is_owned_model_path(path) and is_owned_model_path(path, own.parent.resolve())
     home = _data_folder()
-    return (is_owned_model_path(path) and models_folder.became_link(home)
+    return (is_owned_model_path(path, own.resolve()) and models_folder.became_link(home)
             and not models_folder.noted(home, _model_files(Path(path))))
 
 

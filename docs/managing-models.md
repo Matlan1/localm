@@ -371,7 +371,7 @@ localm rm MODEL
 
 LocaLM first says for each file whether it is deleted:
 
-- A file in LocaLM's own `models` folder is deleted with the last name that uses it.
+- A file in LocaLM's own `models` folder, or in the `comfyui-models` folder of its ComfyUI, is deleted with the last name that uses it.
 - A file you added from another place stays. Only the entry goes.
 
 Some models need a step more:
