@@ -416,8 +416,9 @@ def save_user_report(description: str = "", *, summary: str = "",
             elif log_unavailable:
                 context["log_unavailable"] = log_unavailable
             try:
-                from localm.updater import failed_update_output
-                if printed := failed_update_output():
+                from localm.config import home_dir
+                from localm.update_mechanism.applier import failed_uv_output
+                if printed := failed_uv_output(home_dir() / "updates"):
                     context["update_output"] = printed
             except Exception:
                 from localm.debuglog import logger

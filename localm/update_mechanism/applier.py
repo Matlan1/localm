@@ -1051,6 +1051,26 @@ def try_again(text: str, answers, say: Callable[[str], None] = restoring.say) ->
     return restoring._try_again(answers, then="", tell=say)
 
 
+def read_result(updates: Path) -> Optional[dict]:
+    """How the last update ended, from :data:`RESULT` in the folder *updates*; None without
+    a readable one."""
+    try:
+        raw = json.loads((updates / RESULT).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def failed_uv_output(updates: Path) -> str:
+    """What uv printed when the last update failed (:func:`read_result`), under the line
+    that says how that update ended; "" when it succeeded, when uv was not what failed and
+    when no update is recorded."""
+    last = read_result(updates)
+    if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
+        return ""
+    return f"{last.get('note')}\n{last['output']}"
+
+
 def _uv_output(error: Optional[BaseException]) -> str:
     """What uv printed for *error* (:func:`.packages.refused`) or for the error it was
     raised from, "" without one."""

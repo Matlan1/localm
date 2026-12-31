@@ -1292,24 +1292,10 @@ def last_result(*, since: float = 0.0) -> Optional[dict]:
     (``update_mechanism.applier.RESULT``): ``{state, from, to, version, note, notes,
     lines, at}``. None when none ended after *since* (seconds since the epoch)."""
     from localm.update_mechanism import applier
-    try:
-        raw = _json.loads((_updates_dir(create=False) / applier.RESULT).read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    if not isinstance(raw, dict) or float(raw.get("at") or 0) < since:
+    raw = applier.read_result(_updates_dir(create=False))
+    if raw is None or float(raw.get("at") or 0) < since:
         return None
     return raw
-
-
-def failed_update_output() -> str:
-    """What uv printed when the last update failed (``output`` of :func:`last_result`),
-    under the line that says how that update ended; "" when it succeeded, when uv was not
-    what failed and when no update is recorded."""
-    last = last_result()
-    if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
-        return ""
-    return f"{last.get('note')}\n{last['output']}"
 
 
 def log_applied_update(home) -> bool:
