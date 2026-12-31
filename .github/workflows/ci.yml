@@ -1068,6 +1068,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/ci_scope.py --github-output
+      # The Python gate runs this step for every other change.
+      - name: Hygiene of a change nothing else reads
+        if: steps.jobs.outputs.python_pr_gate_plan == '[]'
+        run: python scripts/check_hygiene.py
 
   # Mutation testing (mutmut) for the eight trust-boundary modules
   # scripts/check_coverage_floors.py tracks - see pyproject.toml

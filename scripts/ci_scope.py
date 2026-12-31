@@ -54,8 +54,9 @@ import tests_since  # noqa: E402
 LINUX, WINDOWS = "ubuntu-latest", "windows-latest"
 LABEL = "full-ci"
 PLAN = "python-pr-gate-plan"
-#: The files no test, build or check of a pull request reads: the pictures of the README. A
-#: text, such as an issue template or a drawing in SVG, is read by the hygiene check.
+#: The files nothing on a pull request reads but the hygiene check, which the job of this script
+#: runs for them: the pictures of the README. One that git tracks as executable is a mistake
+#: tests/test_update_launchers.py finds, so it starts the Python gate.
 NOTHING_READS = re.compile(r"\.github/images/.*\.(?:png|jpe?g|gif|webp|mp4)$")
 #: The files a step of the Python gate reads, by the name of its output.
 STEPS = {"ruff": re.compile(r".*\.(?:pyi?|pyw|ipynb)$|pyproject\.toml$|uv\.lock$|\.github/requirements/"),
@@ -106,8 +107,8 @@ JOBS: dict[str, Job] = {
     "window-tests": Job(
         "Linux app window (real Qt window)", "Downloads and Ctrl+C in the window",
         # The second test starts the whole program and ends it with Ctrl+C: what a start and a stop go through.
-        re.compile(r"localm/(?:__main__|appface|applaunch|portmux|procs|instances|stdio|selfcmd)\.py"
-                   r"|localm/cli/(?:__init__|_core)\.py|localm/plugins/gui/cli\.py|localm/inference/http_server\.py"
+        re.compile(r"localm/(?:__init__|__main__|config|debuglog|appface|applaunch|portmux|procs|instances|stdio|selfcmd)\.py"
+                   r"|localm/cli/(?:__init__|_core)\.py|localm/plugins/(?:engine|gui/cli)\.py|localm/inference/http_server\.py"
                    r"|tests/test_appface_qt_downloads_window\.py|tests/test_gui_ctrl_c_window\.py|tests/conftest\.py"
                    r"|pyproject\.toml|uv\.lock|\.github/requirements/editable\.txt|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
         labelled=True),
@@ -199,11 +200,12 @@ def still_green(wanted: set[tuple[str, str]], event: dict, repo: str, api=tests_
     return green
 
 
-def decide(changed: list[str], full_ci: bool, earlier) -> dict[str, dict[str, str]]:
-    """``{job: {system: answer}}``; *earlier* maps the needed pairs to still_green()."""
+def decide(changed: list[str], full_ci: bool, earlier, executable: frozenset[str] = frozenset()) -> dict[str, dict[str, str]]:
+    """``{job: {system: answer}}``; *earlier* maps the needed pairs to still_green(), *executable* are the
+    files git tracks as programs."""
     wanted = needed(changed, full_ci)
     green = {} if full_ci or not wanted else earlier(wanted)
-    gate = RUN if any(not NOTHING_READS.match(path) for path in changed) else NOT_NEEDED
+    gate = RUN if any(not NOTHING_READS.match(path) or path in executable for path in changed) else NOT_NEEDED
     return {PLAN: {LINUX: gate}, **{key: {system: NOT_NEEDED if (key, system) not in wanted
                                           else GREEN_AT + green[key, system] if (key, system) in green else RUN
                                           for system in job.systems} for key, job in JOBS.items()}}
@@ -231,6 +233,8 @@ def main(argv: list[str]) -> int:
         full_ci = any(label.get("name") == LABEL for label in event["pull_request"].get("labels") or [])
         changed = [path for path in tests_since._git(
             "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0") if path]
+        executable = frozenset(line.partition("\t")[2] for line in tests_since._git("ls-files", "-s", "-z").split("\0")
+                               if line.startswith("100755 "))
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as e:
         print(f"::error::the change of this pull request cannot be read: {e!r}")
         return 1
@@ -242,7 +246,7 @@ def main(argv: list[str]) -> int:
                 subprocess.CalledProcessError) as e:
             print(f"::warning::the earlier runs cannot be read, so every needed job runs: {e!r}")
             return {}
-    decisions = decide(changed, full_ci, earlier)
+    decisions = decide(changed, full_ci, earlier, executable)
     lines = outputs(decisions, changed)
     print("\n".join(lines))
     if args.github_output:

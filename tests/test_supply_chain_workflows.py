@@ -13,6 +13,7 @@ well-meant edit could silently break:
   - scorecard.yml keeps the shape the Scorecard webapp accepts for publishing.
 """
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -122,6 +123,19 @@ def test_nothing_of_ours_downloads_a_release_of_localm():
     assert [f.name for f, text in texts.items() if "release download" in text or '"release", "download"' in text] == []
     zip_step = next(s for s in _steps(_load("release-attest.yml"), "build") if s.get("name") == "Read the checksum of the release zip")
     assert ".digest" in zip_step["run"]
+
+
+def test_the_update_trial_packs_what_a_release_holds():
+    spec = importlib.util.spec_from_file_location("real_update_packs", REPO_ROOT / "scripts" / "real_update.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name in ("localm/updater.py", "scripts/report_issue.py", "README.md", "docs/privacy.md", "setup.sh", "uv.lock"):
+        assert mod.shipped(name), name
+    for name in ("tests/conftest.py", "tests-js/a.mjs", ".github/workflows/ci.yml", ".gitignore", "scripts/ci_scope.py",
+                 "docs/development.md", "package.json", "docker/Dockerfile"):
+        assert not mod.shipped(name), name
+    keys = mod.release_keys("HEAD")
+    assert keys and all(re.fullmatch("[0-9a-f]{64}", key) for key in keys)
 
 
 def test_release_attest_attaches_the_provenance_bundle_as_intoto_jsonl():

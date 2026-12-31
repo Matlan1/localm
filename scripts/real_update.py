@@ -14,7 +14,8 @@ update program has to find it there; and the build's server is asked to go back.
 
 The update server is a stand-in on this machine with a certificate made for the run. The
 last release is packed from its tag, the way the build is packed from its commit: the
-published file is not fetched, because GitHub counts that as a download of a user. Both are
+published file is not fetched, because GitHub counts that as a download of a user. Both hold the
+files a release holds, with its line ends (LEFT_OUT). Both are
 signed with one key made for the run, and both are packed so that they trust it: a server that
 runs already keeps the key it was started with.
 
@@ -43,6 +44,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from affected_tests import SHIPPED_SCRIPTS  # noqa: E402
 from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -82,16 +84,39 @@ def newer_than(version: str) -> str:
     return f"{first}.{int(last) + 1}"
 
 
+#: What the repository holds and a release does not.
+LEFT_OUT = re.compile(r"(?:tests|tests-js|tests-e2e|tools|docker|\.github|\.clusterfuzzlite)/|\.git(?:ignore|attributes)$"
+                      r"|(?:package|package-lock)\.json$|(?:eslint|playwright)\.config\.mjs$|mkdocs\.yml$"
+                      r"|docs/(?:development|gui-design|llamacpp-binding)\.md$|docs/layering\.toml$")
+
+
+def shipped(name: str) -> bool:
+    """Whether a release holds the file *name* of the repository."""
+    return name in SHIPPED_SCRIPTS if name.startswith("scripts/") else not LEFT_OUT.match(name)
+
+
+def release_keys(commit: str) -> set[str]:
+    """The keys whose signature the updater of *commit* accepts on a release."""
+    text = subprocess.run(["git", "-C", str(REPO), "show", f"{commit}:localm/updater.py"], check=True,
+                          capture_output=True, text=True, encoding="utf-8").stdout
+    found = re.search(r'"release": \{\s*"threshold": 1,\s*"keys": \[((?:\s*"[0-9a-f]{64}",?)+)', text)
+    keys = set(re.findall(r"[0-9a-f]{64}", found[1])) if found else set()
+    if not keys:
+        raise Wrong(f"the release keys of {commit} were not found in localm/updater.py")
+    return keys
+
+
 def pack(commit: str, target: Path, version: str | None, public: str) -> str:
     """Pack *commit* as a release build in *target*, as *version* when given, that trusts releases
     signed with the key *public*. Returns its version."""
     sys.path.insert(0, str(REPO))
     from localm import update_package, updater_components
-    subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit], check=True)
+    subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=true", "archive", "--format=zip", "-o", str(target), commit], check=True)
     parts = {}
     with zipfile.ZipFile(target) as z:
         for item in z.infolist():
-            parts[item.filename] = (item, z.read(item))
+            if not item.is_dir() and shipped(item.filename):
+                parts[item.filename] = (item, z.read(item))
     if version:
         parts["VERSION"] = (parts["VERSION"][0], f"{version}\n".encode())
     item, updater = parts["localm/updater.py"]
@@ -437,12 +462,12 @@ def look(install: Install, version: str, torch: str | None) -> None:
 
 
 def nothing_taken_for_the_persons(install: Install) -> None:
-    """The only file this check changes itself is the one with the update keys, so an update
-    keeps no other one as the person's own. Raises Wrong."""
+    """Nobody changed a file of the install, so an update keeps none as the person's own.
+    Raises Wrong."""
     kept = [f.relative_to(folder).as_posix().split("/", 1)[1]
             for folder in (install.root / ".localm-update" / "kept", install.root / ".venv" / ".localm-kept")
             for f in folder.rglob("*") if f.is_file()]
-    if set(kept) - {"localm/updater.py"}:
+    if kept:
         raise Wrong(f"the update took files for the person's own: {', '.join(sorted(kept))}")
 
 
@@ -465,6 +490,8 @@ def main(argv: list[str]) -> int:
     fetch(f"the tag {tag}", lambda: subprocess.run(
         ["git", "-C", str(REPO), "fetch", *(["--depth", "1"] if shallow else []), f"https://github.com/{repo}",
          f"refs/tags/{tag}:refs/tags/{tag}"], check=True))
+    if not release_keys(tag) & release_keys(args.commit):
+        raise Wrong(f"this build accepts no signature {tag} was published with, so nobody could go back to it")
     key, public = new_key()
     if (packed := pack(tag, old, None, public)) != last:
         raise Wrong(f"the tag {tag} holds version {packed}")

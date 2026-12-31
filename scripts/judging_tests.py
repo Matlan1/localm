@@ -92,12 +92,14 @@ JUDGES: dict[str, tuple[str, ...]] = {
     ),
     "tests/test_docs_pages.py": (
         "test_every_link_and_heading_exists",
+        "test_every_option_of_every_command_is_documented",
         "test_every_page_the_program_names_exists",
         "test_no_paragraph_is_a_wall_of_text",
     ),
     "tests/test_docs_reaudit_enumerations.py": (
         "test_architecture_md_route_modules_match_the_routes_package",
         "test_llamacpp_binding_module_table_lists_every_module_in_the_package",
+        "test_ollama_api_auth_table_names_only_mounted_paths_and_every_constant_path",
     ),
     "tests/test_doctor_exit_and_findings.py": (
         "test_every_fault_switch_is_listed",
@@ -196,6 +198,7 @@ JUDGES: dict[str, tuple[str, ...]] = {
     ),
     "tests/test_routes_tell_no_owner_words.py": (
         "test_a_smaller_key_is_told_no_word_of_the_owners",
+        "test_every_row_of_the_table_names_a_route",
         "test_the_owner_is_told_every_marked_word",
     ),
     "tests/test_selfcmd.py": (
@@ -225,6 +228,9 @@ JUDGES: dict[str, tuple[str, ...]] = {
         "test_no_test_skips_on_a_caught_tcl_error",
     ),
     "tests/test_tree_scanners_registered.py": (
+        "test_a_test_that_walks_the_checkout_itself_is_named_a_judge",
+        "test_every_file_a_judge_also_reads_is_one_its_scan_selects",
+        "test_every_judging_test_exists_in_a_scanner",
         "test_the_registry_matches_the_walks_of_the_checkout",
     ),
     "tests/test_update_launchers.py": (

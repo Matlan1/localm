@@ -125,12 +125,12 @@ result of the matching `scripts/confirm_*_runtime.py`. For llama.cpp, see
 | `window-tests` | The Linux app window, if the change touches it |
 | `gui-tests` | `npm test`, if the change touches the web page, its tests or a file they read |
 | `proxy-tests`, `voice-stack`, `optional-stacks` | The update proxy, the speech tests, and the tests that need PyTorch or another optional package, each if the change touches its files |
-| `real-update` | Installs the last release with its own setup, runs `localm update` to this build, starts it, asks a small model something, and goes back. On Windows and on Linux, if the change touches the packages or the updater |
+| `real-update` | Installs the last release, packed from its tag, with its own setup, runs `localm update` to this build, starts it, asks a small model something, and goes back. On Windows and on Linux, if the change touches the packages or the updater |
 | `mutation-test` | Mutation tests of the security modules, only with the label `mutation-test` |
 | `merge-policy` | The summary of the checks above. If a test job failed, its first line names the system, the job and the failed tests |
 
-A change of files that no check reads, such as the pictures in `.github/images/`, starts none of these but `mutation-scope` and
-`merge-policy`. `scripts/ci_scope.py` holds the list of files for each job.
+A change of nothing but the pictures in `.github/images/` starts none of these but `mutation-scope`, which runs the hygiene check on
+it, and `merge-policy`. `scripts/ci_scope.py` holds the list of files for each job.
 
 A later push runs only the tests affected since the last finished run, those that failed, and those that have not passed yet. A
 change to a module that most tests import runs all tests that import it. The other jobs in the table stay green after a later push
@@ -150,7 +150,7 @@ merge, but fix what they find.
 `master` accepts only pull requests whose `merge-policy` check has passed. An approving review is not required, and force pushes are
 blocked. The rules are in `.github/rulesets/master.json` and `scripts/merge_policy.py`.
 
-- Without a label, `mutation-scope` and every check it asked for must pass.
+- Without a label, `mutation-scope` and every check of the table it asked for must pass.
 - With the label `full-ci`, the whole suite runs on Linux and Windows and must pass. A pull request that sets a final version in
   `VERSION` needs it. A beta does not.
 - With the label `mutation-test`, the mutation tests of the changed security modules must pass as well.

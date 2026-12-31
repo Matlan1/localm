@@ -49,11 +49,11 @@ def _systems(decisions, answer="run"):
 @pytest.mark.parametrize("changed,expected", [
     ([GUI], {("gui-tests", LINUX)}), (["tests-js/chat.test.mjs"], {("gui-tests", LINUX)}),
     (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", LINUX)}), (["scripts/page_tests.py"], set()),
-    (["CHANGELOG.md"], {("gui-tests", LINUX)}), (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX), LINT}),
+    (["CHANGELOG.md"], {("gui-tests", LINUX)}), (["CHANGELOG.md", "localm/audit.py"], {("gui-tests", LINUX), LINT}),
     (["package.json"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
-    (["localm/config.py"], {LINT}), (["docs/jobs.md"], set()), ([".github/images/chat.png"], set()), ([], set()),
+    (["localm/config.py"], {LINT, WINDOW}), (["localm/audit.py"], {LINT}), (["docs/jobs.md"], set()), ([".github/images/chat.png"], set()), ([], set()),
     ([".github/dependabot.yml"], set()), ([".github/workflows/docs.yml"], set()), (["tests/_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
-    ([".github/basedpyright-baseline.json"], {LINT}), (["localm/appface.py"], {LINT, WINDOW}), (["tests/test_gui_ctrl_c_window.py"], {WINDOW}),
+    ([".github/basedpyright-baseline.json"], {LINT}), (["localm/appface.py"], {LINT, WINDOW}), (["localm/debuglog.py"], {LINT, WINDOW}), (["tests/test_gui_ctrl_c_window.py"], {WINDOW}),
     (["x/package.json"], set()),
     ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX), LINT}),
     (["tests/test_abort_callback_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
@@ -86,7 +86,9 @@ def test_the_label_needs_its_jobs_and_counts_no_earlier_green(cs):
 
 
 @pytest.mark.parametrize("path", [".github/images/chat.png", ".github/images/new/a.webp", ".github/images/b.jpg"])
-def test_files_nothing_reads_start_no_job_at_all(cs, path):
+def test_a_picture_starts_no_job_at_all_unless_git_tracks_it_as_a_program(cs, path):
+    assert cs.decide([path], False, lambda wanted: {}, frozenset({path}))[cs.PLAN] == {LINUX: "run"}
+    assert cs.decide([path], False, _never, frozenset({"setup.sh"}))[cs.PLAN] == {LINUX: "not needed"}
     decisions = cs.decide([path], False, _never)
     assert {a for systems in decisions.values() for a in systems.values()} == {"not needed"}
     assert set(cs.outputs(decisions, [path])[:-1]) == {
@@ -99,6 +101,15 @@ def test_files_nothing_reads_start_no_job_at_all(cs, path):
     ["x/.github/images/chat.png"], [".github/images/chat.png", "localm/config.py"]])
 def test_any_other_file_starts_the_python_gate(cs, changed):
     assert cs.decide(changed, False, lambda wanted: {})[cs.PLAN] == {LINUX: "run"}
+
+
+def test_the_hygiene_check_reads_what_nothing_else_does():
+    """It finds a home folder or a token in the bytes of a picture (tests/test_check_hygiene_push.py)."""
+    steps = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]["mutation-scope"]["steps"]
+    jobs = next(i for i, s in enumerate(steps) if s.get("id") == "jobs")
+    assert steps[jobs + 1] == {"name": "Hygiene of a change nothing else reads",
+                               "if": "steps.jobs.outputs.python_pr_gate_plan == '[]'",
+                               "run": "python scripts/check_hygiene.py"}
 
 
 def test_no_test_and_no_script_names_a_file_nothing_reads(cs):
@@ -138,7 +149,7 @@ _GUI_WINDOWS = _job("GUI tests (jsdom, windows-latest)", "GUI tests (jsdom)")
 _LINT = _job("Lint (ruff)", "Type check (basedpyright, baseline ratchet)")
 
 
-def _green(cs, runs, changed_since, changed=("package.json", "localm/config.py")):
+def _green(cs, runs, changed_since, changed=("package.json", "localm/audit.py")):
     """decide() over *runs*, ``{commit: [the jobs of each run, the newest run first]}``, the newest
     commit first; *changed_since* maps a commit to the files that differ to the head."""
     listed = {"workflow_runs": [
@@ -169,7 +180,7 @@ def test_a_green_holds_until_a_file_the_job_looks_at_changes(cs):
     assert held["lint"] == {LINUX: "green at " + "b" * 40}
     assert _systems(_green(cs, runs, {"b": [GUI]})[0]) == {("gui-tests", WINDOWS), ("gui-tests", LINUX)}
     assert _systems(_green(cs, runs, {"b": ["CHANGELOG.md"]})[0]) == {("gui-tests", LINUX)}
-    assert _systems(_green(cs, runs, {"b": ["localm/config.py"]})[0]) == {("lint", LINUX)}
+    assert _systems(_green(cs, runs, {"b": ["localm/audit.py"]})[0]) == {("lint", LINUX)}
 
 
 @pytest.mark.parametrize("jobs", [
