@@ -1246,18 +1246,21 @@ def _untrusted_prompt_ranges(tokenizer, template_messages, text,
 
 def _segment_token_ids(tokenizer, text, ranges):
     """Token ids of *text*, each trust segment tokenised on its own with special
-    tokens split inside the untrusted ranges only."""
-    from localm.textguard import split_by_trust
+    tokens, and the words the chat template uses as marks (``textguard.whole_marks``),
+    split inside the untrusted ranges only."""
+    from localm.textguard import cut_marks, split_by_trust, whole_marks
 
+    def ids_of(piece, split):
+        return tokenizer(piece, add_special_tokens=False, split_special_tokens=split)["input_ids"]
+
+    marks = whole_marks(
+        _chat_template_text(tokenizer), lambda word: ids_of(word, True),
+        lambda ids: tokenizer.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)) if ranges else ()
     ids = []
     for segment, is_untrusted in split_by_trust(text, ranges):
-        if not segment:
-            continue
-        ids.extend(tokenizer(
-            segment,
-            add_special_tokens=False,
-            split_special_tokens=bool(is_untrusted),
-        )["input_ids"])
+        for piece in cut_marks(segment, marks) if is_untrusted else [segment]:
+            if piece:
+                ids.extend(ids_of(piece, bool(is_untrusted)))
     return ids
 
 
@@ -1274,9 +1277,9 @@ def _tokenize_prompt(tokenizer, template_messages, text, device, *,
     the template still parses.
 
     SCOPE: the knob covers added tokens registered with ``special=True``, which
-    is how chat templates register their role markers. An added token registered
-    with ``special=False`` still resolves to its own id inside an untrusted span;
-    only the text-level defang applies to that case. Pinned by
+    is how chat templates register their role markers. One registered with
+    ``special=False`` (``<think>`` in Qwen's models) is cut in two there when the
+    chat template uses it; any other resolves to its own id. See
     test_the_knob_covers_special_added_tokens_only.
 
     ``add_special_tokens=False`` throughout: the template already emitted the

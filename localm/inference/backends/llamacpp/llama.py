@@ -43,8 +43,8 @@ from localm.kv_cache import (
     refusal_status,
 )
 from localm.textguard import (
-    content_spans_via_sentinels, map_untrusted_ranges, split_by_trust,
-    untrusted_spans_of,
+    content_spans_via_sentinels, cut_marks, map_untrusted_ranges, split_by_trust,
+    untrusted_spans_of, whole_marks,
 )
 
 from . import _alloc_guard
@@ -411,6 +411,8 @@ class _Tokenizer:
     _separators_untrusted: tuple = ()
     # Whether a text may be tokenised in chunks; False until a load decides.
     _chunkable: bool = False
+    # Words of the chat template that stay one token without special-token parsing.
+    _marks: tuple[str, ...] = ()
 
     def use_context(self, ctx_ptr: Any) -> None:
         """Tokenise against the context *ctx_ptr* from now on."""
@@ -433,6 +435,7 @@ class _Tokenizer:
             pretokenizer_guard.can_split(self._pre_type)
             and bool(self._separators)
             and self._tokens_join_across_cuts(model_ptr))
+        self._marks = self._read_marks(model_ptr)
         hazard = pretokenizer_guard.hazard_note(self._pre_type)
         if hazard is not None:
             from localm.debuglog import logger
@@ -446,6 +449,20 @@ class _Tokenizer:
                     "tokenizer: this model declares tokenizer.ggml.pre=%r, whose "
                     "pre-tokenizer regex %s. Such input will be refused rather "
                     "than tokenised.", self._pre_type, hazard)
+
+    def _read_marks(self, model_ptr) -> tuple[str, ...]:
+        """``textguard.whole_marks`` of this model; none, logged, when they cannot be read."""
+        try:
+            return whole_marks(
+                api.llama_model_chat_template(model_ptr) or "",
+                lambda text: self._encode_segment(text, False, False),
+                lambda ids: b"".join(map(self.token_to_piece_bytes, ids)).decode("utf-8", errors="replace"))
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.warning(
+                "tokenizer: the marks of this model could not be read (%s: %s); one in a "
+                "file or a web page reaches the model as a mark", type(exc).__name__, exc)
+            return ()
 
     def _tokens_join_across_cuts(self, model_ptr) -> bool:
         """True when tokenizing a text in consecutive chunks and joining the
@@ -479,9 +496,9 @@ class _Tokenizer:
         ordinary text and cannot forge a role boundary. Everything else, the
         chat template's own role markers included, keeps ``parse_special=True``.
 
-        SCOPE: this covers the tokens the native tokenizer treats as special,
-        which is how a chat template's role markers are registered. Whether it
-        also covers every non-control added token has not been established here.
+        The native tokenizer keeps a user-defined token (``<think>`` and
+        ``<tool_call>`` in Qwen's models) whole even then. Those the chat template
+        uses (``_marks``) are cut in two there, so they are ordinary text too.
 
         With no ranges this issues the single call it always did, unless the
         model's pre-tokenizer cannot take the text in one piece: then the text is
@@ -516,8 +533,9 @@ class _Tokenizer:
             if not segment:
                 continue
             seps = self._separators_untrusted if is_untrusted else self._separators
-            plan.extend((c, not is_untrusted) for c in pretokenizer_guard.plan_chunks(
-                self._pre_type, segment, seps, chunkable=self._chunkable))
+            for piece in cut_marks(segment, self._marks) if is_untrusted else [segment]:
+                plan.extend((c, not is_untrusted) for c in pretokenizer_guard.plan_chunks(
+                    self._pre_type, piece, seps, chunkable=self._chunkable))
         return plan
 
     def check(self, text: str, untrusted_ranges=()) -> None:
