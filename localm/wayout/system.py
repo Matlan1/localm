@@ -307,8 +307,9 @@ def _mac_entries(mac: Any, array) -> list:
     return entries
 
 
-_MAC_OTHERS = ("HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable")
-#: Where a network offers its proxy script by name.
+_MAC_OTHERS = ("HTTPEnable", "HTTPSEnable", "SOCKSEnable")
+#: Where a network offers its proxy script by name. macOS puts this address into its own
+#: settings when it is set to look for a script on the network.
 _ON_THE_NETWORK = "http://wpad/wpad.dat"
 
 
@@ -319,22 +320,29 @@ def _mac_detects() -> bool:
     if not settings:
         return False
 
-    def on(name):
+    def entry(name):
         key = mac.CFStringCreateWithCString(None, name.encode(), _UTF8)
-        number, value = mac.CFDictionaryGetValue(settings, key), c.c_int(0)
+        found = mac.CFDictionaryGetValue(settings, key)
+        mac.CFRelease(key)
+        return found
+
+    def on(name):
+        number, value = entry(name), c.c_int(0)
         if number:
             mac.CFNumberGetValue(number, _CF_INT, c.byref(value))
-        mac.CFRelease(key)
         return bool(value.value)
 
     try:
-        return on("ProxyAutoDiscoveryEnable") and not any(on(name) for name in _MAC_OTHERS)
+        script = _mac_text(mac, entry("ProxyAutoConfigURLString")) if on("ProxyAutoConfigEnable") else ""
+        return (on("ProxyAutoDiscoveryEnable") and script in ("", _ON_THE_NETWORK)
+                and not any(on(name) for name in _MAC_OTHERS))
     finally:
         mac.CFRelease(settings)
 
 
 def _mac_ways(url: str, script_at: str = "") -> list:
-    """The ways the settings give for *url*, or those of the script at *script_at*."""
+    """The ways the settings give for *url*, or those of the script at *script_at*. For a
+    script that the network may offer the settings give the direct way: see ``detects``."""
     import ctypes as c
     mac = _cfnetwork()
     owned = []
@@ -370,6 +378,8 @@ def _mac_ways(url: str, script_at: str = "") -> list:
                 found = as_ways(entries, "system")
                 return [way for way in found if not way.direct] or [DIRECT]
         name = _mac_text(mac, mac.CFURLGetString(script))
+        if name == _ON_THE_NETWORK and not script_at:
+            return [DIRECT]
         answers: list = []
 
         def called(_info, array, _error):

@@ -9,11 +9,12 @@ proxy of the Windows and macOS settings only.
 from __future__ import annotations
 
 import socket
+import ssl
 import sys
 import threading
 from typing import Any
 
-from localm.wayout.routes import WayUnknown, detected, did_not_answer, ways
+from localm.wayout.routes import Way, WayUnknown, detected, did_not_answer, ways
 from localm.wayout.tunnel import ProxyFault, ProxySilent, open_tunnel
 
 _lock = threading.Lock()
@@ -21,9 +22,9 @@ _in_use = False
 _xet_off = False
 
 
-def connect(host: str, port: int, timeout: float | None) -> socket.socket:
+def connect(host: str, port: int, timeout: float | None) -> tuple[socket.socket, Way]:
     """A socket to *host*:*port* by the first way that opens one, at last by a proxy found
-    on the network. Raises ProxyFault or WayUnknown with a sentence for the person, and
+    on the network, and that way. Raises ProxyFault or WayUnknown with a sentence for the person, and
     OSError for a direct way that failed."""
     scheme = "http" if port == 80 else "https"
     name = f"[{host}]" if ":" in host else host
@@ -37,10 +38,10 @@ def connect(host: str, port: int, timeout: float | None) -> socket.socket:
     for way in in_turn():
         try:
             if not way.direct:
-                return open_tunnel(way, host, port, timeout)
+                return open_tunnel(way, host, port, timeout), way
             sock = socket.create_connection((host, port), timeout)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return sock
+            return sock, way
         except ProxySilent as exc:
             did_not_answer(way)
             failed = failed or exc
@@ -57,12 +58,28 @@ def _client() -> Any:
     from httpcore2._backends.sync import SyncStream
     from huggingface_hub.utils._http import hf_request_event_hook
 
-    from localm.wayout.proof import tls_context
+    from localm.wayout.proof import refused, tls_context
+
+    class Tunnel(SyncStream):
+        """The stream through a proxy, *way*, to *host*."""
+
+        def __init__(self, sock, way, host):
+            super().__init__(sock)
+            self._way, self._host = way, host
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            try:
+                return super().start_tls(ssl_context, server_hostname, timeout)
+            except httpcore2.ConnectError as exc:
+                if not isinstance(exc.__cause__, ssl.SSLCertVerificationError):
+                    raise
+                raise httpcore2.ProxyError(refused(self._way, self._host, exc.__cause__)) from exc
 
     class Ways(httpcore2.NetworkBackend):
         def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
             try:
-                return SyncStream(connect(host, port, timeout))
+                sock, way = connect(host, port, timeout)
+                return SyncStream(sock) if way.direct else Tunnel(sock, way, host)
             except (ProxyFault, WayUnknown) as exc:
                 raise httpcore2.ProxyError(str(exc)) from exc
             except TimeoutError as exc:

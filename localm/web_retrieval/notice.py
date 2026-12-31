@@ -151,5 +151,5 @@ class SearchNotice:
                 "wikipedia": self.wikipedia, "answered": self.answered,
                 "answered_label": label(self.answered) if self.answered else "",
                 "only_wikipedia": self.only_wikipedia,
-                "asked": [dict(a) for a in self.asked], "way_out": self.way_out,
+                "asked": [dict(a) for a in self.asked],
                 "text": self.text()}

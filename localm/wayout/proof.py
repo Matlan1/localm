@@ -141,6 +141,29 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
     return wanted in keys
 
 
+#: OpenSSL's number for a certificate that names another host.
+_OTHER_NAME = 62
+
+
+def refused(way: Way, host: str, exc: BaseException) -> str:
+    """The sentence for the person when the TLS handshake with *host* through the proxy
+    *way* failed with *exc*, which may wrap the error of OpenSSL."""
+    cause: Any = exc
+    while cause is not None and not isinstance(cause, ssl.SSLCertVerificationError):
+        cause = cause.__cause__ or (cause.args[0] if cause.args and isinstance(
+            cause.args[0], BaseException) else None)
+    if cause is None:
+        return f"The connection to {host} through the proxy {way.label} broke off ({exc})."
+    if cause.verify_code == _OTHER_NAME:
+        return f"The server behind the proxy {way.label} is not {host}: its certificate is for another name."
+    issuer = issuer_shown(way, host)
+    if issuer:
+        return (f"The connection to {host} through the proxy {way.label} is signed by '{issuer}', which "
+                "this computer does not trust.")
+    return (f"The server behind the proxy {way.label} has a certificate for {host} that is not valid "
+            f"({cause.verify_message}).")
+
+
 def issuer_shown(way: Way, host: str) -> str:
     """The name of the authority in the certificate *host* shows through *way*, "" when it
     cannot be read. Nothing is verified and nothing is sent."""

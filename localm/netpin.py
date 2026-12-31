@@ -345,12 +345,20 @@ class RoutedAdapter(HTTPAdapter):
     """A ``requests`` transport adapter whose connections come from *route*:
     ``route.open(port, timeout)`` returns a connected socket, ``route.judge(sock)`` raises
     when the server behind a finished TLS handshake is not to be used, and
-    ``route.distrusted(exc)`` may raise its own error for a failed one. *context* holds the
-    certificates to trust."""
+    ``route.distrusted(exc)`` may raise its own error for a failed one. ``route.broke_off(exc)``
+    may do so for a request that ended without an answer. *context* holds the certificates
+    to trust."""
 
     def __init__(self, route: Any, context: Any):
         self._route, self._context = route, context
         super().__init__()
+
+    def send(self, request, *args, **kwargs):
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError as exc:
+            self._route.broke_off(exc)
+            raise
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
         manager = PoolManager(num_pools=connections, maxsize=maxsize, block=block,

@@ -313,10 +313,16 @@ class _WayHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
         from localm.wayout import hub
         try:
-            sock = hub.connect(self.host, self.port, self.timeout)
+            sock, way = hub.connect(self.host, self.port, self.timeout)
         except hub.WayUnknown as exc:
             raise OSError(str(exc)) from exc
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)   # type: ignore[attr-defined]
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)   # type: ignore[attr-defined]
+        except BaseException as exc:
+            sock.close()
+            if isinstance(exc, ssl.SSLCertVerificationError) and not way.direct:
+                exc.localm_behind = (way, self.host)   # type: ignore[attr-defined]
+            raise
 
 
 class _HTTPSByWay(urllib.request.HTTPSHandler):
@@ -400,4 +406,11 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
             logger.debug("certifi CA bundle unavailable (%s); the native-store "
                          "failure above is the real error", ce)
             raise e from ce
-        return _open(req, timeout, ctx, handlers)
+        try:
+            return _open(req, timeout, ctx, handlers)
+        except urllib.error.URLError as last:
+            behind = getattr(last.reason, "localm_behind", None)
+            if behind is None:
+                raise
+            from localm.wayout.proof import refused
+            raise urllib.error.URLError(refused(*behind, last.reason)) from last

@@ -260,8 +260,9 @@ def test_name_and_password_of_the_variable(net, authorities, monkeypatch):
         _read("https://site.example/")
     assert "wrong" not in str(wrong.value).replace("did not", "")
     _through(monkeypatch, address)
-    with pytest.raises(netpolicy.NotReached, match="wants a sign-in"):
-        _read("https://site.example/")
+    for url in ("https://site.example/", "http://site.example/"):
+        with pytest.raises(netpolicy.NotReached, match="wants a sign-in"):
+            _read(url)
 
 
 def test_the_ways_of_a_sign_in_are_kept(net):
@@ -505,6 +506,17 @@ def test_own_downloads_go_through_the_proxy(net, authorities, monkeypatch):
         http_ssl.verified_urlopen("https://site.example/", timeout=5)
 
 
+def test_own_downloads_and_hugging_face_name_an_authority_nobody_trusts(net, authorities, monkeypatch):
+    from localm import http_ssl
+    httpx2 = pytest.importorskip("httpx2")
+    net.serve("site.example", 443, tls=authorities["Other CA"].server("site.example"))
+    _through(monkeypatch, net.proxy())
+    with pytest.raises(urllib.error.URLError, match="signed by 'Other CA'"):
+        http_ssl.verified_urlopen("https://site.example/", timeout=5)
+    with hub._client() as client, pytest.raises(httpx2.ProxyError, match="signed by 'Other CA'"):
+        client.get("https://site.example/")
+
+
 def test_a_proxy_on_the_network_opens_pages_and_own_downloads(net, authorities, monkeypatch):
     net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
     way = routes.parse_proxy(net.proxy(), "detected")
@@ -512,7 +524,7 @@ def test_a_proxy_on_the_network_opens_pages_and_own_downloads(net, authorities, 
     monkeypatch.setattr(system, "detected_ways", lambda *_a: [way])
     monkeypatch.setattr(routes, "_outside_reached", lambda: False)
     assert _read("https://site.example/") == "hello"
-    hub.connect("site.example", 443, 5).close()
+    hub.connect("site.example", 443, 5)[0].close()
     assert net.asked == ["CONNECT site.example:443 HTTP/1.1"] * 2
 
 

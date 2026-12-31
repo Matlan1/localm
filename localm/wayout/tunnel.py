@@ -87,7 +87,7 @@ def _read_head(sock: Any) -> bytes:
     while not head.endswith(b"\r\n\r\n"):
         got = sock.recv(1)
         if not got:
-            break
+            raise ValueError("the answer ended too early")
         head += got
         if len(head) > HEAD_MOST:
             raise ValueError("the answer has no end")

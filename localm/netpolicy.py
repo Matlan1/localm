@@ -455,8 +455,12 @@ def check_url(url: str, *, allow_when_off: bool = False,
             raise NetworkPolicyError(_link_local_refusal(host))
     elif search_backend and is_search_backend_origin(url, cfg):
         _check_search_backend_address(host)
-    elif not (url.lower().startswith("https:") and _placeholders(host)):
-        _check_public_address(host)
+    else:
+        try:
+            _check_public_address(host)
+        except NetworkPolicyError:
+            if not (url.lower().startswith("https:") and _placeholders(host)):
+                raise
 
 
 def _check_policy(url: str, *, allow_when_off: bool = False) -> tuple:
@@ -949,10 +953,6 @@ def _behind_proxy(host: str) -> str:
     return f"LocaLM could not open {host} through the proxy."
 
 
-#: OpenSSL's number for a certificate that names another host.
-_OTHER_NAME = 62
-
-
 class _Route:
     """The connections of one session to one host when a proxy is on the way (see
     ``netpin.RoutedAdapter``). Each way is tried with its own check: the direct one dials
@@ -1030,24 +1030,16 @@ class _Route:
         proxy failed; return for the direct way."""
         if self._way is None or self._way.direct:
             return
-        import ssl
-
         from localm.wayout import proof
-        cause: Optional[BaseException] = exc
-        while cause is not None and not isinstance(cause, ssl.SSLCertVerificationError):
-            cause = cause.__cause__ or (cause.args[0] if cause.args and isinstance(
-                cause.args[0], BaseException) else None)
-        there = f"The server behind the proxy {self._way.label}"
-        if cause is None:
-            said = f"The connection to {self.host} through the proxy {self._way.label} broke off ({exc})."
-        elif cause.verify_code == _OTHER_NAME:
-            said = f"{there} is not {self.host}: its certificate is for another name."
-        else:
-            issuer = proof.issuer_shown(self._way, self.host)
-            said = (f"The connection to {self.host} through the proxy {self._way.label} is signed by "
-                    f"'{issuer}', which this computer does not trust." if issuer else
-                    f"{there} has a certificate for {self.host} that is not valid ({cause.verify_message}).")
-        raise NotReached(said, _behind_proxy(self.host)) from exc
+        raise NotReached(proof.refused(self._way, self.host, exc), _behind_proxy(self.host)) from exc
+
+    def broke_off(self, exc: BaseException) -> None:
+        """Raise NotReached when a request through a proxy ended without an answer; return
+        for the direct way."""
+        if self._way is None or self._way.direct:
+            return
+        raise NotReached(f"The connection to {self.host} through the proxy {self._way.label} broke "
+                         f"off before an answer came.", _behind_proxy(self.host)) from exc
 
 
 #: How long LocaLM remembers whether a host answers over https behind a proxy.
@@ -1059,7 +1051,8 @@ _encrypted: dict = {}
 def encrypted_first(url: str) -> str:
     """The https address of the same page for an http *url* on port 80 that would go
     through a proxy, when the host answers there and shows who it is; else *url*.
-    ``check_url`` must have passed on *url*."""
+    ``check_url`` must have passed on *url*. A fault of the proxy itself raises
+    NotReached."""
     import time
 
     from localm.wayout import routes
@@ -1082,6 +1075,8 @@ def encrypted_first(url: str) -> str:
                             timeout=_ENCRYPTED_TIMEOUT_S, stream=True, allow_redirects=False).close()
             answers = True
         except (NetworkPolicyError, requests.RequestException, OSError) as exc:
+            if isinstance(exc, NotReached) and exc.plain == str(exc):
+                raise
             logger.debug("network: %s does not answer over https behind the proxy: %s", host, exc)
             answers = False
         if len(_encrypted) > 512:
@@ -1171,7 +1166,12 @@ def _session_for(url: str, *, search_backend: bool = False,
     if exempt:
         ips = _resolve_pinned_all(host, search_backend=True)
     else:
-        ips = (_placeholders(host) if parsed.scheme == "https" else []) or _resolve_pinned_all(host)
+        try:
+            ips = _resolve_pinned_all(host)
+        except NetworkPolicyError:
+            ips = _placeholders(host) if parsed.scheme == "https" else []
+            if not ips:
+                raise
     if ipv4_only:
         ips = [ip for ip in ips
                if ":" not in ip or ipaddress.ip_address(ip) in _NAT64_WELL_KNOWN_NET]
@@ -1179,6 +1179,8 @@ def _session_for(url: str, *, search_backend: bool = False,
         if not ips:
             raise UnresolvableHost(_not_found(parsed.hostname or ""))
         return netpin.pinned_session(ips)
+    if not host:
+        raise UnresolvableHost(_not_found(host))
     from localm.wayout import proof, routes
     try:
         ways = routes.ways(url)
@@ -1188,7 +1190,8 @@ def _session_for(url: str, *, search_backend: bool = False,
     route = (_route(parsed.scheme, host, ways, [] if standing_in else ips)
              if any(not way.direct for way in ways) else None)
     if route is None and standing_in:
-        route = _Route(parsed.scheme, host, ways, ips, False, placeholders=True)
+        route = _Route(parsed.scheme, host, ways, ips,
+                       bool(_config().get("net_allow_private", False)), placeholders=True)
     if route is None and not ips:
         route = _found_on_the_network(url, host, ips)
         if route is None:
