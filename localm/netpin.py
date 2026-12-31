@@ -58,7 +58,9 @@ class ReadBudgetExceeded(requests.exceptions.Timeout):
 
 class HeadLimit:
     """The time a response may take from the request sent to its headers read.
-    *passed* turns True when it ran out; the connection is then shut down."""
+    *passed* turns True when it ran out; the connection is then shut down. On
+    Windows a read under way then ends with the next byte or the socket
+    timeout."""
 
     def __init__(self, seconds: float):
         self.seconds = seconds
@@ -88,12 +90,13 @@ class HeadStalled(requests.exceptions.Timeout):
         self.url = url
 
 
-def head_too_slow(seconds: float, deadline: Optional[float], total_timeout: Optional[float],
+def head_too_slow(seconds: float, window: Optional[float], total_timeout: Optional[float],
                   url: str) -> requests.exceptions.Timeout:
     """The error of a response head that took longer than *seconds*:
-    ``ReadBudgetExceeded`` once the *deadline* of a call with *total_timeout*
-    has passed, else ``HeadStalled``."""
-    if deadline is not None and total_timeout is not None and time.monotonic() >= deadline:
+    ``ReadBudgetExceeded`` when the time left of a call with *total_timeout* was
+    the bound, which is when *seconds* is less than the stall *window* or there
+    is none, else ``HeadStalled``."""
+    if total_timeout is not None and (window is None or seconds < window):
         return ReadBudgetExceeded(total_timeout, url)
     return HeadStalled(seconds, url)
 

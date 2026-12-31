@@ -1193,6 +1193,9 @@ def safe_fetch_bytes(
         # Pin the socket to the just-validated IP for this hop; each redirect
         # target is independently re-checked and re-pinned.
         with _session_for(current) as session:
+            # requests reads a redirect's whole body to prepare the next request,
+            # which this loop makes itself.
+            session.get_redirect_target = lambda resp: None
             check_cancelled(cancelled)
             with head_limit(head_seconds) as head:
                 try:
@@ -1206,11 +1209,11 @@ def safe_fetch_bytes(
                 except Exception as e:
                     if head is None or not head.passed:
                         raise
-                    raise head_too_slow(head.seconds, deadline, total_timeout, url) from e
+                    raise head_too_slow(head.seconds, STALL_WINDOW_S if stall else None, total_timeout, url) from e
             if head is not None and head.passed:
                 # The shut connection can also read as headers that ended early.
                 resp.close()
-                raise head_too_slow(head.seconds, deadline, total_timeout, url)
+                raise head_too_slow(head.seconds, STALL_WINDOW_S if stall else None, total_timeout, url)
             try:
                 if resp.is_redirect or resp.is_permanent_redirect:
                     location = resp.headers.get("Location", "")

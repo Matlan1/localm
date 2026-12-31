@@ -1378,3 +1378,49 @@ class TestSlowResponseHeaders:
     def test_an_image_whose_headers_trickle_is_an_error_of_the_request(self, trickling):
         with pytest.raises(VisionInputError, match="response headers"):
             media.decode_image_url(trickling)
+
+
+class TestARedirectsBody:
+    """A real socket: a redirect whose body comes one byte at a time."""
+
+    @pytest.fixture
+    def redirecting(self, monkeypatch):
+        listener = socket.create_server(("127.0.0.1", 0))
+        stop = threading.Event()
+
+        def answer(conn):
+            with conn:
+                request = conn.recv(65536)
+                if b"/end" in request:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\ny")
+                    return
+                conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n")
+                for _ in range(100):
+                    if stop.wait(0.05):
+                        return
+                    try:
+                        conn.sendall(b"x")
+                    except OSError:
+                        return
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        set_config(monkeypatch, lambda: {"net_mode": "allow", "net_allow_private": True})
+        monkeypatch.setattr("socket.getaddrinfo", REAL_GETADDRINFO)
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}/start"
+        stop.set()
+        listener.close()
+
+    def test_the_body_of_a_redirect_is_not_waited_for(self, redirecting):
+        began = time.monotonic()
+
+        assert netpolicy.safe_fetch_bytes(redirecting, stall=True)[2] == b"y"
+
+        assert time.monotonic() - began < 3
