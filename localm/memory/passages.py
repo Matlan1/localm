@@ -50,10 +50,12 @@ _SHORT_FORM_RE = re.compile(r"(?:n['\u2019]t|['\u2019](?:s|t|re|ve|ll|m|d))\b", 
 
 class Match(NamedTuple):
     """Why a fact was recalled: "word", "meaning" (whatever words fit, too), or "weak" (a
-    fallback of the recall), and the places of the fact that matched, when they are known."""
+    fallback of the recall), the places of the fact that matched, when they are known, and its
+    earlier wordings that were found by meaning."""
 
     how: str = "word"
     places: tuple[tuple[int, int], ...] = ()
+    past: tuple[str, ...] = ()
 
 
 class Fit(NamedTuple):
@@ -123,8 +125,9 @@ class _Fact:
         # The earlier wordings with words of the message that the fact does not say, and the others.
         own = self._shared(self.words, _words(self.text))
         hits = {text: len(self._shared(self.words, _words(text)) - own) for text in before}
-        self.meant = sorted((text for text in before if hits[text]), key=lambda text: -hits[text])
-        self.others = [text for text in before if not hits[text]]
+        self.meant = [text for text in match.past if text in before]
+        self.meant += sorted((text for text in before if hits[text] and text not in self.meant), key=lambda text: -hits[text])
+        self.others = [text for text in before if text not in self.meant]
         self.clear = self._is_clear(match, sentences)
         self.by_words = (match.how == "word" and bool(match.places) and not self.clear
                          and len(self.text) > 2 * WHOLE_CHARS)
@@ -256,9 +259,9 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     for nothing. A block has at most *small* characters or at most *room* bytes. Facts with a
     clear match grow in the larger room, all others share *small*; of long ones found by single
     words it is their text that has at most SMALL_CHARS together. A fact that does not fit
-    whole is given in passages; none ends the list. The earlier wording of a fact that has most
-    words of the message comes with it, before other facts take the room; the others with such
-    words come after the facts, and the rest gets what is left of *small*."""
+    whole is given in passages; none ends the list. The earlier wording of a fact that was found by
+    meaning, or has most words of the message, comes with it, before other facts take the room; the
+    others of that kind come after the facts, and the rest gets what is left of *small*."""
     asked = [text[:_ASKED_CHARS] for text in asked]
     facts = [_Fact(r, (matches or {}).get(getattr(r, "id", None)) or Match(), asked, common)
              for r in records]

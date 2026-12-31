@@ -580,6 +580,7 @@ class MemoryStore:
         self._records: list[MemoryRecord] = []
         self._vectors: dict = {}        # id -> vector (present only when embedded)
         self._vec_fp: dict = {}         # id -> fingerprint of the text its vector was made of
+        self._past: dict = {}           # fingerprint of an earlier wording -> its vector
         self._dim: Optional[int] = None
         self._bm25: Optional[BM25] = None
         # User/import records evicted by the most recent prune (size cap), so a
@@ -624,6 +625,7 @@ class MemoryStore:
         obj._records = []
         obj._vectors = {}
         obj._vec_fp = {}
+        obj._past = {}
         obj._dim = None
         obj._bm25 = None
         obj.last_evicted_user = []
@@ -744,6 +746,7 @@ class MemoryStore:
                 "written back on save", self._file, len(self._carried))
         self._vectors = {}
         self._vec_fp = {}
+        self._past = {}
         self._parts: dict[str, dict] = {}     # id of a long record -> {"fp", "n", "q"}
         self._parts_model = ""
         self._dim = None
@@ -771,8 +774,13 @@ class MemoryStore:
                     self._parts_model = str(data.get("parts_model") or "")
                     if self._vec_saved is not None:
                         self._vec_saved.update({(k,): p.get("fp") for k, p in parts.items() if isinstance(p, dict)})
+                past = data.get("past") if isinstance(data, dict) else None
+                if isinstance(past, dict):
+                    self._past = {k: v for k, v in past.items() if isinstance(v, list) and v}
+                    if self._vec_saved is not None:
+                        self._vec_saved.update({("past", k): "" for k in past})
                 self._drop_stale_vectors()
-                self._dim = _first_dim(self._vectors)
+                self._dim = _first_dim(self._vectors) or _first_dim(self._past)
             except (json.JSONDecodeError, OSError, ValueError, RecursionError) as exc:
                 # The sidecar EXISTS but is corrupt/unreadable: degrade to no
                 # vectors (recall falls back to lexical BM25) and warn - unlike an
@@ -781,6 +789,7 @@ class MemoryStore:
                 # operator should see. The next _save() rewrites a clean file.
                 self._vectors = {}
                 self._vec_fp = {}
+                self._past = {}
                 self._parts = {}
                 self._dim = None
                 from localm.debuglog import logger as _dbg
@@ -846,23 +855,33 @@ class MemoryStore:
         """Write the vector file, or delete it when there is no vector."""
         vf = self._vec_file()
         self._vec_saved = None
-        if self._vectors or self._parts:
+        if self._vectors or self._parts or self._past:
             self._atomic_write(vf, json.dumps({
                 "dim": self._dim if self._vectors else None, "vectors": self._vectors, "fp": self._vec_fp,
+                **({"past": self._past} if self._past else {}),
                 **({"parts_model": self._parts_model, "parts": self._parts} if self._parts else {})}))
         else:
             vf.unlink(missing_ok=True)
         self._vec_saved = self._vectors_state()
 
     def _vectors_state(self) -> dict:
-        """The fingerprint of the text behind each vector, those of long records under ``(id,)``."""
-        return {**self._vec_fp, **{(k,): p["fp"] for k, p in self._parts.items()}}
+        """The fingerprint of the text behind each vector, those of long records under ``(id,)``
+        and of earlier wordings under ``("past", fingerprint)``."""
+        return {**self._vec_fp, **{(k,): p["fp"] for k, p in self._parts.items()}, **{("past", k): "" for k in self._past}}
 
     def _drop_stale_vectors(self) -> None:
         """Keep only the vectors whose fingerprint is that of their record's text,
         so a vector of an earlier text is neither used nor saved beside the new one.
-        A vector without a fingerprint (an older sidecar) is taken as current."""
+        A vector without a fingerprint (an older sidecar) is taken as current. A text that became
+        an earlier wording takes its vector along, one that is a record's text again gives it
+        back, and those of wordings no record has go."""
         texts = {r.id: _text_fp(r.text) for r in self._short()}
+        held = {**self._past, **{self._vec_fp[k]: v for k, v in self._vectors.items() if k in self._vec_fp}}
+        wanted = {_text_fp(w.text) for r in self._records for w in wordings.earlier(r)}
+        self._past = {fp: held[fp] for fp in wanted if fp in held}
+        for k, fp in texts.items():
+            if fp in held and self._vec_fp.get(k) != fp:
+                self._vectors[k], self._vec_fp[k] = held[fp], fp
         long = {r.id: _text_fp(r.text) for r in self._long()} if self._parts else {}
         self._parts = {k: p for k, p in self._parts.items()
                        if k in long and p.get("fp") == long[k] and longrecall.is_whole(p)}
@@ -926,7 +945,12 @@ class MemoryStore:
         return [r for r in self._records if len(r.text) > SHORT_TEXT_LEN]
 
     def _has_vector(self, record: MemoryRecord) -> bool:
-        return record.id in (self._vectors if len(record.text) <= SHORT_TEXT_LEN else self._parts)
+        return (record.id in (self._vectors if len(record.text) <= SHORT_TEXT_LEN else self._parts)
+                and all(_text_fp(w.text) in self._past for w in wordings.earlier(record)))
+
+    def _vector_of(self, record: MemoryRecord, text: str) -> Optional[list]:
+        """The vector of *text*, which *record* says (when it is short) or said before, or None."""
+        return self._vectors.get(record.id) if text == record.text else self._past.get(_text_fp(text))
 
     def __len__(self) -> int:
         return len(self._records)
@@ -1112,6 +1136,7 @@ class MemoryStore:
             self._replaced = []
             self._carried = []
             self._vectors = {}
+            self._past = {}
             self._parts = {}
             self._vec_fp = {}
             self._dim = None
@@ -1188,13 +1213,14 @@ class MemoryStore:
         qdim = len(qvec)
         best_i, best_s = -1, 0.0
         for i, r in enumerate(records):
-            vec = self._vectors.get(r.id)
-            if (not vec or len(vec) != qdim
-                    or (asked is not None and foreign_language(asked | self._telling(r.text)))):
-                continue
-            s = _cosine(qvec, vec)
-            if s > best_s:
-                best_i, best_s = i, s
+            for text in (r.text, *(w.text for w in wordings.earlier(r))) if len(r.text) <= SHORT_TEXT_LEN else ():
+                vec = self._vector_of(r, text)
+                if (not vec or len(vec) != qdim
+                        or (asked is not None and foreign_language(asked | self._telling(text)))):
+                    continue
+                s = _cosine(qvec, vec)
+                if s > best_s:
+                    best_i, best_s = i, s
         return best_i, best_s
 
     def passage_like(self, text: str, embed_fn: Optional[EmbedFn], bar: float) -> str:
@@ -1249,24 +1275,25 @@ class MemoryStore:
             return 0
         with _namespace_lock(self._ns_hash):
             self._load()
-        pending = sorted((r for r in self._short() if r.id not in self._vectors),
-                         key=lambda r: r.created, reverse=True)
+        pending = [(r.id, r.text) for r in sorted((r for r in self._short() if r.id not in self._vectors),
+                                                  key=lambda r: r.created, reverse=True)]
+        pending += [("", w.text) for r in self._records for w in wordings.earlier(r) if _text_fp(w.text) not in self._past]
         vectors: dict = {}
         ready: list = []
-        for r in pending:
+        for mem_id, text in pending:
             if len(ready) >= limit:
                 break
-            if failed is not None and (r.id, r.text) in failed:
+            if failed is not None and (mem_id, text) in failed:
                 continue
             _give_way(waiting)
             if allowed is not None and not allowed():
                 return 0
-            vec = self._embed_one(r.text, embed_fn)
+            vec = self._embed_one(text, embed_fn)
             if vec is not None:
-                vectors[r.text] = vec
-                ready.append((r.id, r.text))
+                vectors[text] = vec
+                ready.append((mem_id, text))
             elif failed is not None:
-                failed.add((r.id, r.text))
+                failed.add((mem_id, text))
         if not ready:
             return self._fill_long(embed_fn, allowed, failed, waiting) if long else 0
         with self._wlock('a vector backfill'):
@@ -1274,7 +1301,13 @@ class MemoryStore:
                 return 0
             self._load()
             done = 0
+            past = {w.text for r in self._records for w in wordings.earlier(r)}
             for mem_id, text in ready:
+                if not mem_id and text in past and _text_fp(text) not in self._past:
+                    vec = self._embed_one(text, EmbeddedAhead(vectors))
+                    if vec is not None:
+                        self._past[_text_fp(text)] = vec
+                        done += 1
                 rec = self.get(mem_id)
                 if rec is not None and rec.text == text and mem_id not in self._vectors:
                     done += self._put_vector(rec, EmbeddedAhead(vectors))
@@ -1418,21 +1451,20 @@ class MemoryStore:
         n = len(self._short())
         if n == 0 or len(self._vectors) / n < VEC_COVERAGE:
             return False, "low_coverage"
-        if len({len(v) for v in self._vectors.values()}) != 1:
+        if len({len(v) for v in (*self._vectors.values(), *self._past.values())}) != 1:
             return False, "dim_mismatch"
         if english_only(embed_fn) and foreign_language(telling_words(query)):
             return False, "model_language"
         return True, None
 
     def _cosines(self, query: str, qvec: list, embed_fn: Optional[EmbedFn]) -> list[float]:
-        """The cosine of *qvec*, the vector of *query*, to each record; 0.0 for a record
+        """The cosine of *qvec*, the vector of *query*, to each of ``_lines``; 0.0 for one
         without a vector and, with an English-only model, for one that is not in English
         together with *query*."""
         asked = telling_words(query) if english_only(embed_fn) else None
-        return [_cosine(qvec, self._vectors[r.id])
-                if r.id in self._vectors
-                and not (asked is not None and foreign_language(asked | self._telling(r.text))) else 0.0
-                for r in self._short()]
+        return [_cosine(qvec, vec) if (vec := self._vector_of(r, text))
+                and not (asked is not None and foreign_language(asked | self._telling(text))) else 0.0
+                for r, text in self._lines()]
 
     def _opens_profile(self, query: str, embed_fn: Optional[EmbedFn]) -> bool:
         """Whether *query* is about the asker and cannot be judged by meaning. In a language
@@ -1453,10 +1485,14 @@ class MemoryStore:
             from localm.debuglog import logger as _dbg
             _dbg.debug("memory query embed failed: %s", e)
             return []
-        near = [(_cosine(qvec, self._vectors[r.id]), i) for i, r in enumerate(self._short())
-                if qvec and len(self._vectors.get(r.id, ())) == len(qvec)
-                and not has_foreign_word(r.text)]
-        return [i for cos, i in sorted(near, reverse=True)[:TRUST_FALLBACK_K] if cos >= REL_COS_MIN]
+        near: dict[int, float] = {}
+        for i, r in enumerate(self._short()):
+            for text in (r.text, *(w.text for w in wordings.earlier(r))):
+                vec = self._vector_of(r, text)
+                if qvec and vec and len(vec) == len(qvec) and not has_foreign_word(text):
+                    near[i] = max(near.get(i, 0.0), _cosine(qvec, vec))
+        best = sorted(((cos, i) for i, cos in near.items()), reverse=True)[:TRUST_FALLBACK_K]
+        return [i for cos, i in best if cos >= REL_COS_MIN]
 
     def _telling(self, text: str) -> frozenset:
         """``telling_words`` of *text*, kept until the next load."""
@@ -1473,11 +1509,9 @@ class MemoryStore:
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
-        """The relevance of each of ``_lines`` to *query*. An earlier wording has no vector."""
+        """The relevance of each of ``_lines`` to *query*."""
         n, lines = len(self._short()), self._lines()
         vec_rel = self._vector_relevance(query, embed_fn, diagnostics=diagnostics)
-        if vec_rel is not None:
-            vec_rel = vec_rel + [0.0] * (len(lines) - n)
         if n < TINY_CORPUS:
             # BM25 idf is unstable on a handful of records, so the LEXICAL signal
             # is skipped here - but the SEMANTIC (cosine) signal is not noisy on a
@@ -1559,7 +1593,6 @@ class MemoryStore:
             stored_dim = len(next(iter(self._vectors.values())))
             if qv and len(qv) == stored_dim:
                 cos = self._cosines(query, qv, embed_fn)
-                cos += [0.0] * (len(lines) - len(cos))
         # An EPISODIC synth summary must share distinctive content words with the
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
@@ -1726,7 +1759,10 @@ class MemoryStore:
         # turn injects nothing rather than the top-k.
         hows = [self._eligible(text, embed_fn) for text in texts]
         how_of: dict[str, str] = {}
-        for i, (r, _text) in enumerate(lines):
+        meant_past: dict[str, list[str]] = {}
+        for i, (r, text) in enumerate(lines):
+            if i >= len(short) and any(how[i] == "meaning" for how in hows):
+                meant_past.setdefault(r.id, []).append(text)
             # "meaning" before "word" before "".
             how_of[r.id] = min(how_of.get(r.id, ""), *(how[i] for how in hows), key=("meaning", "word", "").index)
         eligible = [how_of[r.id] for r in short]
@@ -1830,8 +1866,8 @@ class MemoryStore:
             diagnostics["n_recalled"] = len(results)
             from .passages import Match
             how = {r.id: eligible[i] for _s, i, r in scored}
-            diagnostics["matches"] = {r.id: Match(*places[r.id]) if r.id in places else Match(how[r.id])
-                                      for _s, r in hits}
+            diagnostics["matches"] = {r.id: Match(*(places[r.id] if r.id in places else (how[r.id], ())),
+                                                  tuple(meant_past.get(r.id, ()))) for _s, r in hits}
             diagnostics["common"] = self._frequent()
             # How many facts only made it in through the trust fallback, i.e.
             # because the semantic signal was unavailable. The caller already
