@@ -383,8 +383,9 @@ _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 _BARE_SHARE = re.compile(r'(?<![\\/:\w])\\\\[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
 # A string or character literal; one that is not closed reaches to the end of the line.
 _LITERAL = re.compile(r""""(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""")
-# What an argument or a bare value must look like to be taken for a file: an extension or a folder.
-_FILE_LIKE = re.compile(r"[^\s\"'<>|?*]*?(?:\.[A-Za-z][\w+]{0,7}|[\\/][^\s\"'<>|?*]+)")
+# An argument or a bare value is taken for a file with an extension or a folder (_file_like).
+_EXTENSION = re.compile(r"\.[A-Za-z][\w+]{0,7}$")
+_NO_FILE_CHARACTER = re.compile(r"""[\s"'<>|?*]""")
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _DEFINE = re.compile(r"(\w+)(?:\([^)]*\))?\s*(.*)")
 _INCLUDE_WORDS = ("include", "include_next", "import", "embed")
@@ -422,6 +423,14 @@ def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
     return [*done, line]
 
 
+def _file_like(text: str) -> bool:
+    """Whether *text* can name a file: none of the characters a file name in a
+    macro does not hold, and an extension or a folder."""
+    if _NO_FILE_CHARACTER.search(text):
+        return False
+    return any(mark in text[:-1] for mark in "/\\") or bool(_EXTENSION.search(text))
+
+
 def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[str, tuple[set[str], set[str]]],
                                                     Optional[tuple[set[str], set[str]]]]]:
     """``(files, shares, defines, by_macro)``: the files *text* has a compiler open or look for, the
@@ -451,14 +460,14 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
             name, value = defined.group(1), defined.group(2).strip()
             files, idents = defines.setdefault(name, (set(), set()))
             files.update(quoted or angled for quoted, angled in _FILE_NAME.findall(value))
-            if _FILE_LIKE.fullmatch(value):
+            if _file_like(value):
                 files.add(value)
             idents.update(_IDENTIFIER.findall(_LITERAL.sub(" ", value)))
         if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
             by_macro = by_macro or (set(), set())
             by_macro[0].update(_IDENTIFIER.findall(rest))
             by_macro[1].update(one.strip() for one in re.findall(r"\(([^()\"<>]+)\)", rest)
-                               if _FILE_LIKE.fullmatch(one.strip()))
+                               if _file_like(one.strip()))
         asked = [rest] if word in _INCLUDE_WORDS else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
