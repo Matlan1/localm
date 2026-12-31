@@ -46,6 +46,8 @@ _tried: str | None = None
 _said = ""
 _rolled_back = False
 _listening = False
+#: The variables of LocaLM this process was started with, less those of this module.
+_given: dict | None = None
 
 _TEXT = {
     "en": {
@@ -174,10 +176,12 @@ def take_marker() -> None:
     """Remove what the process before this one left in the environment for this one, so
     that nothing this process starts gets it; :func:`handle`, :func:`tell_page` and
     :func:`after_rollback` still know it."""
-    global _tried, _said, _rolled_back
+    global _tried, _said, _rolled_back, _given
     _tried = os.environ.pop(TRIED_ENV, None) or _tried
     _said = os.environ.pop(SAID_ENV, None) or _said
     _rolled_back = bool(os.environ.pop(ROLLED_BACK_ENV, None)) or _rolled_back
+    if _given is None:
+        _given = {name: value for name, value in os.environ.items() if name.startswith("LOCALM_")}
 
 
 def after_rollback() -> bool:
@@ -354,7 +358,10 @@ def _person() -> bool:
 
 
 def _command_again(env: dict) -> int:
-    """Run this command once more, in a new process, and return its exit status."""
+    """Run this command once more, in a new process with *env* and what this process was
+    started with and has taken out of its environment since (the model to load again after
+    a restart, for one), and return its exit status."""
+    env = {**(_given or {}), **env}
     called = Path(sys.argv[0] or "").stem.lower()
     argv = [sys.executable, "-P", "-m", "localm",
             *(["coder"] if called == "localcoder" else []), *sys.argv[1:]]
