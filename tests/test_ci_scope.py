@@ -85,10 +85,7 @@ def test_the_label_needs_its_jobs_and_counts_no_earlier_green(cs):
                                    *REAL_UPDATE}
 
 
-@pytest.mark.parametrize("path", [
-    ".github/images/chat.png", ".github/images/new/a.svg", ".github/ISSUE_TEMPLATE/bug_report.yml",
-    ".github/DISCUSSION_TEMPLATE/q-a.yml", ".github/PULL_REQUEST_TEMPLATE.md", ".github/CONTRIBUTING.md",
-    ".github/CODEOWNERS", ".github/CODE_OF_CONDUCT.md"])
+@pytest.mark.parametrize("path", [".github/images/chat.png", ".github/images/new/a.webp", ".github/images/b.jpg"])
 def test_files_nothing_reads_start_no_job_at_all(cs, path):
     decisions = cs.decide([path], False, _never)
     assert {a for systems in decisions.values() for a in systems.values()} == {"not needed"}
@@ -98,6 +95,7 @@ def test_files_nothing_reads_start_no_job_at_all(cs, path):
 
 @pytest.mark.parametrize("changed", [
     ["README.md"], ["docs/jobs.md"], ["a/file/nobody/knows.bin"], [".github/images.md"], [".github/dependabot.yml"],
+    [".github/images/logo.svg"], [".github/ISSUE_TEMPLATE/bug_report.yml"], [".github/CONTRIBUTING.md"], ["docs/a.png"],
     ["x/.github/images/chat.png"], [".github/images/chat.png", "localm/config.py"]])
 def test_any_other_file_starts_the_python_gate(cs, changed):
     assert cs.decide(changed, False, lambda wanted: {})[cs.PLAN] == {LINUX: "run"}
@@ -108,13 +106,18 @@ def test_no_test_and_no_script_names_a_file_nothing_reads(cs):
     tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", ".github"], capture_output=True, text=True,
                              encoding="utf-8", check=True).stdout.splitlines()
     unread = [path for path in tracked if cs.NOTHING_READS.match(path)]
-    assert len(unread) >= 10
+    assert len(unread) >= 3
     readers = [REPO_ROOT / f for f in subprocess.run(
         ["git", "-C", str(REPO_ROOT), "ls-files", "*.py", "*.mjs", "*.toml", "mkdocs.yml", ".github/workflows"],
         capture_output=True, text=True, encoding="utf-8", check=True).stdout.splitlines()]
     texts = {f.relative_to(REPO_ROOT).as_posix(): f.read_text(encoding="utf-8", errors="replace") for f in readers
              if f.is_file() and f.name not in ("test_ci_scope.py", "ci_scope.py")}
     assert {path: [f for f, text in texts.items() if path in text] for path in unread} == {path: [] for path in unread}
+    spec = importlib.util.spec_from_file_location("hygiene_for_scope", REPO_ROOT / "scripts" / "check_hygiene.py")
+    hygiene = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = hygiene
+    spec.loader.exec_module(hygiene)
+    assert [path for path in unread if Path(path).suffix.lower() not in hygiene._BINARY_EXTS] == []
 
 
 @pytest.mark.parametrize("changed,true", [

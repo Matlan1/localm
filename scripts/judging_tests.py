@@ -4,8 +4,9 @@
 scripts/affected_tests.py selects a test file for a change in the folder it looks through.
 JUDGES names, for a file whose other tests only try the check on samples of their own, the
 tests whose result can change with the folder. When nothing but the folder selects the
-file, those run and the others do not. A file without an entry runs every test that can
-reach the checkout (tests/_tree_walks.py reading_tests).
+file, those run and the others do not. A changed file the test file also reads by its name,
+or that ALSO_READS gives it, runs the whole test file. A file without an entry runs every
+test that can reach the checkout (tests/_tree_walks.py reading_tests).
 
 tests/test_tree_scanners_registered.py holds the names to the test files, and refuses a
 test that walks the checkout itself and is not named. Every test runs in the night.
@@ -182,9 +183,6 @@ JUDGES: dict[str, tuple[str, ...]] = {
         "test_only_the_shared_path_probes_and_switches",
         "test_the_old_refusal_texts_are_gone",
     ),
-    "tests/test_page_texts_name_no_command.py": (
-        "test_no_string_in_the_scripts_of_the_page_names_a_command",
-    ),
     "tests/test_process_start_sites.py": (
         "test_every_start_site_is_recorded_or_named_and_starts_one_program",
         "test_the_long_lived_programs_go_through_start",
@@ -201,13 +199,6 @@ JUDGES: dict[str, tuple[str, ...]] = {
     ),
     "tests/test_selfcmd.py": (
         "test_no_shipped_file_starts_a_python_that_reads_its_folder",
-    ),
-    "tests/test_server_texts_have_a_remedy.py": (
-        "test_every_ending_and_every_start_is_one_the_server_writes",
-        "test_every_line_of_progress_is_one_the_installer_prints",
-        "test_every_place_that_draws_a_server_text_swaps_it",
-        "test_no_line_of_the_installer_names_an_option_of_the_terminal",
-        "test_no_new_server_text_names_a_command",
     ),
     "tests/test_server_texts_name_no_switch.py": (
         "test_no_new_server_text_names_a_switch",
@@ -244,4 +235,15 @@ JUDGES: dict[str, tuple[str, ...]] = {
     "tests/test_watch_route.py": (
         "test_every_event_stream_is_followed_or_waits_for_a_place",
     ),
+}
+
+#: Files a test file of JUDGES reads through a script or a module, without naming them.
+ALSO_READS: dict[str, tuple[str, ...]] = {
+    "tests/test_check_llama_abi.py": ("localm/setup_llama/pins.py",),
+    "tests/test_check_pins.py": (
+        "localm/inference/embedder.py", "localm/model_manager/registry.py", "localm/voice.py",
+        "localm/media/koboldcpp/models.py", "localm/media/koboldcpp/pins.py", "localm/media/sdcpp/pins.py",
+        "localm/setup_llama/pins.py"),
+    "tests/test_routes_tell_no_owner_words.py": (
+        "localm/media/native_workflows.py", "localm/media_workflows.py", "localm/plugins/gui/routes/jobs.py"),
 }

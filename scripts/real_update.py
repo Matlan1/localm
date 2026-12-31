@@ -15,7 +15,8 @@ update program has to find it there; and the build's server is asked to go back.
 The update server is a stand-in on this machine with a certificate made for the run. The
 last release is packed from its tag, the way the build is packed from its commit: the
 published file is not fetched, because GitHub counts that as a download of a user. Both are
-signed with one key made for the run, which the installed copy is told to trust before each step.
+signed with one key made for the run, and both are packed so that they trust it: a server that
+runs already keeps the key it was started with.
 
 Meant for a machine that is thrown away (the job real-update of ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
 openssl, and the packages cryptography, certifi and huggingface-hub.
@@ -81,20 +82,23 @@ def newer_than(version: str) -> str:
     return f"{first}.{int(last) + 1}"
 
 
-def pack(commit: str, target: Path, version: str | None) -> str:
-    """Pack *commit* as a release build in *target*, as *version* when given. Returns its version."""
+def pack(commit: str, target: Path, version: str | None, public: str) -> str:
+    """Pack *commit* as a release build in *target*, as *version* when given, that trusts releases
+    signed with the key *public*. Returns its version."""
     sys.path.insert(0, str(REPO))
     from localm import update_package, updater_components
     subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit], check=True)
+    parts = {}
+    with zipfile.ZipFile(target) as z:
+        for item in z.infolist():
+            parts[item.filename] = (item, z.read(item))
     if version:
-        parts = {}
-        with zipfile.ZipFile(target) as z:
-            for item in z.infolist():
-                parts[item.filename] = (item, z.read(item))
         parts["VERSION"] = (parts["VERSION"][0], f"{version}\n".encode())
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-            for item, data in parts.values():
-                z.writestr(item, data)
+    item, updater = parts["localm/updater.py"]
+    parts["localm/updater.py"] = (item, trusting(updater.decode("utf-8"), public).encode("utf-8"))
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for item, data in parts.values():
+            z.writestr(item, data)
     with zipfile.ZipFile(target) as z:
         version = z.read("VERSION").decode("utf-8").strip()
     with zipfile.ZipFile(target, "a", zipfile.ZIP_DEFLATED) as z:
@@ -103,28 +107,27 @@ def pack(commit: str, target: Path, version: str | None) -> str:
     return version
 
 
-def sign(*targets: Path) -> str:
-    """Sign every one of *targets* with one new key and return the public key."""
+def new_key():
+    """``(key, public)``: a new signing key and its public half in hex."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    for target in targets:
-        save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
-            {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
-    return public
+    return key, key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
 
 
-def trust_key(root: Path, public: str) -> None:
-    """Tell the install in *root* to trust releases signed with *public*."""
-    trust = root / "localm" / "updater.py"
+def sign(key, public: str, target: Path) -> None:
+    """Sign *target* with *key*, whose public half is *public*."""
+    save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
+        {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
+
+
+def trusting(updater: str, public: str) -> str:
+    """The text *updater* of localm/updater.py, trusting releases signed with *public*."""
     text, count = re.subn(r'("release": \{\s*"threshold": 1,\s*"keys": \[\s*")[0-9a-f]{64}', rf"\g<1>{public}",
-                          trust.read_text(encoding="utf-8"), count=1)
+                          updater, count=1)
     if count != 1:
-        raise Wrong("the key of the last release was not found")
-    trust.write_text(text, encoding="utf-8")
-    # An hour older than the file an update puts in its place: Python then compiles that one anew.
-    os.utime(trust, (time.time() - 3600,) * 2)
+        raise Wrong("the place of the release key was not found in localm/updater.py")
+    return text
 
 
 def hold(port: int) -> socket.socket:
@@ -462,13 +465,16 @@ def main(argv: list[str]) -> int:
     fetch(f"the tag {tag}", lambda: subprocess.run(
         ["git", "-C", str(REPO), "fetch", *(["--depth", "1"] if shallow else []), f"https://github.com/{repo}",
          f"refs/tags/{tag}:refs/tags/{tag}"], check=True))
-    if (packed := pack(tag, old, None)) != last:
+    key, public = new_key()
+    if (packed := pack(tag, old, None, public)) != last:
         raise Wrong(f"the tag {tag} holds version {packed}")
     root = work / "LocaLM"
     with zipfile.ZipFile(old) as z:
         z.extractall(root)
     here = (REPO / "VERSION").read_text(encoding="utf-8").strip()
-    version = pack(args.commit, new, newer_than(last) if here == last else None)
+    version = pack(args.commit, new, newer_than(last) if here == last else None, public)
+    for build in (old, new):
+        sign(key, public, build)
     install = Install(root, serve(work))
     model = Path(fetch("/".join(MODEL), lambda: hf_hub_download(*MODEL, local_dir=work / "model")))
     step = "?"
@@ -481,8 +487,6 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"updated to {version}"
         tell(f"== {step}")
-        public = sign(new, old)
-        trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.update()
         nothing_taken_for_the_persons(install)
@@ -490,7 +494,6 @@ def main(argv: list[str]) -> int:
         install.answers(model)
         step = f"back to {last}"
         tell(f"== {step}")
-        trust_key(root, public)
         Updates.version, Updates.build = last, old
         install.update("--to", last)
         nothing_taken_for_the_persons(install)
@@ -499,7 +502,6 @@ def main(argv: list[str]) -> int:
         step = f"updated to {version} the way the page takes, its port held"
         tell(f"== {step}")
         began = time.monotonic()
-        trust_key(root, public)
         Updates.version, Updates.build = version, new
         install.start_page(model)
         port = install.by_the_page(PORT, version, {}, port_held=True)
@@ -507,7 +509,6 @@ def main(argv: list[str]) -> int:
         install.says(port, model)
         step = f"back to {last} the way the page takes"
         tell(f"== {step}")
-        trust_key(root, public)
         Updates.version, Updates.build = last, old
         port = install.by_the_page(port, last, {"version": last}, port_held=False)
         look(install, last, torch)

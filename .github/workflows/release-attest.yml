@@ -136,9 +136,12 @@ jobs:
           set -euo pipefail
           mkdir -p out
           for attempt in 1 2 3 4 5; do
-            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq \
+            # A refused request prints its error where the answer would stand.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq \
               '.assets[] | select(.name | test("^localm-.*[.]zip$")) | select(.digest // "" | test("^sha256:[0-9a-f]{64}$")) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
-              > "${RUNNER_TEMP}/zip.sha256" 2>/dev/null || true
+              > "${RUNNER_TEMP}/zip.sha256" 2>/dev/null; then
+              : > "${RUNNER_TEMP}/zip.sha256"
+            fi
             if [ -s "${RUNNER_TEMP}/zip.sha256" ]; then
               cat "${RUNNER_TEMP}/zip.sha256"
               exit 0

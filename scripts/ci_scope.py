@@ -54,11 +54,9 @@ import tests_since  # noqa: E402
 LINUX, WINDOWS = "ubuntu-latest", "windows-latest"
 LABEL = "full-ci"
 PLAN = "python-pr-gate-plan"
-#: The files no test, build or check of a pull request reads: pictures of the README and
-#: what GitHub itself shows or follows.
-NOTHING_READS = re.compile(
-    r"\.github/(?:images/|ISSUE_TEMPLATE/|DISCUSSION_TEMPLATE/"
-    r"|(?:CODEOWNERS|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|PULL_REQUEST_TEMPLATE\.md)$)")
+#: The files no test, build or check of a pull request reads: the pictures of the README. A
+#: text, such as an issue template or a drawing in SVG, is read by the hygiene check.
+NOTHING_READS = re.compile(r"\.github/images/.*\.(?:png|jpe?g|gif|webp|mp4)$")
 #: The files a step of the Python gate reads, by the name of its output.
 STEPS = {"ruff": re.compile(r".*\.(?:pyi?|pyw|ipynb)$|pyproject\.toml$|uv\.lock$|\.github/requirements/"),
          "lock": re.compile(r"pyproject\.toml$|uv\.lock$"),
@@ -107,7 +105,9 @@ JOBS: dict[str, Job] = {
         labelled=True),
     "window-tests": Job(
         "Linux app window (real Qt window)", "Downloads and Ctrl+C in the window",
-        re.compile(r"localm/(?:appface|applaunch|portmux)\.py|localm/cli/__init__\.py|localm/plugins/gui/cli\.py"
+        # The second test starts the whole program and ends it with Ctrl+C: what a start and a stop go through.
+        re.compile(r"localm/(?:__main__|appface|applaunch|portmux|procs|instances|stdio|selfcmd)\.py"
+                   r"|localm/cli/(?:__init__|_core)\.py|localm/plugins/gui/cli\.py|localm/inference/http_server\.py"
                    r"|tests/test_appface_qt_downloads_window\.py|tests/test_gui_ctrl_c_window\.py|tests/conftest\.py"
                    r"|pyproject\.toml|uv\.lock|\.github/requirements/editable\.txt|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
         labelled=True),

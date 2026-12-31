@@ -166,6 +166,7 @@ from typing import NamedTuple
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_units  # noqa: E402
+import judging_tests  # noqa: E402
 import page_tests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -322,6 +323,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_no_job_objects.py": (_PY, "greps every .py under localm, scripts and tests for job-object calls"),
     "tests/test_update_old_code_is_gone.py": (
         _LOCALM_PY, "scans every localm module for the names of the old update swap"),
+    "tests/test_procs_repair.py": (
+        ("localm/__main__.py", "localm/cli/__init__.py", "localm/cli/_core.py", "localm/cli/doctor.py", "localm/procs*.py",
+         "localm/updater*.py", "localm/update_mechanism/*"),
+        "copies the localm package into an install of its own and starts its repair there"),
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": (
         _LOCALM_PY, "reads every localm/*.py for embedding_model config writers"),
     "tests/test_streaming_response_closes_body.py": (_LOCALM_PY, "reads every localm/*.py for StreamingResponse uses"),
@@ -408,7 +413,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_models_page.py": (("localm/plugins/builtin/*",) + ("localm/media/*", "localm/inference/backends/*.py"),
                                   "lists every plugin, media runtime and backend"),
     "tests/test_builtin_manifests.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
-    "tests/test_builtin_plugins_contract.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
+    "tests/test_builtin_plugins_contract.py": ((*_BUILTIN_PLUGINS, _PLUGIN_STATIC),
+                                               "reads every built-in plugin manifest and the page file it names"),
     "tests/test_scopes.py": (_BUILTIN_PLUGINS, "reads every built-in plugin manifest"),
     "tests/test_gui.py": (_GUI_JS, "serves one discovered GUI script"),
     "tests/test_gui_esm_integrity.py": (_GUI_JS, "parses every GUI app and page module"),
@@ -507,7 +513,6 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_check_hygiene_response_keys.py": "tries the hygiene check, which itself runs over every file on every pull request",
     "tests/test_check_hygiene_sw_cache.py": "tries the hygiene check, which itself runs over every file on every pull request",
     "tests/test_info_unusable_temp_and_home_cfg.py": "starts `localm info` of the checkout and looks through none of its folders",
-    "tests/test_procs_repair.py": "starts a copy of the package and compares nothing with the files in it",
     "tests/test_acestep_v1_parts.py": "lays the official part files out in a models folder in tmp_path",
     "tests/test_check_hygiene_non_ascii_paths.py": "runs the hygiene file list on a repository in tmp_path",
     "tests/test_check_hygiene_no_child_console_print.py": "reads the fixed module list check_hygiene names",
@@ -681,6 +686,8 @@ _READ_BY: dict[str, tuple[str, ...]] = {
     "package.json": ("tests/test_ci_scope.py", "tests/test_server_switch_entry_points.py"),
     "package-lock.json": (),
 }
+#: Opens the reason of a scanning test file that also reads the changed file by its name.
+_BY_NAME = "reads by its name "
 #: Opens the reason of a test file that only _TREE_SCANNERS selects (--why).
 SCAN_ONLY = "[scan] "
 _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies")
@@ -2239,7 +2246,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     helpers = {user for mod in known.values() for user in graph.reverse.get(mod, ()) if not graph.sources[user].startswith("localm/")}
     kept |= graph.tests_importing(helpers)
     reading = {t for t, (patterns, _) in _TREE_SCANNERS.items() for rel in known if any(fnmatch.fnmatchcase(rel, p) for p in patterns)}
-    alone = {t for t in reasons if t in reading and t not in kept and t not in about}
+    alone = {t for t, whys in reasons.items() if t in reading and t not in kept and t not in about
+             and not any(why.startswith(_BY_NAME) for why in whys)}
     scans |= alone
     return {t: [about[t], *whys] if t in about else [why for why in whys if " under " in why] if t in alone else whys
             for t, whys in reasons.items() if t in kept or t in about or t in reading}
@@ -2335,6 +2343,9 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
             if under and t in graph.test_imports:
                 add(t, f"{why} under {under[0]}: {rel} changed")
                 scans[t] = scans.get(t, 0) + 1
+                if t in judging_tests.JUDGES and (rel in judging_tests.ALSO_READS.get(t, ())
+                                                  or _whole_file_name(Path(rel).name).search(test_text(t))):
+                    add(t, f"{_BY_NAME}{rel}, which changed")
 
     changed_modules: set[str] = set()
     facades: set[str] = set()
