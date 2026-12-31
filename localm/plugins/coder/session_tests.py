@@ -1200,6 +1200,11 @@ class SessionTests:
             needed or rest) else self.newest_unnamed()
         return not self.unproven
 
+    def all_green(self) -> bool:
+        """Whether a run of all tests passed and no code changed since it began."""
+        return any(run.state == "passed" and run.tool and not (run.part or run.files or run.folders)
+                   and not self.moved(run.began, code=True) for run in self.runs.values())
+
     def newest_unnamed(self) -> bool:
         """Whether the newest run passed and does not say which tests did."""
         return bool(self.runs) and next(reversed(self.runs.values())).unnamed

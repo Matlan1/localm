@@ -3004,7 +3004,7 @@ class _LoopMixin:
         self._only_tests = True
         try:
             for check, gate in (("lint", self._run_lint_gate), ("verify", self._run_verify_gate), ("tests", self._run_session_tests_gate)):
-                if (not self._user_stopped and project_checks.stand(self, check, self.verify_cmd)[0] == "yes"
+                if (not self._user_stopped and project_checks.stand(self, check, self.check_at_end())[0] == "yes"
                         and (told := gate(stop, interactive, st))):
                     return told[1]
             return self._finish_answer(stop, interactive, st)[1]
@@ -3096,16 +3096,16 @@ class _LoopMixin:
         ):
             st.verify_nudged = True
             st.verify_answer = response
-            files = ", ".join(sorted(self._unverified_writes))
+            files, command = ", ".join(sorted(self._unverified_writes)), self.check_at_end()
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
             if (project_checks.verify_declined(self) or self._root_agent()._refused_tests
-                    or ("tests" if self.verify_cmd is None else "verify") in self._checks_declined):
+                    or ("tests" if command is None else "verify") in self._checks_declined):
                 how = "re-read the changed files to check for mistakes"
-            elif self.verify_cmd is not None:
+            elif command is not None:
                 from ..verify import command_text
-                how = (f"run `{command_text(self.verify_cmd)}` (via run_shell, "
+                how = (f"run `{command_text(command)}` (via run_shell, "
                        "or run_tests if it is the project's test command)")
             elif self.restricted or "run_tests" in self._always_denied():
                 how = "re-read the changed files to check for mistakes"
@@ -3380,7 +3380,8 @@ class _LoopMixin:
             self._session_tests.look()
         for red in reds:
             if (red.tool and not red.why and (self._session_tests.moved(red.ended) or self._session_tests.passed_again(red))
-                    and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
+                    and (self._predone_checks_apply() and self.tests_at_end().value != "none" or self._session_tests.fixing)
+                    and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
         not_run += closing + ended
@@ -3889,6 +3890,7 @@ class _LoopMixin:
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
+        from ..change_tests import of_the_change
         from ..session_tests import cut_short
         tests = self._session_tests
         if tests.start is not None or tests.runs:
@@ -3912,6 +3914,7 @@ class _LoopMixin:
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed, cut = tests.passes(), cut_short(tests.last_run)
+        chosen = of_the_change(tests) if passed and not tests.all_green() else None
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
@@ -3936,7 +3939,8 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file() and f not in taken), tuple(taken),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
+                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
+                     of_change=chosen.files if chosen else (), others=chosen.others if chosen else 0, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
@@ -3966,6 +3970,8 @@ class _LoopMixin:
         if last and not tests.whole:
             return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
+        if self.tests_at_end().value == "none" and self.check_at_end() is None and (not last or later):
+            return reason("off")
         if later == ["?"]:
             return reason("unknown change")
         unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
@@ -4274,11 +4280,47 @@ class _LoopMixin:
         "an earlier turn in this REPL session did"."""
         return sum(int(f.get("writes", 0)) for f in self._changed_files.values())
 
+    def tests_at_end(self):
+        """The choice for the tests at the end of a task (``which_tests.Choice``)."""
+        from .. import which_tests
+        return which_tests.choice(self.cwd, which_tests.AT_END)
+
+    def _of_the_change(self):
+        """``change_tests.of_the_change`` for the files as they are now, looked at again after each write and command."""
+        from ..change_tests import of_the_change
+        tests, done = self._session_tests, (self._work_done(), id(self._session_tests.start))
+        if tests.start is None:
+            return None
+        if self.__dict__.get("_change_seen", (None,))[0] != done:
+            tests.look()
+            self._change_seen = done, of_the_change(tests)
+        return self._change_seen[1]
+
+    def check_at_end(self):
+        """The command LocaLM runs before a task ends, None when it runs none or the tests of the changed files in its place.
+        One the person typed or set always runs. For one LocaLM found the choice of the person holds (``tests_at_end``); with
+        "all" it is looked for in a single task too."""
+        from .. import which_tests
+        from ..verify import FoundCommand, detect_verify_command
+        command = self.verify_cmd
+        if command is not None and (project_checks.set_by_person(self, command)
+                                    or isinstance(command, str) and not isinstance(command, FoundCommand)):
+            return command
+        value = self.tests_at_end().value
+        if value == which_tests.ALL and command is None and not (
+                self.verify_off or self.restricted or self.goal_running is not None):
+            if self.__dict__.get("_found_for_all", (None,))[0] != self.cwd:
+                self._found_for_all = self.cwd, detect_verify_command(self.cwd, self.language_context)
+            return self._found_for_all[1]
+        if command is None or value == which_tests.NONE:
+            return None
+        return command if value == which_tests.ALL or self._of_the_change() is None else None
+
     def _check_next(self, st) -> str:
         """What ``_run_verify_gate`` does when the answer ends now: "due" the project's check is
         owed, "failed" or "unchanged" nothing was written since it failed, or since it passed or
         the task began, "" it does not run in this task any more."""
-        if st is None or self.verify_cmd is None or st.verify_settled or self.plan_mode:
+        if st is None or st.verify_settled or self.plan_mode or self.check_at_end() is None:
             return ""
         if self._write_total() <= st.verify_checked_at:
             return "" if self.patch_mode else "unchanged"
@@ -4291,7 +4333,7 @@ class _LoopMixin:
         from ..verify import command_text
         command, due, state = self.goal_running, "due", "yes"
         if command is None:
-            command = self.verify_cmd
+            command = self.check_at_end()
             due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
             state = project_checks.stand(self, "verify", command)[0] if due else ""
         then = "" if due == "due" else ", if you change a file first"
@@ -4329,7 +4371,7 @@ class _LoopMixin:
             return None
 
         from .. import own_run, verify as _verify
-        cmd = self.verify_cmd
+        cmd = self.check_at_end()
         label = _verify.command_text(cmd)
         refusal = self._verify_refusal(label, interactive)
         if refusal is not None:
@@ -4573,12 +4615,15 @@ class _LoopMixin:
         person asked to keep fixing."""
         from ..session_tests import (SessionRun, others_feedback, run_session_tests, test_file_kind, tests_feedback,
                                      unfinished_feedback)
-        tests = self._session_tests
+        from ..which_tests import NONE
+        tests, check = self._session_tests, self.check_at_end()
+        if self.tests_at_end().value == NONE and not (tests.fixing or self._only_tests):
+            return None
         own = {f for red in tests.open_reds() if not red.tool for f in red.failing}
         once: list[str] = []
-        if self.verify_cmd is not None and self._last_verify_state == "passed" and not tests.passes():
+        if check is not None and self._last_verify_state == "passed" and not tests.passes():
             once = [f for f in tests.unproven if (self.cwd / f).is_file() and test_file_kind(f, self.cwd)]
-        if (self.verify_cmd is not None and not own and not once or self.verify_off and not tests.fixing or self.plan_mode
+        if (check is not None and not own and not once or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
         if getattr(st, "session_tests_settled", False):
@@ -4597,9 +4642,9 @@ class _LoopMixin:
                 self._repeat_test_run(run, interactive)
         if self._user_stopped:
             return self._finish_answer(response, interactive, st)
-        files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
+        files = [f for f in tests.to_rerun()[1] if check is None or f in own]
         files += [f for f in once if f not in files]
-        typed = bool(files) and set(files) <= set(once) and project_checks.set_by_person(self, self.verify_cmd)
+        typed = bool(files) and set(files) <= set(once) and project_checks.set_by_person(self, check)
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
