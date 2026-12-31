@@ -152,7 +152,7 @@ def test_spans_follow_the_line_breaks_read_file_uses(tmp_path):
     got = tool_read_file(tmp_path, "f.py", offset=b.start, limit=b.end - b.start + 1)
     assert got.output.split("<content>\n", 1)[1].startswith("def b():\n    pass")
     uni = outline_source('X = "a\u2028b"\ndef b():\n    pass\n', ".py")
-    assert [(e.text, e.start, e.end) for e in uni.entries] == [("def b()", 3, 4)]
+    assert [(e.text, e.start, e.end) for e in uni.entries] == [("def b()", 2, 3)]
 
 
 def test_crlf_and_lone_cr_line_numbers_match_the_unix_ones():

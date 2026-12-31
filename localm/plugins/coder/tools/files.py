@@ -82,10 +82,10 @@ def _render_notebook(nb: dict) -> str:
 
 
 def _line_count(text: str) -> int:
-    """Lines in *text* as read_file slices them (``str.splitlines``): a final
+    """Lines in *text* as read_file slices them (``textfile.lines``): a final
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
-    return max(1, len(text.splitlines()))
+    return max(1, len(textfile.lines(text)))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -597,9 +597,9 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(
                 f"offset {start} is past the end of {rel} ({total_lines} lines)")
         count = int(limit) if limit else total_lines
-        # splitlines() returns [] for an empty file; the fallback supplies the single
-        # empty line _line_count reports.
-        all_lines = raw.splitlines(keepends=True) or [""]
+        # An empty file has no line; the fallback supplies the single empty line
+        # _line_count reports.
+        all_lines = textfile.lines(raw, keepends=True) or [""]
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
