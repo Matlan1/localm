@@ -557,13 +557,14 @@ def _compare(complete: Complete, facts: list[str], text: str) -> tuple:
 
 def _alike(store: MemoryStore, facts: list, text: str, embed_fn: Optional[EmbedFn]) -> list:
     """The short ones of *facts*, at most alike.MOST, that the new sentence *text* may be about:
-    those that share rare words with it, the nearest in meaning, and those of the same kind."""
+    those that share rare words with it, the nearest in meaning, and those of the same kind. Each
+    is given as ``(fact, close)``; *close* is False for one that is only of the same kind."""
     short = [r for r in facts if len(r.text) <= SHORT_TEXT_LEN]
     texts = [r.text for r in short]
     words = by_words(text, texts)
     near = [i for i, cosine in store.semantic_near(text, short, embed_fn) if cosine >= SEMANTIC_MATCH_THRESHOLD]
     places = dict.fromkeys([*words[:4], *near[:3], *of_a_kind(text, texts), *words[4:], *near[3:]])
-    return [short[i] for i in list(places)[:MOST]]
+    return [(short[i], i in words or i in near) for i in list(places)[:MOST]]
 
 
 def run_consolidation(store: MemoryStore, session_text: str, complete: Complete, *,
@@ -819,8 +820,8 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         return "same", None
 
     shown = _alike(store, facts, text, embed_fn)
-    answer, i = _compare(complete, [r.text for r in shown], text) if shown else ("new", -1)
-    matched = shown[i] if answer != "new" else None
+    answer, i = _compare(complete, [r.text for r, _close in shown], text) if shown else ("new", -1)
+    matched, close = shown[i] if answer != "new" else (None, False)
     if matched is not None:
         trusted = matched.source in TRUSTED_SOURCES
         if answer == "changed":
@@ -835,6 +836,8 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
             return "same", matched
         if says_more(matched.text, text):
             return "below", matched
+        if not close:
+            return "new", None
         if trusted:
             return "below" if misses_nothing_telling(matched.text, text) else "changed", matched
         if not another_thing(matched.text, text):

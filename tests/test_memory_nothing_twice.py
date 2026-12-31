@@ -74,6 +74,14 @@ def test_read_once_more_the_same_in_other_words_leaves_the_top(home):
     assert _held(home) == {"User quit smoking": ["User does not smoke any more"]}
 
 
+@pytest.mark.parametrize("source", ["synth", "user"])
+def test_two_facts_that_are_only_of_one_kind_are_not_the_same(home, source):
+    stored, new = "El usuario es un al\u00e9rgico a los cacahuetes", "El usuario es un jugador de ajedrez"
+    _add(home, stored, source=source)
+    assert _learn(home, new, {"number": 1, "answer": "same"}) == [[stored]]
+    assert _held(home) == {stored: [], new: []}
+
+
 def test_read_once_more_a_change_without_a_history_stands_beside_the_fact(home):
     _add(home, "L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille")
     _learn(home, "L'utilisateur habite \u00e0 Lyon", {"number": 1, "answer": "changed"}, again=True)
