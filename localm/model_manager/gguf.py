@@ -4330,12 +4330,17 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
     ``tokenizer.chat_template*`` entry is dropped and *chat_template*, when not
     None, is written as ``tokenizer.chat_template``.
 
-    The copy is written to ``<dst>.partial`` and renamed into place. Raises
-    ValueError when *src* cannot be parsed, has an unusable ``general.alignment``,
-    holds a tensor this localm cannot size, or *dst* exists, and OSError on an I/O failure."""
+    The copy is written to an unfinished file beside *dst* and put in place without
+    replacing anything. Raises ValueError when *src* cannot be parsed, has an unusable
+    ``general.alignment``, holds a tensor this localm cannot size, or *dst* exists,
+    FileExistsError when a file appears at *dst* while the copy is written, and OSError
+    on any other I/O failure."""
+    from . import placing
+    from .gguf_repack import _TMP_SUFFIX
+
     if dst.exists():
         raise ValueError(f"{dst.name} already exists")
-    tmp = dst.with_name(dst.name + ".partial")
+    tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}{_TMP_SUFFIX}")
     with open(src, "rb", buffering=1 << 20) as f:
         try:
             layout = _gguf_scan_layout(f)
@@ -4402,12 +4407,12 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
                         out.write(chunk)
                         remaining -= step
                     out.write(b"\x00" * (-n % out_align))
-            os.replace(tmp, dst)
+            placing.move_new(tmp, dst)
         except BaseException:
             try:
-                tmp.unlink()
+                tmp.unlink(missing_ok=True)
             except OSError:
-                logger.warning("could not remove the partial copy %s", tmp, exc_info=True)
+                logger.warning("could not remove the unfinished copy %s", tmp, exc_info=True)
             raise
 
 

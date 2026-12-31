@@ -299,7 +299,7 @@ export const REMEDIES = {
       "'{name}' is {any}, not a model that can be loaded or chatted with. Use it with 'localm speak'",
       "Detected as a text-to-speech model (GGUF metadata). Speak with it using 'localm speak'"] },
     { "to": "remedy.convertFirst", "says": [
-      "{file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
+      "{file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy in LocaLM's models folder: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
     { "to": "remedy.addPackages", "says": [
       "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add them with `localm install-packages {name}`, or with Install packages on the Models page",
       "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add it with `localm install-packages {name}`, or with Install packages on the Models page",

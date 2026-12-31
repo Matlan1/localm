@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+import localm.model_manager
+
 from localm.model_manager import gguf_repack
 from localm.model_manager.gguf import _gguf_scan_layout, scan_gguf
 from tests.test_gguf_integrity_scan import F32, _register, basic_tensors, write_gguf
@@ -105,6 +107,11 @@ def _check_weights(path, tensors) -> None:
 
 def _names(folder) -> list:
     return sorted(p.name for p in folder.iterdir() if p.name != ".localm")
+
+
+@pytest.fixture(autouse=True)
+def _the_test_folder_is_localms_models_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(localm.model_manager, "MODELS_DIR", tmp_path)
 
 
 def test_a_copy_goes_beside_the_model_and_leaves_it_alone(tmp_path):

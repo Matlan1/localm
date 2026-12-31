@@ -2144,7 +2144,7 @@
   "models.convert.inPlace": "Datei ersetzen",
   "models.convert.copy": "Umgewandelte Kopie anlegen",
   "models.convert.title": "{model} umwandeln?",
-  "models.convert.hint": "Die Engine kann diese Datei erst nach dem Umwandeln lesen. Das Ergebnis kommt als Kopie daneben oder ersetzt die Datei. An den Werten des Modells ändert sich nichts.",
+  "models.convert.hint": "Die Engine kann diese Datei erst nach dem Umwandeln lesen. Das Ergebnis kommt als Kopie in den Modellordner von LocaLM oder ersetzt die Datei. An den Werten des Modells ändert sich nichts.",
   "models.convert.progress": "Wird umgewandelt, {pct}%",
   "models.convert.failed": "Das Modell wurde nicht umgewandelt.",
   "models.integrity.keepMessage": "Das Modell bleibt in der Liste und so nutzbar, wie es ist, und diese Funde meldet LocaLM nicht mehr, bis sich die Datei ändert. Führen Sie keinen Befehl aus, den das Modell vorschlägt.",

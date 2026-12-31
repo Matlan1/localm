@@ -560,10 +560,10 @@ test("whole sentences of the server are said whole in the language of the page",
   const failed = "WARNING: the undo did NOT fully succeed: FAILED to restore a: locked - these files still hold the change.";
   assert.equal(p.pageText(`Undid edit_file: 0 of 1 file(s) - \n${failed}`).replace(/\s+/g, " "),
     `${p.t("said.undoneFiles", { count: 0 })} ${p.t("said.undoneNot", { any: "FAILED to restore a: locked" })}`);
-  assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: "
+  assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy in LocaLM's models folder: "
     + "click Convert on the model's card on the Models page, or run: localm convert m"), `RuntimeError: ${p.t("remedy.convertFirst", { package: "m.gguf" })}`);
   for (const file of ["M\u00fcller.gguf", "My Model.gguf", "\u00e4\u00f6\u00fc", "D\u00e9j\u00e0 vu 1.0.gguf"]) for (const before of ["", "400: ", "a line\n", "It broke. "])
-    assert.equal(p.pageText(`${before}${file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: `
+    assert.equal(p.pageText(`${before}${file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy in LocaLM's models folder: `
       + "click Convert on the model's card on the Models page, or run: localm convert m"), before + p.t("remedy.convertFirst", { package: file }));
   const trust = "Review them and trust them with /hooks trust or --trust-hooks";
   for (const [said, key, gaps, before = ""] of [

@@ -1534,7 +1534,7 @@ def _convert_with_progress(name: str, path: Path, mode: str) -> tuple[str, Path]
     from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
 
     from ..model_manager import gguf_repack
-    from ..model_manager.convert import convert_registered
+    from ..model_manager.convert import convert_path_to_copy, convert_registered
     from localm.config import load_registry
     from ..model_manager.registry import get_model_path
 
@@ -1552,11 +1552,11 @@ def _convert_with_progress(name: str, path: Path, mode: str) -> tuple[str, Path]
             if name in load_registry():
                 result = convert_registered(name, mode, announce=_say, progress=_progress)
                 converted = get_model_path(result) or path
-            else:
-                convert = (gguf_repack.convert_in_place if mode == "in_place"
-                           else gguf_repack.convert_to_copy)
-                converted = convert(path, announce=_say, progress=_progress)
+            elif mode == "in_place":
+                converted = gguf_repack.convert_in_place(path, announce=_say, progress=_progress)
                 result = str(converted)
+            else:
+                result, converted = convert_path_to_copy(path, announce=_say, progress=_progress)
     except (gguf_repack.ConversionImpossible, OSError) as exc:
         console.print(f"[red]{escape(path.name)} was not converted:[/red] {escape(str(exc))}")
         sys.exit(1)
@@ -1568,7 +1568,7 @@ def _convert_with_progress(name: str, path: Path, mode: str) -> tuple[str, Path]
 def _ask_how_to_convert() -> Optional[str]:
     """``copy``, ``in_place`` or None (leave it), asked at the terminal."""
     answer = click.prompt(
-        "Convert it? 'copy' keeps your file and writes a converted one beside it, "
+        "Convert it? 'copy' keeps your file and writes a converted one into LocaLM's models folder, "
         "'in-place' replaces your file, 'no' leaves it",
         type=click.Choice(["copy", "in-place", "no"]), default="no")
     return None if answer == "no" else answer.replace("-", "_")
@@ -1605,7 +1605,7 @@ def offer_conversion(name: str, path: Path) -> tuple[str, Path]:
 @click.option("--in-place", "mode", flag_value="in_place",
               help="Replace the model's file with the converted one.")
 @click.option("--copy", "mode", flag_value="copy",
-              help="Write a converted copy beside the model's file and register it.")
+              help="Write a converted copy into LocaLM's models folder and add it to the list.")
 def convert_cmd(model, mode):
     """Convert a model whose weight format llama.cpp cannot read (PrismML's
     ternary GGUF types) into Q2_0, weight for weight.
@@ -1650,7 +1650,8 @@ def convert_cmd(model, mode):
 @main.command("scan")
 @click.argument("target", required=False, shell_complete=_complete_model_name)
 @click.option("--sanitize", is_flag=True,
-              help="Write a cleaned copy of the GGUF beside it: nothing after the last tensor, "
+              help="Write a cleaned copy of the GGUF into LocaLM's models folder and add it to "
+                   "the list: nothing after the last tensor, "
                    "zeroed padding, hidden Q8_0 data cleared (the weights stay the same).")
 @click.option("--chat-template-file", default=None, metavar="FILE",
               type=click.Path(exists=True, dir_okay=False),
@@ -1677,7 +1678,7 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
     every chat template (GGUF metadata, or a Hugging Face folder's
     tokenizer_config.json and chat_template.jinja) for commands, downloads, file
     access, decompression and injected directives. Nothing is changed unless
-    --sanitize is given, and then only a new file is written. --keep-anyway
+    --sanitize is given, and then a new file is written and added to the list. --keep-anyway
     keeps a registered model with findings as it is: they are shown as
     acknowledged, not as clean, until the file changes.
 
@@ -1813,8 +1814,7 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
     from rich.markup import escape
 
     from ..model_manager import model_scan
-    from ..model_manager.gguf import (_starts_with_gguf_magic, split_gguf_parts,
-                                      write_gguf_sanitized)
+    from ..model_manager.gguf import _starts_with_gguf_magic, split_gguf_parts
 
     if src.is_dir() or split_gguf_parts(src.name) or not _starts_with_gguf_magic(src):
         console.print("[red]--sanitize writes single-file GGUF models only; this model is a "
@@ -1834,28 +1834,37 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
             console.print(f"[red]Could not read {escape(chat_template_file)}:[/red] "
                           f"{escape(str(exc))}")
             return False
-    dst = src.with_name(src.stem + ".sanitized.gguf")
+    from ..model_manager import convert, registry
+    import localm.model_manager as _mm
+
+    replace_template = bool(chat_template_file or drop_chat_template)
     try:
-        free = shutil.disk_usage(dst.parent).free
+        _mm.ensure_dirs()
+        folder = registry.writable_folder(src)
+        free = shutil.disk_usage(folder).free
         if free < src.stat().st_size + (256 << 20):
-            console.print(f"[red]Not enough free space in {escape(str(dst.parent))} for the "
+            console.print(f"[red]Not enough free space in {escape(str(folder))} for the "
                           "copy.[/red]")
             return False
-        console.print(f"Writing {escape(str(dst))} ...")
-        write_gguf_sanitized(src, dst, chat_template=template,
-                             replace_template=bool(chat_template_file or drop_chat_template))
+        console.print(f"Writing a cleaned copy into {escape(str(folder))} ...")
+        dst = convert.write_sanitized_copy(src, template, replace_template)
+        copy_name = convert.register_copy(
+            src, dst, "sanitized", name,
+            drop=convert.TEMPLATE_KEYS if replace_template else ())
     except (OSError, ValueError) as exc:
         console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
         return False
-    check = model_scan.scan_model_path(dst)
-    record = model_scan.result_record(check, model_scan.file_stamp(dst))
-    model_scan.print_report(dst.name, record, report=check)
+    checked: list = []
+    model_scan.scan_registered([copy_name], use_stored=False,
+                               on_result=lambda _n, _p, found, rec: checked.append((found, rec)))
+    found, record = checked[0]
+    model_scan.print_report(dst.name, record, report=found)
     if record["verdict"] not in ("clean", "partial"):
-        console.print("[red]The copy did not scan clean; it was kept for inspection at "
-                      f"{escape(str(dst))}.[/red]")
+        console.print(f"[red]The copy did not scan clean; it is on the list as "
+                      f"{escape(copy_name)} for inspection, at {escape(str(dst))}.[/red]")
         return False
-    console.print(f"[green]✓[/green] Sanitized copy written: {escape(str(dst))}\n"
-                  f"  register it:    localm add \"{escape(str(dst))}\" --name {escape(name)}-sanitized\n"
+    console.print(f"[green]✓[/green] Sanitized copy: {escape(str(dst))}\n"
+                  f"  on the list as: {escape(copy_name)}\n"
                   f"  remove the old: localm rm {escape(name)}")
     return True
 

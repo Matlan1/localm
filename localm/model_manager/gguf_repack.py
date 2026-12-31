@@ -6,7 +6,8 @@ llama.cpp does not read, in every build, tensor types 142 (PQ2_0), 143 (PTQ1_0) 
 of at most four levels per weight, all of which a Q2_0 group of 64 holds
 exactly. A converted file stores those tensors as Q2_0: every weight
 dequantizes to the same number. Nothing is converted without the user
-choosing how: :func:`convert_to_copy` writes a new file beside the model,
+choosing how: :func:`convert_to_copy` writes a new file (beside a model that is localm's, else in
+localm's models folder),
 :func:`convert_in_place` replaces the model's own file."""
 
 from __future__ import annotations
@@ -299,7 +300,7 @@ def needs_conversion_message(path: str | Path, name: Optional[str] = None) -> st
     """Why the model at *path*, registered as *name*, cannot be loaded as it is,
     and how to convert it."""
     return (f"{Path(path).name} stores its weights in a format llama.cpp cannot read. "
-            "Convert it first, either in place or as a copy beside it: click Convert on "
+            "Convert it first, either in place or as a copy in LocaLM's models folder: click Convert on "
             f"the model's card on the Models page, or run: localm convert {name or '<model>'}")
 
 
@@ -713,23 +714,41 @@ def _is_copy(targets: dict, cancel, progress) -> bool:
 def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
                     progress: Optional[Callable[[int, int], None]] = None,
                     folder: Optional[Path] = None) -> Path:
-    """Write the converted copy of the GGUF model *src* into *folder*, or beside it (every
-    part of a split one), and return its path (named by :func:`copy_path`). No file is replaced:
-    a name that a file has, or that a model on the list has for its file, moves the copy to the
-    next number. Files that are byte for byte the converted form of *src* are returned as they are.
+    """Write the converted copy of the GGUF model *src* into *folder* (every part of a split
+    one) and return its path (named by :func:`copy_path`). Without *folder* it goes where
+    localm may write (``registry.writable_folder``), and is noted as localm's. No file is
+    replaced: a name that a file has, or that a model on the list has for its file, moves the
+    copy to the next number. Files that are byte for byte the converted form of *src* are
+    returned as they are, in *folder* or beside *src*.
 
     *cancel* is an object with ``is_set()``; *announce* receives one line before
     writing starts; *progress* is called as ``(bytes_done, bytes_total)``.
     Raises ConversionImpossible (message ready to show a user),
     ConversionCancelled, or OSError on another I/O failure."""
+    from . import placing
+    from .registry import writable_folder
+
     src = Path(src)
     parts = _existing_parts(src)
     _refuse_unconvertible(src)
-    def _names(number: int) -> dict:
-        return {p: (folder or p.parent) / copy_path(p, number).name for p in parts}
+    if folder is None:
+        import localm.model_manager as _mm
+
+        _mm.ensure_dirs()
+        folder = writable_folder(src)
+
+    def _names(number: int, where: Path = folder) -> dict:
+        return {p: where / copy_path(p, number).name for p in parts}
 
     with _locked(src, cancel):
         listed = _listed_files()
+        if folder.resolve() != src.parent.resolve():
+            number = 1
+            while all(os.path.lexists(t) for t in _names(number, src.parent).values()):
+                beside = _names(number, src.parent)
+                if _is_copy(beside, cancel, progress):
+                    return beside[parts[0]]
+                number += 1
         number = 1
         while True:
             targets = _names(number)
@@ -740,6 +759,8 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
             number += 1
         targets = _write_converted(src, targets, cancel, announce, progress, "Your file is not changed.",
                                    lambda written: _place_new(written, _names, number, listed))
+        for copy in targets.values():
+            placing.note_own(copy)
     return targets[parts[0]]
 
 

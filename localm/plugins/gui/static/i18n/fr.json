@@ -2172,7 +2172,7 @@
   "models.convert.inPlace": "Remplacer le fichier",
   "models.convert.copy": "Créer une copie convertie",
   "models.convert.title": "Convertir {model} ?",
-  "models.convert.hint": "Le moteur ne peut pas lire ce fichier tel quel. Il le pourra après conversion : avec une copie à côté, ou avec la copie à la place du fichier. Les valeurs du modèle ne changent pas.",
+  "models.convert.hint": "Le moteur ne peut pas lire ce fichier tel quel. Il le pourra après conversion : avec une copie dans le dossier des modèles de LocaLM, ou avec la copie à la place du fichier. Les valeurs du modèle ne changent pas.",
   "models.convert.progress": "Conversion {pct}%",
   "models.convert.failed": "Le modèle n'a pas été converti.",
   "models.integrity.keepMessage": "Le modèle reste enregistré et utilisable tel quel, et ces constats ne sont plus signalés tant que le fichier ne change pas. N'exécutez aucune commande proposée par le modèle.",

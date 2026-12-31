@@ -2172,7 +2172,7 @@
   "models.convert.inPlace": "Reemplazar el archivo",
   "models.convert.copy": "Crear una copia convertida",
   "models.convert.title": "¿Convertir {model}?",
-  "models.convert.hint": "El motor no puede leer este archivo así. Si lo conviertes, sí: puedes guardar una copia convertida al lado o hacer que la copia reemplace al archivo. Los valores del modelo no cambian.",
+  "models.convert.hint": "El motor no puede leer este archivo así. Si lo conviertes, sí: puedes guardar una copia convertida en la carpeta de modelos de LocaLM o hacer que la copia reemplace al archivo. Los valores del modelo no cambian.",
   "models.convert.progress": "Convirtiendo {pct}%",
   "models.convert.failed": "El modelo no se ha convertido.",
   "models.integrity.keepMessage": "Si lo conservas, el modelo sigue registrado y se puede usar tal cual, y estos hallazgos dejan de señalarse hasta que cambie el archivo. No ejecutes ningún comando que sugiera el modelo.",
