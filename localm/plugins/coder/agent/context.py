@@ -2547,7 +2547,8 @@ ws     ::= [ \t\n\r]*
 
                 if in_call and call_mode == "list":
                     # The extent the parser reads: a list, or one object.
-                    at = cls._TC_LIST_RE.match(buf).end()
+                    listed = cls._TC_LIST_RE.match(buf)
+                    at = listed.end() if listed else 0
                     while buf[at] in _JSON_WS:
                         at += 1
                     closing = "]" if buf[at] == "[" else "}"
