@@ -507,7 +507,13 @@ def _as_before(home):
     """The data folder *home* as a version left it that did not keep where it is."""
     for name in (models_folder.FILE, models_folder.FILE + ".bak"):
         (home / name).unlink(missing_ok=True)
-    places._learned.clear()
+    _started_again()
+
+
+def _started_again():
+    """What a process knows of the places is gone; the file is read again."""
+    for known in (places._left, models_folder._known, models_folder._refused):
+        known.clear()
 
 
 def _kept(home):
@@ -596,7 +602,7 @@ def test_a_damaged_list_is_found_again(home, monkeypatch):
     assert _listed("shared", key) == {"note.txt"} and len(_kept(new)) == 2
     for name in (models_folder.FILE, models_folder.FILE + ".bak"):
         (new / name).write_text("{", encoding="utf-8")
-    places._learned.clear()
+    _started_again()
     assert _listed("shared", key) == {"note.txt"} and _kept(new) == {str(home): "", str(new): ""}
 
 
@@ -608,7 +614,7 @@ def test_a_linked_folder_whose_drive_is_away_stays_closed(home):
     _add("shared", drive)
     assert _kept(home)[str(drive)] == "chats"
     os.rename(drive, home.parent / "away")
-    places._learned.clear()
+    _started_again()
     assert _found("shared", key) == set() and not Collection.is_there_for("shared", key)
 
 
@@ -626,7 +632,7 @@ def test_another_way_to_the_data_folder_that_is_gone_stays_closed(home, when):
     if when == "read over it":
         places.note_ways([str(way / "chats" / "c1.json")])
     else:
-        places._learned.clear()
+        _started_again()
         assert _listed("shared", key) == {"note.txt"}
     assert _kept(home)[str(way)] == ""
     os.rmdir(way) if sys.platform == "win32" else way.unlink()
@@ -680,10 +686,10 @@ def test_what_a_key_was_given_at_one_place_opens_nothing_at_another(home, monkey
 def test_a_place_is_known_by_its_text(home):
     models_folder.add_places(home, {"D:\\Old\\Data": "", "E:\\Talks\\": "chats"})
     for path, rel in {"D:\\Old\\Data\\chats\\C1.json": "chats/C1.json", "d:/old/DATA/Chats/C1.json": "chats/C1.json",
-                      "e:\\talks\\c1.json": "chats/c1.json", "D:\\Old\\Data2\\chats\\c1.json": None,
-                      "D:\\Old\\Data": None}.items():
-        assert models_folder.former_rel(path, home) == rel, path
-        assert LocalmFolders().hold(path) is (rel is not None), path
+                      "e:\\talks\\c1.json": "chats/c1.json", "D:\\Old\\Data2\\chats\\c1.json": "",
+                      "D:\\Old\\Data": ""}.items():
+        assert "/".join(models_folder.former_parts(path, home)) == rel, path
+        assert LocalmFolders().hold(path) is bool(rel), path
     assert is_localm_file("D:/Old/Data/chats/c1.json") and not is_localm_file("D:/Old/Data/my own/c1.json")
 
 
@@ -755,9 +761,9 @@ def test_the_server_looks_for_the_places_after_its_start(home, monkeypatch):
 
 def test_the_documents_are_gone_through_once(home, monkeypatch):
     _add("shared", home)
-    places._learned.clear()
+    _started_again()
     looked = []
-    monkeypatch.setattr(places, "_learn_from", lambda f, h: looked.append(f))
+    monkeypatch.setattr(places, "_learn_from", lambda f, *a: looked.append(f) or True)
     for _ in range(3):
         _listed("shared", _key(["rag"]))
     assert len(looked) == 1
@@ -768,3 +774,121 @@ def test_no_bug_report_names_the_places(home, monkeypatch):
     models_folder.add_places(home, {"D:\\zz-old-place": ""})
     made = bugreport.build_report("it does not start", context=bugreport.collect_diagnostics())
     assert "zz-old-place" not in json.dumps(made, default=str)
+
+
+@pytest.mark.parametrize("first, second", [("Data", "Data/LocaLM"), ("Up/LocaLM", "Up")], ids=["further in", "one up"])
+def test_a_place_in_another_place_counts(home, monkeypatch, first, second):
+    import localm.config as cfg
+    key = _key(["rag"])
+    top = home.parent / "disk"
+    _add("shared", home)
+    before = home
+    for number, rel in enumerate([first, second, "New"]):
+        step, now = home.parent / f"step{number}", top / rel
+        os.rename(before, step)
+        now.parent.mkdir(parents=True, exist_ok=True)
+        if now.exists():
+            now.rmdir()
+        os.rename(step, now)
+        monkeypatch.setenv("LOCALM_HOME", str(now))
+        monkeypatch.setattr(cfg, "HOME_DIR", now)
+        _add("shared", now)
+        assert _found("shared", key) == {"palladium"}, rel
+        before = now
+    _started_again()
+    assert _found("shared", key) == {"palladium"} and _listed("shared", key) == {"note.txt"}
+    for rel in (first, second):
+        assert is_localm_file(top / rel / "chats" / "c1.json") and in_index_dir(top / rel / "rag" / "x"), rel
+        assert is_own_secret(top / rel / "config.json"), rel
+
+
+def test_a_move_one_folder_up_before_the_update_is_found(home, monkeypatch):
+    import localm.config as cfg
+    key = _key(["rag"])
+    top = home.parent / "Up"
+    top.mkdir()
+    os.rename(home, top / "LocaLM")
+    monkeypatch.setenv("LOCALM_HOME", str(top / "LocaLM"))
+    monkeypatch.setattr(cfg, "HOME_DIR", top / "LocaLM")
+    _add("shared", top / "LocaLM")
+    _as_before(top / "LocaLM")
+    for entry in list((top / "LocaLM").iterdir()):
+        os.rename(entry, top / entry.name)
+    (top / "LocaLM").rmdir()
+    monkeypatch.setenv("LOCALM_HOME", str(top))
+    monkeypatch.setattr(cfg, "HOME_DIR", top)
+    assert _found("shared", key) == {"palladium"} and _listed("shared", key) == {"note.txt"}
+
+
+def test_the_folder_beside_a_linked_one_is_no_place(home):
+    """The chats moved into another folder under their own name, while LocaLM runs."""
+    key = _key(["rag"])
+    big = home.parent / "Big"
+    (big / "skills").mkdir(parents=True)
+    (big / "skills" / "paper.txt").write_text("Something about palladium.", encoding="utf-8")
+    places.learn_places()
+    os.rename(home / "chats", big / "chats")
+    _link_folder(home / "chats", big / "chats")
+    _add("shared", big)
+    assert _kept(home) == {str(home): "", str(big / "chats"): "chats"}
+    assert _listed("shared", key) == {"paper.txt"} and _found("shared", key) == {"palladium"}
+
+
+def test_a_list_of_places_that_cannot_be_read_now_opens_nothing(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    new = _move(home, monkeypatch)
+    assert _listed("shared", key) == {"note.txt"}
+    with monkeypatch.context() as m:
+        m.setattr(models_folder, "_read", lambda h: None)
+        os.utime(new / models_folder.FILE, ns=(1, 1))
+        assert _listed("shared", key) == {"note.txt"}, "what this process knew"
+        models_folder._known.clear()
+        assert _listed("shared", key) == {"note.txt"}, "what the copy beside it says"
+
+
+def test_a_collection_that_cannot_be_read_now_is_looked_at_later(home, monkeypatch):
+    key = _key(["rag"])
+    _add("shared", home)
+    _as_before(home)
+    new = _move(home, monkeypatch)
+    real, refused = Path.read_text, []
+
+    def read(self, *a, **k):
+        if self.name == "meta.json" and not refused:
+            refused.append(self)
+            raise PermissionError(13, "in use")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read)
+    places.learn_places()
+    assert refused and str(home) not in _kept(new)
+    assert _listed("shared", key) == {"note.txt"} and str(home) in _kept(new)
+
+
+def test_a_write_that_was_refused_is_made_up_for_later(home, monkeypatch):
+    tried = []
+
+    def refused(*a, **k):
+        tried.append(a)
+        raise PermissionError(13, "Permission denied")
+    with monkeypatch.context() as m:
+        m.setattr(models_folder, "_change", refused)
+        for name in ("one", "two"):
+            models_folder.add_places(home, {str(home.parent / name): ""})
+        assert len(tried) == 1, "each one waits up to 10 s for the lock"
+    assert len(models_folder.places(home)) == 2 and not (home / models_folder.FILE).exists()
+    monkeypatch.setattr(models_folder, "_PAUSE_S", 0)
+    models_folder.add_places(home, {str(home.parent / "three"): ""})
+    assert set(_kept(home)) == {str(home.parent / name) for name in ("one", "two", "three")}
+
+
+def test_a_key_that_has_nothing_there_costs_no_look_at_each_document(home, monkeypatch):
+    plain, setter = _key(["rag"]), _key(["rag", "config:write"])
+    _add("shared", home)
+    _move(home, monkeypatch)
+    asked = []
+    real = leftout.owned_former_parts
+    monkeypatch.setattr(leftout, "owned_former_parts", lambda *a: asked.append(a[0]) or real(*a))
+    docs = Collection("shared")._meta["docs"]
+    assert leftout._own_localm(docs, plain) == set() and not asked
+    assert {Path(s).name for s in leftout._own_localm(docs, setter)} == {"u.txt"} and asked

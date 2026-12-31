@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from localm.models_folder import below, data_parts, former_parts, former_rel, place_text, places
+from localm.models_folder import below, data_parts, former_parts, place_text, places
 from localm.pathsafe import (is_mapped_network_drive, is_unc_or_device_path,
                              resolve_keeping_mapped_drive)
 
@@ -49,7 +49,7 @@ class LocalmFolders:
         folders = [*data_folders(home_dir()), install_root() / mover.FOLDER]
         self._named = {os.path.normcase(str(f)) for f in folders}
         self._ids = {self._id(str(f)) for f in folders} - {None}
-        self._places = tuple(place + "/" for place in places(home_dir()))
+        self._places = tuple(place_text(p) + "/" for p in places(home_dir()))
         self._holds: dict[str, bool] = {}
 
     @staticmethod
@@ -83,8 +83,8 @@ def is_own_secret(path) -> bool:
     data folder (``models_folder.is_secret_entry``), or was one where that was before."""
     from localm.config import home_dir
     from localm.models_folder import is_secret_entry
-    rel = below(path, home_dir()) or former_rel(path, home_dir())
-    return bool(rel) and is_secret_entry(rel)
+    rel = below(path, home_dir())
+    return bool(rel) and is_secret_entry(rel) or is_secret_entry("/".join(former_parts(path, home_dir())))
 
 
 def is_localm_file(path) -> bool:
@@ -107,11 +107,11 @@ def owned_parts(path, top: Optional[os.stat_result] = None) -> tuple:
     return () if in_data_copy("/".join(parts)) else parts
 
 
-def owned_former_parts(path) -> tuple:
-    """``owned_parts`` of a file in a place the data folder had."""
+def owned_former_parts(path, known: Optional[dict] = None) -> tuple:
+    """``owned_parts`` of a file in a place the data folder had. *known*: see ``former_parts``."""
     from localm.config import home_dir
     from localm.models_folder import in_data_copy
-    parts = former_parts(path, home_dir())
+    parts = former_parts(path, home_dir(), known)
     return () if in_data_copy("/".join(parts)) else parts
 
 

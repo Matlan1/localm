@@ -7,7 +7,7 @@ or when its data folder held anything that is not localm's. ``models-folder.json
 the data folder keeps that answer, the models taken off the list whose files stay, the
 choice "always do this for this folder", notes of localm's own files, which tell them
 from others' when ``models`` became a link later, and where the data folder has been
-(:func:`former_rel`).
+(:func:`former_parts`).
 
 Stdlib and :mod:`localm.storekit` only at module level: configuration imports it."""
 
@@ -121,7 +121,6 @@ def look_anew() -> None:
     are links lead to."""
     _is_folder.cache_clear()
     _linked_entries.cache_clear()
-    _places_in.cache_clear()
 
 
 def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
@@ -177,8 +176,11 @@ def was_data_folder(folder: str) -> bool:
 
 # ---------------------------------------------------------------- where it has been
 
-# Places that could not be written to the file, by data folder: known while this process runs.
-_unwritten: dict[str, dict] = {}
+# By data folder: the places known in this process, which stay known when the file cannot be
+# read, with the state of the file they were read from; and when a write was refused last.
+_known: dict[str, tuple[dict, tuple]] = {}
+_refused: dict[str, float] = {}
+_PAUSE_S = 60
 
 
 def _of_windows(text: str) -> bool:
@@ -192,56 +194,63 @@ def place_text(path) -> str:
     return (text.replace("\\", "/").lower() if _of_windows(text) else text).rstrip("/")
 
 
-@functools.lru_cache(maxsize=8)
-def _places_in(home: str, _changed: tuple) -> dict:
-    return {place_text(p): inside for p, inside in ((_read(Path(home)) or {}).get("places") or {}).items()
-            if isinstance(inside, str) and place_text(p)}
+def _as_places(kept: Optional[dict]) -> dict:
+    found = (kept or {}).get("places")
+    return {str(p): inside for p, inside in found.items() if isinstance(inside, str) and place_text(p)
+            } if isinstance(found, dict) else {}
 
 
 def places(home) -> dict:
-    """``{place_text: ""}`` of each path the data folder *home* has or had, and
-    ``{place_text: name}`` of each folder that its entry *name* is or was a link to."""
+    """``{path: ""}`` of each path the data folder *home* has or had, and ``{path: name}`` of
+    each folder that its entry *name* is or was a link to. What was known once in this process
+    stays known, also while the file cannot be read."""
+    known, seen = _known.get(str(home), ({}, ()))
     try:
         st = os.stat(os.path.join(home, FILE))
-        changed = st.st_mtime_ns, st.st_size
+        now = st.st_mtime_ns, st.st_size
     except OSError:
-        changed = ()
-    return {**_places_in(str(home), changed), **_unwritten.get(str(home), {})}
+        return known
+    if now != seen:
+        kept = _read(Path(home))
+        if kept is None:
+            kept, now = read_json_state(Path(home) / (FILE + ".bak"), dict)[0], ()
+        known = {**known, **_as_places(kept if isinstance(kept, dict) else None)}
+        _known[str(home)] = known, now
+    return known
 
 
 def add_places(home, found: dict) -> None:
     """Keep *found* (``{path: inside}``, see ``places``) for the data folder *home*, those
-    that are not known yet. When they cannot be written they are known while localm runs,
-    which is logged."""
+    that are not known yet. When they cannot be written they are known while this process runs,
+    which is logged, and written with the next ones, a minute later at the earliest."""
     known = places(home)
-    new = {str(p): inside for p, inside in found.items() if place_text(p) and place_text(p) not in known}
+    texts = {place_text(p) for p in known}
+    new = {str(p): inside for p, inside in found.items() if place_text(p) and place_text(p) not in texts}
     if not new:
         return
+    _known[str(home)] = {**known, **new}, _known.get(str(home), ({}, ()))[1]
+    if time.monotonic() < _refused.get(str(home), float("-inf")) + _PAUSE_S:
+        return
     try:
-        _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **new}))
+        _change(Path(home), lambda d: d.update(places={**d.get("places", {}), **places(home)}))
     except OSError as e:
-        _unwritten.setdefault(str(home), {}).update({place_text(p): inside for p, inside in new.items()})
+        _refused[str(home)] = time.monotonic()
         logger.info("could not keep where the data folder has been: %s", e.strerror or type(e).__name__)
 
 
-def former_rel(path, home) -> Optional[str]:
-    """Where *path* lies in the data folder *home* by the text of ``places``, with "/", its
-    first part in lower case; None when it lies in none of them. For a path that ``below`` finds
-    in the data folder too."""
+def former_parts(path, home, known: Optional[dict] = None) -> tuple:
+    """``data_parts`` of *path* by the text of ``places``, for a folder that is there or gone:
+    of the innermost place in which it is something localm or a plugin keeps. *known*:
+    ``places(home)``, when it is there already."""
     text, spelled = place_text(path), str(path)
-    for place, inside in places(home).items():
-        if text.startswith(place + "/"):
-            names = (spelled.replace("\\", "/") if _of_windows(spelled) else spelled).split("/")
-            rel = "/".join(names[place.count("/") + 1:])
-            first, slash, rest = (f"{inside}/{rel}" if inside else rel).partition("/")
-            return first.lower() + slash + rest
-    return None
-
-
-def former_parts(path, home) -> tuple:
-    """``data_parts`` of *path* by ``former_rel``."""
-    parts = tuple(p for p in (former_rel(path, home) or "").split("/") if p)
-    return parts if parts and is_kept_entry(parts[0]) else ()
+    known = places(home) if known is None else known
+    fit = [(place, inside) for p, inside in known.items() if text.startswith((place := place_text(p)) + "/")]
+    names = (spelled.replace("\\", "/") if _of_windows(spelled) else spelled).split("/") if fit else []
+    for place, inside in sorted(fit, key=lambda f: -len(f[0])):
+        parts = [p for p in [inside, *names[place.count("/") + 1:]] if p]
+        if parts and is_kept_entry(parts[0]):
+            return (parts[0].lower(), *parts[1:])
+    return ()
 
 
 def data_folders(home) -> list:

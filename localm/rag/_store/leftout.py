@@ -114,8 +114,11 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     def made(entry: dict) -> Optional[str]:
         return entry.get(_FILE_OF) or entry.get(_BY)
 
-    before = tuple(p + "/" for p in places(home_dir()) if p != place_text(home_dir()))
-    former = {s: owned_former_parts(s) for s in docs if before and place_text(s).startswith(before)}
+    known = places(home_dir())
+    before = tuple(p + "/" for p in map(place_text, known) if p != place_text(home_dir()))
+    more = bool(before) and owners.reaches_any_former(sender)
+    former = {s: owned_former_parts(s, known) for s, e in docs.items() if before and isinstance(e, dict)
+              and (more or made(e) == sender) and place_text(s).startswith(before)}
     given = {s for s, parts in former.items() if parts and owners.reaches_former(sender, s, parts)}
     maybe = [s for s, e in docs.items() if isinstance(e, dict) and not s.startswith("upload:")
              and (reach or made(e) == sender or s in given)]
