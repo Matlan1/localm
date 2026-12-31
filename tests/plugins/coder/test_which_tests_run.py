@@ -12,10 +12,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from localm import config
-from localm.plugins.coder import change_tests, project_checks, which_tests
+from localm.plugins.coder import change_tests, project_checks, testrunners, verify, which_tests
 from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.agent.execution import no_test_ran
 from localm.plugins.coder.cli import repl
 from localm.plugins.coder.session_tests import SessionTests
+from localm.plugins.coder.tools import ToolResult
 from localm.plugins.coder.verify import detect_verify_command
 from localm.plugins.coder.which_tests import AT_END, FEW_TEST_FILES, WORKING
 
@@ -245,7 +247,31 @@ def test_all_tests_run_after_a_red_one_too(tmp_path):
     _run(agent, _change())
     (root / "mod7.py").write_text("def value():\n    return 0\n", encoding="utf-8")
     answer = agent.run_all_tests_now()
-    assert _ran(root)["js"] == 1 and "test_value in tests/test_mod7.py" in answer
+    assert _ran(root) == ONE + ALL_OF_THEM + Counter({"js": 1}) and "test_value in tests/test_mod7.py" in answer
+
+
+def test_all_tests_start_a_hanging_one_once(tmp_path, monkeypatch):
+    root = _with_javascript(_project(tmp_path))
+    agent = _agent(root)
+    _run(agent, _change())
+    (root / "tests/test_mod7.py").write_text(
+        "import time\nfrom pathlib import Path\n\n\ndef test_value():\n"
+        "    with (Path(__file__).parent.parent / 'ran.txt').open('a') as kept:\n        kept.write('hangs\\n')\n    time.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(verify, "CHECK_IDLE_TIMEOUT_S", 10)
+    monkeypatch.setattr(testrunners, "TEST_IDLE_TIMEOUT_S", 10)
+    answer = agent.run_all_tests_now()
+    assert _ran(root)["hangs"] == 1 and _ran(root)["js"] == 1
+    assert "the tests did not finish" in answer
+
+
+@pytest.mark.parametrize("result, why", [
+    (ToolResult(ok=True, output="<runner>ctest</runner>\nConfigured (cmake -S . -B build)", tests_state="none",
+                shown="No test ran: ctest found no tests.\n\nprinted"), "ctest found no tests."),
+    (ToolResult(ok=False, output="<folder>svc/</folder>\ngo is not installed: it is not on PATH. Install it."), "go is not installed: it is not on PATH."),
+    (ToolResult(ok=False, output="<runner>jest</runner>\n<status>failed (exit 1)</status>\n<output>\nNo tests found\n</output>"), "no test was found"),
+])
+def test_why_no_test_ran_is_one_plain_sentence(result, why):
+    assert no_test_ran(result) == why
 
 
 def test_a_language_whose_tests_cannot_start_is_named(tmp_path):

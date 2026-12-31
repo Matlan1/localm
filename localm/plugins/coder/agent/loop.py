@@ -1343,13 +1343,14 @@ class _LoopMixin:
         finally:
             self._every_test, self._all_stopped = False, self._user_stopped
 
-    def _run_tests_left_out(self, interactive: bool, st) -> None:
-        """Run all tests of each language and part of the project that no run took in yet, one after another. For one that
-        runs no test the reason is said."""
+    def _run_tests_left_out(self, interactive: bool, st, ran=None) -> None:
+        """Run all tests of each language and part of the project that no run took in yet, one after another, without those of
+        *ran*, the ``TestRun`` that just ended. For one that runs no test the reason is said."""
         from ..tools.shell import _run_tests
         from .execution import no_test_ran, read_test_run
         tests = self._session_tests
-        todo, cannot = tests.runs_for(tests.not_run()[0])
+        left = [file for file in tests.not_run()[0] if not (ran and not ran.part and ran.reaches((self.cwd / file).resolve()))]
+        todo, cannot = tests.runs_for(left)
         for name, why in cannot:
             self._say_no_test_ran(name, why, interactive)
         if not todo:
@@ -1369,7 +1370,7 @@ class _LoopMixin:
             began, start = tests.look(), time.monotonic()
             result = _run_tests(self.cwd, runner, path, "", self._cancel_check, may_start=lambda: not self.run_nothing)
             if not (self.stop_pending or self.run_nothing or read_test_run("run_tests", "", result, self.cwd)):
-                self._say_no_test_ran(name, no_test_ran(result.output), interactive)
+                self._say_no_test_ran(name, no_test_ran(result), interactive)
             self._note_test_run(ToolCall("run_tests", {"runner": runner, "path": path}, "", 0, 0), result, time.monotonic() - start, began)
         if self.stop_pending:
             self._stop_requested = False
@@ -4574,7 +4575,12 @@ class _LoopMixin:
         """End the run with the answer *response*: the session's check still fails, or
         gave no answer. With all tests asked for, those of the other languages run first."""
         if self._every_test and not self._user_stopped:
-            self._run_tests_left_out(interactive, st)
+            tests = self._session_tests
+            ran = None if st.check_failed else tests.cut if st.check_silent else next(reversed(tests.runs.values()), None)
+            newest = tests.last_run, tests.last_began
+            self._run_tests_left_out(interactive, st, ran)
+            if ran is not None and tests.cut is ran:      # the run that was stopped stays the newest
+                tests.last_run, tests.last_began = newest
         st.verify_settled = True
         if getattr(st, "check_silent", False):
             self._last_verify_state = "inconclusive"

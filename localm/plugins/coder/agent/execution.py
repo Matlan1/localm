@@ -251,12 +251,14 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     return {"state": said, "detail": f"exit {code}" if code != "0" else ""}
 
 
-def no_test_ran(output: str) -> str:
-    """The first sentence of a run_tests result's *output* that says why no test ran."""
-    lines = (line.strip() for line in (output or "").splitlines())
-    said = next((line for line in lines if line and not line.startswith(("<folder>", "<runner>", "<status>"))), "")
-    said = said.removeprefix("<note>").removesuffix("</note>").removeprefix("No test ran: ")
-    return re.split(r"(?<=\.)\s", said, maxsplit=1)[0][:200]
+def no_test_ran(result) -> str:
+    """Why no test ran in *result* of run_tests, one sentence: what the run itself says about it, or why it did not start."""
+    if result.tests_state == NONE:
+        said = (result.shown or "").partition("\n")[0].removeprefix("No test ran: ")
+    else:
+        said = next((line for line in (result.output or "").splitlines() if line.strip() and not line.startswith("<folder>")), "")
+        said = "" if said.startswith("<") else re.split(r"(?<=\.)\s", said, maxsplit=1)[0]
+    return said[:200] or "no test was found"
 
 
 def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
