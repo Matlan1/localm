@@ -5,6 +5,7 @@ import builtins
 import genericpath
 import io
 import os
+from pathlib import Path
 import subprocess
 import threading
 import traceback
@@ -488,3 +489,29 @@ def test_a_session_is_not_told_of_a_link_outside_its_scope(traced):
     listed = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg", _allowed=lambda name, folder=False: False).output
 
     assert "Left out" not in listed and "package.json" not in listed
+
+
+def test_the_data_folder_check_looks_behind_no_refused_link(traced):
+    proj, trace = traced
+    hidden = data_guard.HiddenFilter(data_guard.near_path(proj), data_guard.protected_targets())
+    trace.hits.clear()
+
+    assert not any(hidden(Path(name)) for name in ("src", "src/a.py", "pkg/package.json", "node_modules/a"))
+    assert not trace.hits, trace.found()
+
+
+def test_a_session_scoped_behind_a_link_is_told_that_it_was_left_out(traced):
+    proj, _trace = traced
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), ".", _allowed=lambda name, folder=False: folder and name == "src")
+
+    assert "another computer: src." in listed.output
+
+
+def test_a_circle_of_links_is_said_to_be_left_out(traced):
+    proj, _trace = traced
+    _link(proj / "sub" / "round", proj / "sub" / "round")
+
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "sub").output
+
+    assert "too many links lie on the way: sub/round." in listed

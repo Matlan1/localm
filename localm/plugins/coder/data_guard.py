@@ -419,13 +419,17 @@ def is_far_link(path, root) -> bool:
     return _is_link(str(path)) and far_share(path, root) is not None
 
 
-def far_note(names: Iterable[str]) -> str:
-    """The sentence that says which links of *names* were left out, "" for none."""
-    names = sorted(set(names))
-    if not names:
-        return ""
-    shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
-    return f"\n[Left out, because {'they are links' if len(names) > 1 else 'it is a link'} to another computer: {shown}.]"
+def far_note(names: Iterable[str], unfollowed: Iterable[str] = ()) -> str:
+    """The lines that say which links were left out: *names* lead to another computer, *unfollowed*
+    have more links on the way than are followed. "" for none."""
+    out = ""
+    for found, one, more in ((names, "it is a link to another computer", "they are links to another computer"),
+                             (unfollowed, "too many links lie on the way", "too many links lie on the way")):
+        found = sorted(set(found))
+        if found:
+            shown = ", ".join(found[:10]) + (f" and {len(found) - 10} more" if len(found) > 10 else "")
+            out += f"\n[Left out, because {more if len(found) > 1 else one}: {shown}.]"
+    return out
 
 
 # The most parts a pattern of near_glob may have.
@@ -978,6 +982,9 @@ class HiddenFilter:
 
     def __call__(self, path: Path) -> bool:
         full = os.path.join(str(self._cwd), str(path))
+        # A link that is not followed, and what lies behind it, is judged by the folder the link stands in.
+        while far_share(full, self._cwd) is not None:
+            full = os.path.dirname(full)
         if full in self._folders or os.path.isdir(full) or _is_link(full):
             return self._folder(full)
         return self._folder(os.path.dirname(full))

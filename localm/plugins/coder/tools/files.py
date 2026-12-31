@@ -2238,12 +2238,12 @@ def _far_note(allowed: _Allowed, cwd: Path, names: Iterable[str]) -> str:
     *cwd*, those the session may be told of. Nothing is asked about a link itself that would
     follow it."""
     in_scope = getattr(allowed, "in_scope", allowed)
-    return _data_guard.far_note(
-        name for name in set(names)
-        # "" (too many links) is left unsaid: the link itself is named by its shorter path.
-        if _data_guard.far_share(cwd / name, cwd)
-        and not _in_data(allowed, cwd, (cwd / name).parent)
-        and (in_scope is None or in_scope(name, False)))
+    told = {name: _data_guard.far_share(cwd / name, cwd) for name in set(names)
+            if not _in_data(allowed, cwd, (cwd / name).parent)
+            # A link to a folder may hold files of the scope.
+            and (in_scope is None or in_scope(name, True))}
+    return _data_guard.far_note((name for name, share in told.items() if share),
+                                (name for name, share in told.items() if share == ""))
 
 
 def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:

@@ -304,7 +304,8 @@ A project from somebody else can contain things that run programs or steer the a
 - **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
   Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not when it looks whether a command
   only reads, not for `/undo` and not where it shows what a session changed. The model's file tools and a file you name with `@` stay inside the project folder, so they
-  read nothing behind such a link whatever you answered, and after a no they do not look there. A search or a listing says
+  read nothing behind such a link whatever you answered, except `read_env` without a path, which after a yes reads a linked
+  `.env`; and after a no they do not look there. A search or a listing says
   which links it left out.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
     task starts. On the page only the owner is asked.
