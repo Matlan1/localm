@@ -102,6 +102,17 @@ def test_repair_replaces_a_package_a_running_process_has_loaded(repair, monkeypa
     assert note == "reinstalled localm and its dependencies"
     assert imported(root, VERSION) == "2"
     assert (site(root) / "alpha" / "data.txt").read_text(encoding="utf-8") == "two\n"
+    assert not list(root.glob(".venv-*")), "the copy of the venv is deleted whole"
+
+
+def test_a_repair_after_one_that_left_a_loaded_file_behind_runs(repair):
+    root, run = repair
+    updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
+    note = updater_parts._reinstall_deps(root, runner=run, say=lambda _line: None)
+    assert note == "reinstalled localm and its dependencies"
+    assert not list(root.glob(".venv-*"))
+    run.release()
+    assert uc._clear_moved_aside(root / ".venv")
 
 
 def test_repair_puts_every_moved_file_back_when_uv_changes_nothing_and_fails(
