@@ -42,7 +42,7 @@ _ONE_TEST = re.compile("|".join((
     r"^  (?P<dotnet_end>Passed|Skipped|Failed) (?P<dotnet>\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]$",
     r"^(?!> )(?P<gradle>\S[^>]* > .*\S) (?P<gradle_end>PASSED|SKIPPED|FAILED)$",
     r"^(?P<bats_end>not ok|ok) \d+ (?!- )(?P<bats>.+)$",
-    r"^ *\[(?P<pester_end>[+!-])\] (?P<pester>(?:(?!\.[Tt]ests\.ps1 ).)+?) \d+(?:\.\d+)?(?:ms|s)(?: \(.*\))?$",
+    r"^ *\[(?P<pester_end>[+!-])\] (?P<pester>(?:(?!\.[Tt]ests\.ps1 | \d+(?:\.\d+)?m?s(?: \(|$)).)+) \d+(?:\.\d+)?m?s(?: \(.*\))?$",
     r"^(?P<minitest>(?>\S.*?#test_)(?:(?! = ).)*+) = [\d.]+ s = (?P<minitest_end>[.SFE])$",
     r"^\s*(?P<node_end>\u2714|\ufe63) (?P<node>.+?)(?: \([\d.]+ms\))?(?: # (?:SKIP|TODO).*)?$")))
 _NO_GO_TEST = re.compile(r"^(?:\?|ok) +\t(\S+)\t.*\[no test(?: files|s to run)\]$")

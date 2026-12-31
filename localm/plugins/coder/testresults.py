@@ -56,10 +56,11 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
 def judged_by(command: Union[list, tuple, str, None]) -> Optional[str]:
     """:func:`test_program`, and ``pester`` for a typed line in which Pester runs anywhere, also behind other commands, a
     shell or a pipe: its exit code says nothing about its tests, so its output is read."""
-    from .testcalls import runner_call
+    from .testcalls import _name, runner_call
     program = test_program(command)
-    if program is None and isinstance(command, str) and (call := runner_call(command)) and not call.asks_only:
-        return "pester" if call.runner == "pester" else None
+    if program is None and command and (isinstance(command, str) or _name(str(command[0])) in ("powershell", "pwsh")):
+        call = runner_call(command if isinstance(command, str) else " ".join(map(str, command)))
+        return "pester" if call and call.runner == "pester" and not call.asks_only else None
     return program
 
 
