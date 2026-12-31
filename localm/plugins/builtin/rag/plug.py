@@ -1273,7 +1273,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
 
 @_add_router.delete("/api/rag/collections/{name}")
 async def rag_delete(name: str, request: Request):
-    from localm.rag import NotYours, check_collection_name, delete_collection
+    from localm.rag import InUse, NotYours, check_collection_name, delete_collection
     from localm.rag.store import collection_dir
     try:
         checked_name = check_collection_name(name)
@@ -1286,13 +1286,20 @@ async def rag_delete(name: str, request: Request):
     await _require_write(name, request)
     try:
         who = _caller(request)
-        if not await _write_off_loop(lambda: delete_collection(name, **who), request):
+        left: dict = {}
+        if not await _write_off_loop(lambda: delete_collection(
+                name, **who, on_left=lambda: left.update(
+                    note=f"Not all files could be deleted: {name}")), request):
             raise HTTPException(404, f"No such collection: {name}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
+    except InUse as e:
+        raise HTTPException(409, str(e)) from e
+    except OSError as e:
+        raise HTTPException(409, f"Delete failed: {e.strerror or e}") from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"status": "deleted", "name": name}
+    return {"status": "deleted", "name": name, **left}
 
 
 def _same_name_question(conflicts: dict, req) -> Optional[dict]:

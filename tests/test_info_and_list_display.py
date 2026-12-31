@@ -46,10 +46,12 @@ def test_info_shows_no_credential(info):
     out = info(update_token="UPD-SECRET", bugreport_upload_token="BUG-SECRET",
                hf_token="HF-SECRET", my_api_key="KEY-SECRET", tls_key="D:/certs/key.pem",
                net_search_url="https://me:URL-SECRET@host/s?api_key=QUERY-SECRET&q=x",
-               plugins={"x": {"password": "NEST-SECRET", "depth": 3,
-                              "servers": [{"auth_token": "LIST-SECRET", "host": "h1"}]}})
+               my_block={"password": "NEST-SECRET", "depth": 3,
+                         "servers": [{"auth_token": "LIST-SECRET", "host": "h1"}]},
+               plugins={"x": {"password": "PLUGIN-SECRET", "login": "OTHER-SECRET"}})
     assert "SECRET" not in out
     for shown in ("update_token           (set)", "'password': '(set)'", "'auth_token': '(set)'",
+                  "{'x': '(settings not shown)'}",
                   "'depth': 3", "'host': 'h1'", "https://<redacted>@host/s?api_key=<redacted>&q=x",
                   "D:/certs/key.pem"):
         assert shown in out

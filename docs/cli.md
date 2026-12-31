@@ -1184,8 +1184,8 @@ localm config hf_token ""                   # removes it
 
 ### localm info
 
-Shows where models, settings and the llama.cpp files are, and all current settings. Saved tokens and keys are not listed. It has no
-options.
+Shows where models, settings and the llama.cpp files are, and all current settings. Saved tokens and keys are not listed.
+Of the settings of a plugin other than picture, music, video and speech only its name is shown. It has no options.
 
 ```bash
 localm info
