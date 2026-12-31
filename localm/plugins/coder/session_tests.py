@@ -25,7 +25,7 @@ from .data_guard import near_path, walk_near
 from . import languages
 from .shown_tests import Shown, shown_tests
 from .testresults import narrows
-from .testrunners import TEST_IDLE_TIMEOUT_S
+from .testrunners import TEST_IDLE_TIMEOUT_S, tool_of_file
 from localm import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
@@ -53,7 +53,7 @@ _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 _COUNTED = re.compile(
     r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|\w\wproj|slnx?|props|targets|cmake|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|rake|gemspec|php"
     r"|swift|(?:ba)?sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile|rakefile|gemfile"
-    r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
+    r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env|\.env\.testing|gemfile\.lock|composer\.lock|\.rspec|phpunit(?:\.dist)?\.xml(?:\.dist)?)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000
 
@@ -145,6 +145,9 @@ class TestRun:
         above, base, suffix = list(path.parents), self.base.resolve(), path.suffix.lower()
         covered = self.languages()
         if self.files or self.folders or base not in above or not covered or suffix not in covered and suffix in _TESTED:
+            return False
+        own = tool_of_file(path.name)
+        if any(tool.name == own and not re.match(tool.labels, self.runner) for tool in languages.TEST_TOOLS):
             return False
         below = above[:above.index(base)]
         return not (below and self.flat()) and not any(
@@ -409,7 +412,7 @@ def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
                             found[rel] = (stat.st_size, stat.st_mtime_ns)
                     continue
                 _add_file(found, cwd, rel, re.compile("") if every else _COUNTED)
-            elif entry.name not in skipped and not entry.is_junction() and (
+            elif entry.name not in skipped and not entry.is_junction() and not languages.holds_packages(entry.path) and (
                     by_git or every or not entry.name.startswith(".")) and not (every and _is_output(rel, entries)):
                 folders.append(rel + "/")
     if every and by_git:
@@ -1232,7 +1235,7 @@ def _test_files(cwd: Path) -> list[str]:
     dependency folders, at most ``_MAX_TEST_FILES_SCANNED`` of them."""
     found: list[str] = []
     for root, dirs, names in walk_near(cwd):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS)
+        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS and not languages.holds_packages(Path(root, d)))
         folder = Path(root).relative_to(cwd)
         for name in sorted(names):
             if test_file_kind(rel := (folder / name).as_posix()):
@@ -1272,7 +1275,8 @@ def _js_patterns(rel: str) -> tuple[re.Pattern, re.Pattern]:
 
 
 # How a test file names the code it tests, by test family; STEM stands for the name of the code file.
-_USES = {"c": r"#\s*include\s*[\"<](?:[^\">]*/)?STEM\.h", "rust": r"\bSTEM\b(?=\s*(?:::|;|,|\}))"}
+_USES = {"c": r"#\s*include\s*[\"<](?:[^\">]*/)?STEM\.h", "rust": r"\bSTEM\b(?=\s*(?:::|;|,|\}))",
+         "ruby": r"\brequire(?:_relative)?\b[ (]*['\"](?:[^'\"\n]*/)?STEM(?:\.rb)?['\"]|\bCLASS\b"}
 
 
 def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
@@ -1286,7 +1290,8 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
     if kind == "rust" and path.stem in ("lib", "main"):
         return re.compile(rf"^{re.escape(rel.rpartition('src/')[0])}tests/"), re.compile(r"(?!)")
     name = rf"(?:^|/)(?:{stem}[_-]?(?:tests?|it|specs?|facts|testcase|unittest)\d*|(?:unit)?tests?[_-]?{stem})\.\w+$"
-    return re.compile(name, re.IGNORECASE), re.compile(_USES.get(kind, r"(?<!\w)STEM(?!\w)").replace("STEM", stem))
+    return re.compile(name, re.IGNORECASE), re.compile(_USES.get(kind, r"(?<!\w)STEM(?!\w)").replace("STEM", stem).replace(
+        "CLASS", "".join(word[:1].upper() + word[1:] for word in path.stem.split("_"))))
 
 
 def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]:
@@ -1426,6 +1431,12 @@ def _by_part(cwd: Path, files: list[str]) -> dict[Path, list[str]]:
     return grouped(files, lambda rel: (parts[Path(rel).parent] or (cwd.resolve(),))[0])
 
 
+def _by_tool(cwd: Path, files: list[str]) -> list[tuple[Path, list[str]]]:
+    """:func:`_by_part`, with the files of tools of their own (``testrunners.tool_of_file``) apart."""
+    from .testrunners import grouped
+    return [(root, mine) for root, there in _by_part(cwd, files).items() for mine in grouped(there, tool_of_file).values()]
+
+
 def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable], changed: set[str],
               outcome: SessionRun, may_start: Optional[Callable[[], bool]] = None) -> list[tuple[str, str]]:
     """Run the test *files*, of one language in the part *root* of the project, with the tool that part has for them and
@@ -1515,7 +1526,7 @@ def runners_of(cwd: Path) -> list[tuple[Union[list, str], str]]:
         if kind in _BY_FILE:
             found += [(_command(cwd / own, kind, [], cwd)[0], own) for own in (_by_package(cwd, files) if kind == "js" else [""])]
             continue
-        for root, mine in _by_part(cwd, files).items():
+        for root, mine in _by_tool(cwd, files):
             with contextlib.suppress(NotRunnable):     # its tests are not run
                 tool, plan = tool_for(root, mine[0])
                 found.append(([tool, "test"] if plan is None else None if plan.fresh else list(plan.steps[-1][1]),
@@ -1543,7 +1554,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
                                for folder, there in (packages if name == "js" else {"": mine}).items()
                                for part in (_run_alone(cwd / folder, name, there) if name in _BY_FILE and there else [there])]:
         if kind not in _BY_FILE:
-            runs = [run for root, mine in _by_part(cwd, members).items()
+            runs = [run for root, mine in _by_tool(cwd, members)
                     for run in _run_part(cwd, root, mine, cancel, set(changed), outcome, may_start)]
             states += [state for state, _ in runs]
             outputs += [text for _, text in runs]

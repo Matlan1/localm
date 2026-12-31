@@ -12,29 +12,30 @@ from __future__ import annotations
 import os
 import re
 from fnmatch import fnmatchcase
-from typing import Optional
+from typing import Optional, Union
 
-from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
+from . import c_family, dotnet, go, javascript, jvm, partly, php, python, ruby, rust
 from .linters import LINTERS, WRITTEN_BY_CLANG
 from .spec import DENO_FILES, USES, Language, Lexer, Linter, TestTool
-from .testtools import STARTED, TYPED
+from .testtools import STARTED
 
 __all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "WRITTEN_BY_CLANG", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
-           "ending_of", "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
-           "of_ending", "of_file", "program_of", "test_family", "tools_of"]
+           "ending_of", "endings", "folders", "grammar_names", "grammars", "helping_files", "holds_packages", "lexers", "module_roots",
+           "of_ending", "of_file", "part_with", "program_of", "test_family", "tools_of"]
 
 # Every entry.
 ALL: tuple[Language, ...] = (
     *python.LANGUAGES, *jvm.LANGUAGES, *c_family.LANGUAGES, *dotnet.LANGUAGES,
-    *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES, *partly.LANGUAGES)
+    *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES,
+    *php.LANGUAGES, *ruby.LANGUAGES, *partly.LANGUAGES)
 _BY_ENDING = {ending: lang for lang in ALL for ending in lang.endings}
 _BY_NAME = {name.lower(): ending for lang in ALL for name, ending in lang.names.items()}
 _BY_PROGRAM = {program: ending for lang in ALL for program, ending in lang.started_by.items()}
 # The languages a project can have.
 KNOWN: tuple[Language, ...] = tuple(lang for lang in ALL if not lang.partly)
 # Every program that runs tests.
-TEST_TOOLS: tuple[TestTool, ...] = (*STARTED, *TYPED)
+TEST_TOOLS: tuple[TestTool, ...] = STARTED
 
 # Folders of version control, editors and build output, on top of each language's own.
 _COMMON_FOLDERS = (".git", ".hg", ".svn", "dist", "build", ".dist", ".idea", ".vscode")
@@ -113,6 +114,18 @@ def build_files() -> tuple[frozenset[str], tuple[str, ...]]:
 def helping_files() -> frozenset[str]:
     """Build files that refine a project's languages and make no project."""
     return frozenset(f for lang in ALL for f in lang.helping_files)
+
+
+def part_with() -> dict[str, tuple[str, ...]]:
+    """The name or the ending of a build file -> the folders of which one has to be beside it for its folder, below another, to
+    be a part of the project of its own."""
+    return {name: beside for lang in ALL for name, beside in lang.part_with.items()}
+
+
+def holds_packages(folder: Union[str, os.PathLike]) -> bool:
+    """Whether Composer or Bundler installed packages into *folder*: ``vendor`` with an ``autoload.php``, or ``vendor/bundle``."""
+    above, name = os.path.split(os.fspath(folder))
+    return name == "vendor" and os.path.isfile(os.path.join(folder, "autoload.php")) or name == "bundle" and os.path.basename(above) == "vendor"
 
 
 def module_roots() -> dict[str, tuple[str, ...]]:

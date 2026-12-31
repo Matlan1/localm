@@ -48,6 +48,7 @@ _MANIFESTS, _MANIFEST_SUFFIXES = languages.build_files()
 # Build files that refine a project's languages but do not make a folder a
 # project of its own when a project file sits above it.
 _AUX_MANIFESTS = languages.helping_files()
+_PART_WITH = languages.part_with()
 
 
 # Most characters kept of each text field of a ProjectLanguage read from the
@@ -552,6 +553,54 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
                             toolchain=f"toolchain {named.group(1)}" if named else "")]
 
 
+def _tool_version(root: Path, tool: str) -> tuple[str, str]:
+    """``(version, source)`` of *tool* as ``.<tool>-version`` or ``.tool-versions`` in *root* pin it, "" for both without one."""
+    for name, pattern in ((f".{tool}-version", rf"\A\s*(?:{tool}-)?(\d+\.\d+)"), (".tool-versions", rf"^{tool}[ \t]+(\d+\.\d+)")):
+        if found := re.search(pattern, _read(root / name), re.M):
+            return found.group(1), name
+    return "", ""
+
+
+def _bounds(spec: str) -> tuple[str, bool, str]:
+    """:func:`parse_python_requirement` for a requirement of Composer or RubyGems, whose parts ``|`` can join."""
+    spec = re.sub(r"~(?=\s*\d+\.\d+(?![.\d]))", "^", re.sub(r"~>\s*", "~=", spec))
+    parts = [found for part in re.split(r"\|\|?", spec) if (found := parse_python_requirement(part))[0]]
+    return parts[0] if len(parts) == 1 else (parts[0][0], True, parts[-1][2]) if parts else ("", False, "")
+
+
+def _php(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
+    if not names & {"composer.json", ".php-version"}:
+        return None
+    try:
+        composer = json.loads(_read(root / "composer.json"))
+        config, asked = composer.get("config"), composer.get("require")
+    except (ValueError, AttributeError, RecursionError):
+        config = asked = None
+    platform = config.get("platform") if isinstance(config, dict) else None
+    fixed = _minor(str(platform.get("php"))) if isinstance(platform, dict) else ""
+    version, source = (fixed, "composer.json platform") if fixed else _tool_version(root, "php")
+    if version:
+        return ProjectLanguage("php", version, source)
+    spec = str(asked.get("php") or "") if isinstance(asked, dict) else ""
+    version, at_least, below = _bounds(spec)
+    return ProjectLanguage("php", version, f"composer.json php {spec}" if version else "composer.json", at_least, below)
+
+
+def _ruby(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
+    gems = sorted(name for name in names if name.endswith(".gemspec"))
+    if not gems and not names & {"Gemfile", "Rakefile", ".ruby-version"}:
+        return None
+    version, source = _tool_version(root, "ruby")
+    if version:
+        return ProjectLanguage("ruby", version, source)
+    for name, pattern in (("Gemfile", r"^[ \t]*ruby[ \t(]+['\"]([^'\"\n]+)"), *((gem, r"required_ruby_version\s*=\s*(?:Gem::Requirement\.new\()?\[?\s*['\"]([^'\"\n]+)") for gem in gems)):
+        if found := re.search(pattern, _read(root / name), re.M):
+            version, at_least, below = _bounds(found.group(1))
+            if version:
+                return ProjectLanguage("ruby", version, f"{name} ruby {found.group(1)}", at_least, below)
+    return ProjectLanguage("ruby", "", "Ruby project files")
+
+
 # --------------------------------------------------------------------------- #
 #  Mixed projects: order by manifest, then by source file count                 #
 # --------------------------------------------------------------------------- #
@@ -575,7 +624,7 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
             entries = list(os.scandir(folder))
         except OSError:
             continue
-        if depth and any(_is_build_file(entry.name) for entry in entries):
+        if depth and _part_files({entry.name for entry in entries}):
             continue
         for entry in entries:
             if seen >= _COUNT_LIMIT:
@@ -583,7 +632,7 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if (entry.name in _SKIP_DIRS or entry.name.startswith(".")
-                            or entry.name in PROJECT_VENV_NAMES or entry.is_junction()):
+                            or entry.name in PROJECT_VENV_NAMES or entry.is_junction() or languages.holds_packages(entry.path)):
                         continue
                     if depth >= _COUNT_DEPTH:
                         whole = False
@@ -622,14 +671,14 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     for group in (_rust(root, names), _go(root, names), _jvm(root, names),
                   _dotnet(root, entries), _c_family(root, names), _js(root, names)):
         found.extend(group)
-    python = _python(root, names)
-    if python is not None:
-        found.append(python)
+    found += [lang for lang in (_php(root, names), _ruby(root, names), _python(root, names)) if lang is not None]
     if not found and not entries:
         return _of_loose_files(root)
     if len(found) < 2:
         return tuple(found)
-    counts, _whole = _count_sources(root)
+    counts, whole = _count_sources(root)
+    # A Gemfile or a composer.json beside another language can serve its tools alone.
+    found = [lang for lang in found if lang.name not in ("php", "ruby") or counts.get(lang.name) or not whole] or found
     c_family = [lang for lang in found if lang.name in ("c", "cpp")]
     if len(c_family) == 2 and any(counts.get(lang.name) for lang in c_family):
         found = [lang for lang in found
@@ -650,8 +699,14 @@ def _is_build_file(name: str) -> bool:
     return name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES)
 
 
-def _signature(root: Path) -> tuple[tuple, list[Path]]:
-    """The cache key of *root* and its build-file entries."""
+def _part_files(names: set[str]) -> set[str]:
+    """Those of the *names* in a folder below a project that are build files and make it a part of its own (``Language.part_with``)."""
+    return {name for name in names if _is_build_file(name) and (
+        (beside := _PART_WITH.get(name) or _PART_WITH.get(os.path.splitext(name)[1])) is None or names.intersection(beside))}
+
+
+def _signature(root: Path, part: bool = False) -> tuple[tuple, list[Path]]:
+    """The cache key of *root* and its build-file entries, of a folder below a project (*part*) only :func:`_part_files`."""
     root = near_path(root)
     entries: list[Path] = []
     key: list[tuple] = []
@@ -659,11 +714,12 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
         listing = sorted(os.scandir(root), key=lambda e: e.name)
     except OSError:
         return (), []
+    wanted = _part_files({entry.name for entry in listing}) if part else None
     for entry in listing:
         name = entry.name
         found = root / name
         try:
-            if _is_build_file(name):
+            if _is_build_file(name) if wanted is None else name in wanted:
                 st = found.stat()
                 entries.append(found)
                 key.append((name, st.st_mtime_ns, st.st_size))
@@ -677,9 +733,10 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
     return tuple(key), entries
 
 
-def has_build_file(folder: Path) -> bool:
-    """True when *folder* holds a build file :func:`detect_languages` reads."""
-    return bool(_signature(folder)[1])
+def has_build_file(folder: Path, part: bool = False) -> bool:
+    """True when *folder* holds a build file :func:`detect_languages` reads, with *part* one that makes a folder below a
+    project a part of its own."""
+    return bool(_signature(folder, part)[1])
 
 
 # A build file of a module of an enclosing build, mapped to the files that mark
@@ -724,7 +781,8 @@ def has_project_file(folder: Path, top: Optional[Path] = None) -> bool:
     refines a project's languages (``requirements.txt``, ``Makefile``,
     ``tsconfig.json``...). With *top*, a build file of a module of an
     enclosing build below *top* (:func:`build_root`) does not count either."""
-    names = [p.name for p in _signature(folder)[1] if p.name not in _AUX_MANIFESTS]
+    part = top is not None and near_path(os.path.abspath(folder)) != near_path(os.path.abspath(top))
+    names = [p.name for p in _signature(folder, part)[1] if p.name not in _AUX_MANIFESTS]
     if top is not None:
         names = [n for n in names if build_root(folder, top, n) is None]
     return bool(names)
@@ -746,7 +804,7 @@ def manifest_root(folder: Path, top: Path) -> Optional[Path]:
     while True:
         if has_project_file(current, stop):
             return current
-        if nearest is None and has_build_file(current):
+        if nearest is None and has_build_file(current, current != stop):
             nearest = current
         if current == stop or current.parent == current:
             return nearest
@@ -835,13 +893,13 @@ def _find_subprojects(root: Path) -> list[str]:
         for entry in entries:
             name = entry.name
             if (name in _SKIP_DIRS or name.startswith(".") or name in PROJECT_VENV_NAMES
-                    or name in ("build", "out", "target", "dist")):
+                    or name in ("build", "out", "target", "dist") or languages.holds_packages(entry.path)):
                 continue
             if spent():
                 return found
             path = Path(entry.path)
             reads += 1
-            if _signature(path)[1] and (
+            if _signature(path, True)[1] and (
                     has_project_file(path, root)
                     or not _project_file_between(path.parent, root)):
                 found.append(path.relative_to(root).as_posix())

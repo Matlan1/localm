@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import languages
+from .testcalls import started
 from .hook_trust import (
     TrustStoreUnreadable, checks_answer, checks_sdks, config_key, forget_checks, remember_checks)
 
@@ -103,11 +104,13 @@ def check_name(command) -> str:
     words = [str(part) for part in command]
     if "-m" in words[:-1]:
         return display_safe(words[words.index("-m") + 1])
+    started_by = [str(word) for word in started(words)]
+    words = started_by if started_by != words else words
     stem = Path(words[0]).stem.lower() if words else ""
     if stem not in _PROGRAMS:
         return "ctest" if stem == "cmake" else _TEST_COMMAND
     tool = _PROGRAMS[stem]
-    if tool.asks == "name":
+    if tool.asks == "name" or tool.by_path and words[1:2] not in (["test"], ["spec"]):
         return tool.programs[stem]
     return f"{tool.programs[stem]} {'check' if 'check' in words[1:] else 'test'}"
 

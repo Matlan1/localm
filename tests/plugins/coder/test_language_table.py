@@ -143,11 +143,11 @@ def test_names_and_aliases_are_never_shared():
 
 def test_a_partly_known_language_is_no_language_of_a_project(tmp_path):
     (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = "==3.12.*"\n')
-    for name in ("run.sh", "a.php", "b.php", "c.rb"):
+    for name in ("run.sh", "a.lua", "b.lua", "c.swift"):
         (tmp_path / name).write_text("")
     assert [lang.label() for lang in langdetect.detect_languages(tmp_path)] == ["Python 3.12"]
-    with pytest.raises(ValueError, match="unknown language 'php'"):
-        langdetect.parse_language_spec("php")
+    with pytest.raises(ValueError, match="unknown language 'lua'"):
+        langdetect.parse_language_spec("lua")
 
 
 def test_the_table_imports_nothing_that_reads_it():

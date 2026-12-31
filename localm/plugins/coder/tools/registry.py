@@ -679,14 +679,14 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         fn=tool_run_tests,
         description=(
             "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn/pnpm/bun/deno test, "
-            "Maven, Gradle, dotnet test, CMake/ctest, meson or make test from project files. "
+            "Maven, Gradle, dotnet test, Pest, PHPUnit, RSpec, minitest, CMake/ctest, meson or make test from project files. "
             "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, ctest, meson, make", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
-            "tests":      {"type": "string", "description": "'failed' to run only the tests that failed, or the names of tests as a run prints them, one name per line. Works for every runner but make", "required": False},
+            "tests":      {"type": "string", "description": "'failed' to run only the tests that failed, or the names of tests as a run prints them, one name per line. Works for every runner but make and composer", "required": False},
         },
         executes_project_code=True,
     ),
