@@ -127,6 +127,8 @@ class TestDebugLog:
         monkeypatch.setenv("LOCALM_DEBUG", "")   # debug off; teardown restores the old value
         monkeypatch.setattr(debuglog, "logs_dir", lambda: tmp_path / "logs")
         saved = list(debuglog.logger.handlers)
+        # A ring buffer installed by a test is removed below, so its global goes back too.
+        monkeypatch.setattr(debuglog, "_ring_handler", debuglog._ring_handler)
         yield
         for h in debuglog.logger.handlers[:]:
             if h not in saved:

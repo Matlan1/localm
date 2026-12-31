@@ -38,18 +38,36 @@ _COMFY_STATUS_TIMEOUT_S = 15.0
 _COMFY_STOP_TIMEOUT_S = 90.0
 
 
+def _keys_at(block: dict, paths: list) -> dict:
+    """A copy of *block* holding only the values at *paths*, each a tuple of
+    nested keys. A nested dict on the way to a path is kept, empty when it holds
+    none of them."""
+    out: dict = {}
+    for *parents, leaf in paths:
+        src, dst = block, out
+        for part in parents:
+            src = src.get(part)
+            if not isinstance(src, dict):
+                break
+            dst = dst.setdefault(part, {})
+        else:
+            if leaf in src:
+                dst[leaf] = src[leaf]
+    return out
+
+
 def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
     """Remove from ``cfg["plugins"]``, in place, what a caller that is not the
-    owner may not read: the owner-only media and text-to-speech fields; of a
-    plugin that added fields with ``add_settings()``, everything but its fields
-    that are neither owner-only nor secret; and every other plugin's block, whose
-    values nothing describes.
+    owner may not read. A media, text-to-speech or ``add_settings()`` plugin's
+    block keeps only the values a settings field describes that is neither
+    owner-only nor secret (a media block also ``MEDIA_EXTRA_KEYS``); every other
+    plugin's block is removed.
 
     *manager* is the app's plugin manager, or None. Mutates the per-request dict
     from load_config(), never disk.
     """
-    from localm.settings_schema import (MEDIA_PLUGIN_FIELDS, MEDIA_PLUGINS, TTS_PLUGIN,
-                                        Widget, tts_admin_only_fields)
+    from localm.settings_schema import (MEDIA_EXTRA_KEYS, MEDIA_PLUGINS, TTS_FIELDS,
+                                        TTS_PLUGIN, Widget, media_fields_for)
     plugins = cfg.get("plugins")
     if not isinstance(plugins, dict):
         return
@@ -60,25 +78,16 @@ def _drop_owner_only_plugin_values(cfg: dict, manager) -> None:
         if not isinstance(block, dict):
             continue
         if name == TTS_PLUGIN:
-            hidden = tts_admin_only_fields()
-            kept[name] = {k: v for k, v in block.items() if k not in hidden}
+            shown = [(f.key,) for f in TTS_FIELDS if not f.admin_only]
         elif name in MEDIA_PLUGINS:
-            kept[name] = block
+            shown = [f.block_path for f in media_fields_for(name) if not f.admin_only]
+            shown += [(key,) for key in MEDIA_EXTRA_KEYS]
         elif name in added:
-            shown = {f.key for f in added[name] if not f.admin_only and f.widget != Widget.SECRET}
-            kept[name] = {k: v for k, v in block.items() if k in shown}
-    for block in kept.values():
-        for field in MEDIA_PLUGIN_FIELDS:
-            if not field.admin_only:
-                continue
-            node = block
-            *parents, leaf = field.block_path
-            for part in parents:
-                node = node.get(part) if isinstance(node, dict) else None
-                if not isinstance(node, dict):
-                    break
-            if isinstance(node, dict):
-                node.pop(leaf, None)
+            shown = [(f.key,) for f in added[name]
+                     if not f.admin_only and f.widget != Widget.SECRET]
+        else:
+            continue
+        kept[name] = _keys_at(block, shown)
     cfg["plugins"] = kept
 
 

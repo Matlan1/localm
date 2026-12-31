@@ -1167,8 +1167,9 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Page | `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `canvas_allow_navigation`, `settings_view`, `settings_custom`, `settings_help` |
 | Updates and reports | `update_url`, `update_token`, `update_allow_prerelease`, `update_ignore_net_policy`, `bugreport_upload_url`, `bugreport_upload_token` |
 
-Two further keys, `plugins` and `plugins_enabled`, can be read by all, but only the owner can change them here. Use the plugin
-routes for them.
+Two further keys, `plugins` and `plugins_enabled`, can be changed here only by the owner. Use the plugin routes for them.
+Both can be read; of `plugins`, a key that is not the owner's gets only the values that a settings field describes and that
+are neither owner-only nor secret.
 
 The eight keys of the first row are kept in a file of their own. `update_token` and `bugreport_upload_token` are in `config.json`
 with the other settings.
