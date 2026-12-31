@@ -1447,6 +1447,8 @@ export const REMEDIES = {
       "The setting was not saved: {why}"] },
     { "to": "why.comfyNoNodes", "says": [
       "There is no custom_nodes folder in {folder}, so no link was added there."] },
+    { "to": "why.comfyOnNetwork", "says": [
+      "The ComfyUI folder {folder} is on the network, so no link was added there."] },
     { "to": "why.comfyOtherLink", "says": [
       "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
     { "to": "why.comfyLinkWrite", "says": [
@@ -1573,6 +1575,8 @@ export const REMEDIES = {
   "answerParts": [
     { "to": "why.comfyNoNodes", "says": [
       "There is no custom_nodes folder in {folder}, so no link was added there."] },
+    { "to": "why.comfyOnNetwork", "says": [
+      "The ComfyUI folder {folder} is on the network, so no link was added there."] },
     { "to": "why.comfyOtherLink", "says": [
       "{folder} already has a link to another LocaLM, whose data folder is {path}. It stays as it is."] },
     { "to": "why.comfyLinkWrite", "says": [

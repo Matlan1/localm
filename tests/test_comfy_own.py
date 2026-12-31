@@ -7,6 +7,7 @@ where they say (localm.media.comfy_own)."""
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import types
@@ -256,11 +257,120 @@ def test_localms_own_comfyui_reads_a_portable_ones_models(home, tmp_path):
 
 
 def test_a_scan_finds_the_models_of_a_portable_comfyui(home, tmp_path):
-    from localm.model_manager.scan import _resolve_scan_models_path
+    from localm.model_manager.scan import _resolve_scan_models_paths
     comfy = _comfy(tmp_path / "portable" / "ComfyUI")
     (comfy / "models").mkdir()
     _save(comfy_workdir=str(comfy.parent))
-    assert _resolve_scan_models_path(None) == comfy / "models"
+    assert _resolve_scan_models_paths(None) == [comfy / "models"]
+
+
+def _models_beside(tmp_path: Path) -> Path:
+    """A folder with ComfyUI in ``ComfyUI`` and models both in there and in ``models``."""
+    comfy = _comfy(tmp_path / "AI" / "ComfyUI")
+    for file in (comfy / "models" / "vae" / "inside.safetensors", comfy.parent / "models" / "loras" / "beside.safetensors"):
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"x")
+    return comfy.parent
+
+
+def test_an_import_finds_the_models_in_comfyui_and_beside_it(home, tmp_path, monkeypatch):
+    from localm.model_manager import scan
+    monkeypatch.setattr(scan, "comfy_object_info", lambda url: {
+        "LoraLoader": {"input": {"required": {"lora_name": [["beside.safetensors", "inside.safetensors"]]}}}})
+    monkeypatch.setattr(scan, "model_type_for_node", lambda node: "controlnet")
+    top = _models_beside(tmp_path)
+    assert scan.preview_comfy_models(workdir=str(top)).counts == {"controlnet": 2}
+    assert scan.scan_comfy_models(workdir=str(top)).added == 2
+    assert sorted(Path(e["path"]).name for e in cfg.load_registry().values()) == [
+        "beside.safetensors", "inside.safetensors"]
+    # ComfyUI's own folder without models: those beside it are still found.
+    shutil.rmtree(top / "ComfyUI" / "models")
+    assert scan._resolve_scan_models_paths(str(top)) == [top / "models"]
+
+
+def _alias(target: Path, link: Path) -> Path:
+    """A second way, *link*, to the folder *target*."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    return link
+
+
+def test_an_import_takes_a_shared_models_folder_once(home, tmp_path, monkeypatch):
+    from localm.model_manager import scan
+    monkeypatch.setattr(scan, "comfy_object_info", lambda url: None)
+    top = _models_beside(tmp_path)
+    shutil.rmtree(top / "ComfyUI" / "models")
+    _alias(top / "models", top / "ComfyUI" / "models")
+    assert scan.scan_comfy_models(workdir=str(top)).added == 1
+
+
+def test_models_beside_comfyui_are_named_to_localms_own_and_to_theirs(home, tmp_path):
+    import yaml
+    top = _models_beside(tmp_path)
+    cfg.save_registry({"a": {"path": str(top / "models" / "loras" / "beside.safetensors"), "model_type": "lora",
+                             "source": "local"}})
+    settings = _save(comfy_workdir=str(top))
+    text = mc.render_extra_model_paths(settings)
+    data = yaml.safe_load(text)
+    assert data["user_comfyui"]["base_path"] == str(top / "ComfyUI" / "models")
+    assert data["user_comfyui_beside"]["base_path"] == str(top / "models")
+    assert mc._hand_added_sections(text) == []
+    theirs = yaml.safe_load(comfy_own.write_paths_file(settings).read_text(encoding="utf-8"))
+    assert theirs["localm_registered"]["loras"].splitlines() == [str(top / "models" / "loras")]
+    # Downloads go where that ComfyUI always looks.
+    assert mc.comfy_models_dest_dir("vae", settings) == top / "ComfyUI" / "models" / "vae"
+
+
+def test_a_link_for_a_comfyui_on_the_network_is_refused(home, tmp_path):
+    far = r"\\192.0.2.7\comfy"
+    before = _save(comfy_workdir=far)
+    refusal, _result = comfy_own.try_choice(before, {**before, "comfy_downloads": "link"})
+    assert refusal == ("The setting was not saved: The ComfyUI folder " + far
+                       + " is on the network, so no link was added there.")
+    # Beside one that takes the link it is said.
+    near = _comfy(tmp_path / "near")
+    plugins = {"music": {"comfy": {"workdir": str(near)}}}
+    refusal, result = comfy_own.try_choice(before, {**before, "comfy_downloads": "link", "plugins": plugins})
+    assert refusal == "" and result.added and "on the network" in " ".join(result.problems)
+    assert comfy_own.sync_link({**before, "comfy_downloads": "localm"}).problems == []
+
+
+@pytest.mark.parametrize("line", [r'DATA_FOLDER = "C:\Users\me"', 'DATA_FOLDER = "a", "b"', 'DATA_FOLDER = "a" + "b"'])
+def test_a_link_changed_by_hand_is_said_and_stops_nothing(home, tmp_path, line):
+    comfy = _comfy(tmp_path / "c")
+    _link(comfy).mkdir()
+    (_link(comfy) / "prestartup_script.py").write_text(line + "\n", encoding="utf-8")
+    settings = _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    said: list = []
+    assert comfy_client._prepare_own_comfy("docker start comfyui", str(comfy), settings, said.append) == (
+        "docker start comfyui")
+    assert "cannot be read" in " ".join(map(str, said))
+    with pytest.raises(OSError, match="cannot be read"):
+        comfy_own.remove_link(comfy, home)
+
+
+def test_the_same_comfyui_by_another_path_keeps_its_link(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    alias = _alias(comfy, tmp_path / "alias")
+    _save(comfy_workdir=str(comfy), comfy_downloads="link")
+    assert comfy_own.sync_link().added
+    _save(comfy_workdir=str(alias))
+    again = comfy_own.sync_link()
+    assert (again.linked, again.problems) == (True, []) and _link(comfy).is_dir()
+    assert comfy_link.read_state(home)["links"] == [str(alias)]
+    assert comfy_own.own_folders({**cfg.load_config(), "plugins": {"music": {"comfy": {"workdir": str(comfy)}}}}) == [
+        str(alias)]
+
+
+def test_the_same_data_folder_by_another_path_owns_the_link(home, tmp_path):
+    comfy = _comfy(tmp_path / "c")
+    comfy_link.write_link(comfy, _alias(home, tmp_path / "data alias"))
+    assert comfy_own.sync_link(_save(comfy_workdir=str(comfy), comfy_downloads="link")).problems == []
+    comfy_link.write_link(comfy, tmp_path / "data alias")
+    assert comfy_link.remove_link(comfy, home) is True
 
 
 # --------------------------- every way it is saved --------------------------- #

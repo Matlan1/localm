@@ -42,6 +42,15 @@ def same_path(a, b) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def same_folder(a, b) -> bool:
+    """Whether *a* and *b* are one folder: by their spelling, or, when both are there, the
+    same one reached through a link."""
+    try:
+        return same_path(a, b) or os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def link_folder(comfy) -> Path:
     """Where the link of the ComfyUI folder *comfy* (the one with ``main.py``) lies."""
     return Path(comfy) / "custom_nodes" / "localm_model_paths"
@@ -55,7 +64,15 @@ def link_owner(comfy) -> Optional[str]:
     except FileNotFoundError:
         return None
     found = _DATA_FOLDER.search(text)
-    return ast.literal_eval(found.group(1)) if found else None
+    if not found:
+        return None
+    try:
+        owner = ast.literal_eval(found.group(1))
+    except (SyntaxError, ValueError):
+        owner = None
+    if not isinstance(owner, str):
+        raise OSError(f"the data folder in {link_folder(comfy) / _START_FILE} cannot be read")
+    return owner
 
 
 def write_link(comfy, home) -> None:
@@ -75,7 +92,7 @@ def remove_link(comfy, home) -> bool:
     """Take the link of the data folder *home* out of *comfy*. True when there was one; a
     link of another data folder stays. Raises OSError."""
     owner = link_owner(comfy)
-    if owner is None or not same_path(owner, home):
+    if owner is None or not same_folder(owner, home):
         return False
     _take_away(link_folder(comfy))
     return True

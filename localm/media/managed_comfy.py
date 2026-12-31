@@ -85,7 +85,7 @@ REGISTERED_TYPE_FOLDERS = {
     "textual-inversion": "embeddings",
 }
 REGISTERED_SECTION = "localm_registered"
-_GENERATED_SECTIONS = ("localm_managed", "user_comfyui", REGISTERED_SECTION)
+_GENERATED_SECTIONS = ("localm_managed", "user_comfyui", "user_comfyui_beside", REGISTERED_SECTION)
 
 
 @dataclass(frozen=True)
@@ -487,16 +487,18 @@ def build_extra_model_paths_config(cfg: Optional[dict] = None) -> dict:
 
     Always includes the localm-managed models dir. When ``comfy_workdir`` is
     known, also includes the user's existing ComfyUI models dir
-    (``models`` in its folder with ``main.py``), so the managed ComfyUI sees the
-    user's models with zero copying. Structured so the user can hand-add more entries."""
+    (``models`` in its folder with ``main.py``) and the ``models`` folder in
+    ``comfy_workdir`` itself when that is another (``comfy_own.model_folders``), so the
+    managed ComfyUI sees the user's models with zero copying. Structured so the user can hand-add more entries."""
     cfg = cfg if cfg is not None else localm_config.load_config()
-    from localm.media.comfy_own import comfy_folder
+    from localm.media.comfy_own import model_folders
     paths = managed_comfy_paths()
     config: dict = {"localm_managed": models_dir_entry(paths.models_dir)}
 
     workdir = cfg.get("comfy_workdir")
     if workdir:
-        config["user_comfyui"] = models_dir_entry(comfy_folder(workdir) / "models")
+        for name, folder in zip(("user_comfyui", "user_comfyui_beside"), model_folders(workdir), strict=False):
+            config[name] = models_dir_entry(folder)
     registered = registered_model_folders()
     if registered:
         config[REGISTERED_SECTION] = registered
@@ -731,6 +733,7 @@ def render_extra_model_paths(cfg: Optional[dict] = None,
         "# Tells this ComfyUI where to find models WITHOUT copying them:",
         "#   localm_managed = localm's own managed models dir",
         "#   user_comfyui   = your existing ComfyUI's models (when localm knows it)",
+        "#   user_comfyui_beside = the models folder beside your ComfyUI's folder, if there is one",
         f"#   {REGISTERED_SECTION} = the folders of the models registered with localm",
         "#   user_extra_<name> = the model locations in your ComfyUI's own extra_model_paths.yaml",
         "# Rewritten before localm starts this ComfyUI. A section of your own is kept.",

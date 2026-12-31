@@ -202,10 +202,13 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
   localm cannot tell your ComfyUI, also because it runs on another computer, it says so under the choice and when you save the setting.
 - **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
   through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
-  removes it again. If it cannot be written, the setting is not saved and localm says why.
+  removes it again. If it cannot be written, or your ComfyUI folder is on the network, the setting is not saved and localm says why.
 
 With `localm` or `link`, ComfyUI also gets the folders of the models you added to localm yourself, as they were when localm last
 started it or you last changed these settings. Files that are already in your ComfyUI stay there.
+
+If the folder you set has ComfyUI in a `ComfyUI` folder, as the portable package does, downloads go to the `models` folder in there,
+the one ComfyUI always lists. A `models` folder beside it stays as it is, and localm still finds the models in it.
 
 A model from CivitAI goes to the ComfyUI that images use. All of this is about your own ComfyUI, not
 [localm's own](managed-comfyui.md).

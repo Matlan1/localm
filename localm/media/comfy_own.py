@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from localm.comfy_link import link_owner, read_state, remove_link, same_path, write_link, write_state
+from localm.comfy_link import (link_owner, read_state, remove_link, same_folder, same_path, write_link,
+                               write_state)
 from localm.models_folder import COMFY_MODELS, COMFY_OWN_FILE, COMFY_PATHS_FILE
 from localm.storekit import atomic_write, replace_file, store_lock
 
@@ -58,15 +59,29 @@ def comfy_folder(workdir) -> Path:
     return base
 
 
+def model_folders(workdir) -> list[Path]:
+    """The folders with models of the ComfyUI at *workdir*: ``models`` beside its
+    ``main.py``, and the one in *workdir* itself when that is another and is there."""
+    first, beside = comfy_folder(workdir) / "models", Path(workdir) / "models"
+    return [first] if beside == first or not os.path.isdir(beside) else [first, beside]
+
+
+def _workdirs(cfg: dict) -> list[str]:
+    """Every ComfyUI folder that *cfg* names, as it is written there, each once."""
+    from localm.media.managed_comfy import plugin_comfy_blocks
+    return list(dict.fromkeys(str(workdir) for workdir in (
+        cfg.get("comfy_workdir"), *(block.get("workdir") for block in plugin_comfy_blocks(cfg).values()))
+        if workdir))
+
+
 def own_folders(cfg: dict) -> list[str]:
     """The folder (``comfy_folder``) of every ComfyUI of the person's own that *cfg*
     names, each once. One on a network path is left out."""
-    from localm.media.managed_comfy import managed_comfy_paths, plugin_comfy_blocks
+    from localm.media.managed_comfy import managed_comfy_paths
     from localm.pathsafe import is_unc_or_device_path
     out: list[str] = []
-    for workdir in (cfg.get("comfy_workdir"),
-                    *(block.get("workdir") for block in plugin_comfy_blocks(cfg).values())):
-        if workdir and not is_unc_or_device_path(str(workdir)):
+    for workdir in _workdirs(cfg):
+        if not is_unc_or_device_path(workdir):
             folder = str(comfy_folder(workdir))
             if not _among(folder, [str(managed_comfy_paths().root), *out]):
                 out.append(folder)
@@ -106,7 +121,7 @@ def _starts(cfg: dict) -> list[tuple[str, str, str, str]]:
 
 
 def _among(path: str, paths: list[str]) -> bool:
-    return any(same_path(path, p) for p in paths)
+    return any(same_folder(path, p) for p in paths)
 
 
 def note_download(path) -> None:
@@ -202,7 +217,7 @@ def _place(comfy: str, home: Path, out: LinkResult) -> None:
             out.problems.append(f"There is no custom_nodes folder in {comfy}, so no link was added there.")
             return
         owner = link_owner(comfy)
-        ours = owner is not None and same_path(owner, home)
+        ours = owner is not None and same_folder(owner, home)
         if owner is not None and not ours and os.path.isdir(owner):
             out.problems.append(f"{comfy} already has a link to another LocaLM, whose data folder is "
                                 f"{owner}. It stays as it is.")
@@ -219,14 +234,18 @@ def sync_link(cfg: Optional[dict] = None) -> LinkResult:
     saved ones when None): one in each ComfyUI folder in use with ``comfy_downloads``
     ``link``, none anywhere else. While localm's own ComfyUI is in use there is
     none. Running it again changes nothing. What could not be done is in
-    ``problems``; a folder that is away is tried again next time. Never raises
+    ``problems``, a ComfyUI folder on a network path among it; a folder that is away is tried again next time. Never raises
     OSError."""
     from localm.config import home_dir, load_config
     from localm.media.managed_comfy import managed_comfy_active
+    from localm.pathsafe import is_unc_or_device_path
     cfg = load_config() if cfg is None else cfg
     home = home_dir()
     out = LinkResult()
-    wanted = own_folders(cfg) if choice(cfg) == LINK and not managed_comfy_active(cfg) else []
+    linking = choice(cfg) == LINK and not managed_comfy_active(cfg)
+    wanted = own_folders(cfg) if linking else []
+    out.problems = [f"The ComfyUI folder {folder} is on the network, so no link was added there."
+                    for folder in _workdirs(cfg) if linking and is_unc_or_device_path(folder)]
     if not wanted and not read_state(home)["links"]:
         return out
     try:
