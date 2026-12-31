@@ -296,6 +296,19 @@ test("what was not added stays in the line", async () => {
   assert.match(line.textContent, /^1 file .*: b\.zip \(1 inside\)Add it/);
 });
 
+test("an archive kept beside another is asked for under the name of its file", async () => {
+  const keys = [{ path: "upload:b (2).zip", members: ["a.pem"], sent_as: "b.zip" }];
+  const { win, calls, body, button } = setup({ detail: { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } } });
+  runScript(win, 'pickDeviceFiles = async () => [{ name: "b.zip", size: 1 }];');
+  await info(win);
+  button(body, "Add").click();
+  await settle();
+  assert.match(body.textContent, /Choose b\.zip again/);
+  button(body, "Choose file").click();
+  await settle();
+  assert.equal(calls[0][0], "upload");
+});
+
 test("the Info window asks for an uploaded archive", async () => {
   const keys = [{ path: "upload:b.zip", members: ["a.pem"] }];
   const detail = { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } };

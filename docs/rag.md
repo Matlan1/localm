@@ -65,6 +65,9 @@ LocaLM does not watch your folders. After files changed, do one of these:
 - In a terminal, run `localm rag resync NAME`.
 - Let a [scheduled job](jobs.md#keeping-an-indexed-folder-current) do it every night.
 
+If you upload a file and the collection holds another text under its name, the page asks first: keep both, replace, or cancel.
+LocaLM keeps only the text of an uploaded file, so replacing deletes the earlier one.
+
 Only new and changed files are read again. If a collection was indexed with the embedding model, use
 `localm rag resync NAME --embed`, or new documents are found by words only. The Knowledge page and scheduled jobs need
 no option: they use the embedding model if one is installed.
