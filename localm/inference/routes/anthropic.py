@@ -43,7 +43,9 @@ from localm.streaming_response import StreamingResponse
 class AnthropicRoute(APIRoute):
     """An APIRoute whose failures are rendered as Anthropic error bodies: a
     refused credential, a request that fails validation (400), an
-    :class:`AnthropicError`, and an unexpected error (500, its traceback logged)."""
+    :class:`AnthropicError`, and an unexpected error (500, its traceback logged).
+    An exception the app has a handler of its own for (``register_exception_handlers``)
+    is left to that handler, which writes the same error shape for these paths."""
 
     def get_route_handler(self):
         original = super().get_route_handler()
@@ -60,7 +62,10 @@ class AnthropicRoute(APIRoute):
                 return _error(exc.status_code, detail, exc.headers)
             except RequestValidationError as exc:
                 return _error(400, validation_text(exc.errors()))
-            except Exception:
+            except Exception as exc:
+                kinds = type(exc).__mro__
+                if any(kind in request.app.exception_handlers for kind in kinds[:kinds.index(Exception)]):
+                    raise
                 from localm.debuglog import logger as _dbg
                 _dbg.exception("unhandled error on %s", request.url.path)
                 return _error(500, "Internal server error")
