@@ -105,7 +105,7 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     note one the key added and has now). The same for a file where the data folder was before
     (``DataFileOwners.reaches_former``). Empty for a key that is gone."""
     from localm.config import home_dir
-    from localm.models_folder import data_file_owners
+    from localm.models_folder import data_file_owners, place_text, places
     owners = data_file_owners() if sender and isinstance(docs, dict) else None
     reach = owners.reach(sender) if owners is not None else None
     if owners is None or reach is None:
@@ -114,7 +114,9 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
     def made(entry: dict) -> Optional[str]:
         return entry.get(_FILE_OF) or entry.get(_BY)
 
-    given = {s for s in docs if (p := owned_former_parts(s)) and owners.reaches_former(sender, s, p)}
+    before = tuple(p + "/" for p in places(home_dir()) if p != place_text(home_dir()))
+    former = {s: owned_former_parts(s) for s in docs if before and place_text(s).startswith(before)}
+    given = {s for s, parts in former.items() if parts and owners.reaches_former(sender, s, parts)}
     maybe = [s for s, e in docs.items() if isinstance(e, dict) and not s.startswith("upload:")
              and (reach or made(e) == sender or s in given)]
     try:
@@ -123,11 +125,9 @@ def _own_localm(docs: Any, sender: Optional[str]) -> set:
         return set()
 
     def own(source: str) -> bool:
-        parts = owned_parts(source, top)
-        if not parts:
-            parts, reaches = owned_former_parts(source), source in given
-        else:
-            reaches = owners.reaches(sender, parts)
+        today = owned_parts(source, top)
+        parts = today or former.get(source, ())
+        reaches = owners.reaches(sender, today) if today else source in given
         return bool(parts) and (reaches or made(docs[source]) == sender and (
             _FILE_OF in docs[source] or owners.maker(parts) == sender))
 
