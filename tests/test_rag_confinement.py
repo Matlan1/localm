@@ -1442,6 +1442,9 @@ class TestAKeyWithFoldersInACollectionWithOtherFiles:
             assert client.get("/api/rag/collections/kb", headers=hdr).json()["n_docs"] == 1
             r = client.post("/api/rag/collections/kb/query", json={"query": "rocm gfx1030", "k": 5}, headers=hdr)
             assert r.status_code == 200 and len(r.json()["hits"]) == 1, r.text
+            for r in (client.post("/api/rag/collections/nosuch/query", json={"query": "x"}, headers=hdr),
+                      client.delete("/api/rag/collections/nosuch", headers=hdr)):
+                assert r.status_code == 404, r.text
 
     def test_nothing_names_the_folder_other_files_lie_in(self, tmp_path, monkeypatch):
         from localm import auth

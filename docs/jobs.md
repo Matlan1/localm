@@ -314,8 +314,7 @@ Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`,
 - A key sees only its own jobs, others answer `404`. The owner key and `admin` keys see all.
 - Setting `allow_shell` or `allow_web`, and editing, running, stopping or deleting a job that has it, needs the owner key or `coder:full`.
 - Without one of those, `cwd` is replaced by the server's project folder. The answer shows the folder that will be used.
-- A key limited to certain [Knowledge folders](rag.md#per-key-folder-scoping) gets `403` for a collection with documents from
-  elsewhere.
+- The re-sync of a key with [Knowledge folders](rag.md#per-key-folder-scoping) of its own reads only files in these folders.
 - If the key that created a job is revoked, expires, or loses `jobs` or the scope of the task, its jobs stop running. A run
   under way ends at its next step, within a few seconds, also when the key loses another scope than `chat`. Jobs of the owner key
   are not affected.

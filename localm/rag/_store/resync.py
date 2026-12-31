@@ -55,7 +55,8 @@ class _CollectionResync(_CollectionLeftOut):
         # this run, and only credential-folder documents are pruned.
         skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
         targets: list = list(available)
-        targets.extend(self._resyncable_files(skipped_roots, policy, say, kept))
+        targets.extend(self._resyncable_files([Path(r["root"]) for r in unavailable], policy, say,
+                                              kept, tuple(Path(r["root"]) for r in blocked)))
         return targets, unavailable, blocked, skipped_roots
 
     def _prepare_resync_reads(self, *, describe_image_fn=None, transcribe_audio_fn=None,
@@ -245,7 +246,7 @@ class _CollectionResync(_CollectionLeftOut):
         return dropped or bool(gone)
 
     def _resyncable_files(self, skipped_roots: list, policy: Optional[dict],
-                          say: ProgressFn, kept: Optional[list] = None) -> list:
+                          say: ProgressFn, kept: Optional[list] = None, blocked: tuple = ()) -> list:
         """Existing document source files that are safe to re-index this run.
 
         Uploads have no source file (``upload:`` keys) and are skipped. So is
@@ -253,7 +254,8 @@ class _CollectionResync(_CollectionLeftOut):
         the last of those is filtered HERE rather than handed to
         ``_add_paths_locked``, whose top-level confinement check raises. With no
         policy the hard floor alone applies. *kept* collects the key files left
-        out because the run is not the owner's."""
+        out because the run is not the owner's. *blocked*: the roots the policy
+        refuses, already reported; what it refuses under them is not reported again."""
         out: list = []
         allow_net = _network_drives_allowed_fresh() if policy is None else None
         for key in sorted(self._meta.get("docs", {})):
@@ -271,7 +273,8 @@ class _CollectionResync(_CollectionLeftOut):
                 try:
                     _st.confine_index_path(p, policy)
                 except ValueError as e:
-                    say(f"skipping {key}: {e}")
+                    if not any(_path_within(p, r) for r in blocked):
+                        say(f"skipping {key}: {e}")
                     if (kept is not None and isinstance(e, ConfinementError)
                             and e.reason == "secret_file"):
                         kept.append(key)

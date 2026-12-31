@@ -955,7 +955,8 @@ def _run_rag(job: Job) -> str:
     for kind in ("unavailable_roots", "blocked_roots"):
         result[kind] = [r for r in result[kind] if r["root"] in told]
     skipped = result["unavailable_roots"] + result["blocked_roots"]
-    if result["roots"] and len(skipped) >= len(result["roots"]):
+    looked_at = result["added"] or result["updated"] or result["skipped"]
+    if result["roots"] and len(skipped) >= len(result["roots"]) and not looked_at:
         why = "; ".join(f"{name_of(r['root'])}: {said(r['reason'])}" for r in skipped[:5])
         gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
                 "on the Knowledge page.") if result["unavailable_roots"] else ""

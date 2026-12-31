@@ -431,6 +431,31 @@ def test_a_job_of_a_key_with_folders_reads_only_files_in_them(home, docs, tmp_pa
     assert tmp_path.name not in result["output"]
 
 
+def test_its_own_folder_inside_an_indexed_one_is_read_again(home, docs, tmp_path):
+    """Also by a job made before the key got this folder."""
+    from localm import auth
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    mine = docs / "mine"
+    mine.mkdir()
+    (mine / "a.txt").write_text("pears", encoding="utf-8")
+    made = auth.create_key("inside", ["jobs", "rag"], rag_roots=[str(tmp_path / "elsewhere")])
+    _collection_with(home, docs)
+    job = _keyed_job(made["key"])
+    assert "Nothing was synced" in run_job(job, engine=None)["error"]
+    auth.change_key(made["id"], rag_roots=[str(mine)])
+    other = next(p for p in docs.glob("*.txt"))
+    for path in (mine / "a.txt", other):
+        path.write_text("changed to plums", encoding="utf-8")
+
+    result = run_job(job, engine=None)
+
+    assert result["status"] == "ok", result.get("error")
+    changed = {Path(c["source"]).name for c in Collection("kb")._chunks if c["text"] == "changed to plums"}
+    assert changed == {"a.txt"}
+    assert tmp_path.name not in result["output"]
+
+
 def _jobs_app(home, monkeypatch):
     from pathlib import Path
 

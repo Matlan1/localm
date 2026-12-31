@@ -128,7 +128,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `image`, `video`, `music` | Generate media |
 | `voice`, `tts` | Speech to text, text to speech |
 | `web` | Search the web and read pages through this computer |
-| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection), unless the key is limited to [folders of its own](rag.md#per-key-folder-scoping). Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
+| `rag` | Search and add documents, remove them, and delete whole collections. This covers every collection you do not [close to it](rag.md#access-to-a-collection). A key can be limited to [folders of its own](rag.md#per-key-folder-scoping) to add files from. Files whose names say that they hold keys or passwords stay yours: such a key is not shown them and cannot remove or replace them. |
 | `rag:add` | Search Knowledge, upload documents and make collections. Changes, replaces and removes only what this key added; a file whose name is taken goes in under another name. It adds folders of this computer only when it has [its own](rag.md#per-key-folder-scoping). |
 | `rag:search` | Search Knowledge, nothing else |
 | `memory` | Read and change its own memory, separate from yours |

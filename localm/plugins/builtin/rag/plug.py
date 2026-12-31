@@ -1410,9 +1410,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     decoding, so no oversized payload is ever materialized in memory; a zip bomb is
     caught during extraction.
 
-    A key with its own rag_roots allowlist is refused (403) on a collection that
-    holds documents from outside those roots, as on every other collection
-    route; the uploaded documents themselves are not path-confined."""
+    The folders of a key (rag_roots) do not limit what it uploads."""
     from localm.rag import CollectionLockedError
     coll = _get_collection_unloaded(name)
     _require_shown(name, request, coll)
