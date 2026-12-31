@@ -288,7 +288,7 @@ def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
 #  php -l and ruby -c                                                           #
 # --------------------------------------------------------------------------- #
 
-_PHP_ERROR_RE = re.compile(r"^(?:PHP )?(?:Parse|Fatal) error: +(.*) in (?:Standard input code|-) on line (\d+)$", re.M)
+_PHP_ERROR_RE = re.compile(r"^(?:PHP )?(?:Parse|Fatal) error: ++(\S.*)$", re.M)
 _RUBY_ERROR_RE = re.compile(r"^(?:-: |ruby: )?-:(\d+): (.+?)(?: \(SyntaxError\))?$", re.M)
 _RUBY_LINE_RE = re.compile(r"^>? *(\d+) \||^ *\| +\^[ ^~]*(\S.*)$", re.M)
 
@@ -303,7 +303,8 @@ def _script_errors(language: str, exe: str, text: str) -> list[tuple[int, str]]:
         return []
     said = f"{(done.stdout or b'').decode('utf-8', 'replace')}\n{(done.stderr or b'').decode('utf-8', 'replace')}".replace("\r\n", "\n")
     if language == "php":
-        found = [(int(line), message) for message, line in _PHP_ERROR_RE.findall(said)[:1]]
+        parts = [first.rpartition(" on line ") for first in _PHP_ERROR_RE.findall(said)[:1]]
+        found = [(int(line), message.rpartition(" in ")[0]) for message, _, line in parts if line.isdigit()]
     else:
         found, at = [], 0
         for line, message in _RUBY_LINE_RE.findall(said):       # Ruby 3.4 and newer show the text and mark the places in it
