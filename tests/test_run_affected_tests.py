@@ -866,6 +866,15 @@ def test_a_file_only_the_scan_selects_runs_its_reading_tests(rat, repo, monkeypa
     assert "2 of them run only their tests that read the source, 1 of these on Linux only" in text
 
 
+def test_a_file_with_named_judges_runs_those_alone(rat, repo, monkeypatch, scans):
+    """tests/test_scan.py reads the folder in test_reads; its entry names test_other. A changed file runs whole."""
+    monkeypatch.setattr(rat.judging_tests, "JUDGES", {"tests/test_scan.py": ("test_other",)})
+    _, _, _, plan, _ = _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    assert plan["scans"]["tests/test_scan.py"] == {"tests": ["test_other"], "linux_only": False}
+    changed = {"tests/test_scan.py": "changed; walks localm/*.py"}
+    assert rat.scans_of(changed, repo) == {}
+
+
 @pytest.mark.parametrize("platform,given", [
     ("linux", ["tests/test_a.py", "tests/test_scan.py::test_reads", "tests/test_text.py::TestT::test_reads"]),
     ("win32", ["tests/test_a.py", "tests/test_scan.py::test_reads"])])
