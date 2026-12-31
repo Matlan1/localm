@@ -3111,6 +3111,7 @@ class _LoopMixin:
             and not self.plan_mode
             and self._task_turns_left()
             and not self.says_no()
+            and not self.wants_no_tests()
         ):
             st.verify_nudged = True
             st.verify_answer = response
@@ -3992,7 +3993,7 @@ class _LoopMixin:
         if last and not tests.whole:
             return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
-        if self.tests_at_end().value == "none" and self.check_at_end() is None and (not last or later):
+        if self.wants_no_tests() and (not last or later):
             return reason("off")
         if later == ["?"]:
             return reason("unknown change")
@@ -4317,6 +4318,10 @@ class _LoopMixin:
             tests.look()
             self._change_seen = done, of_the_change(tests)
         return self._change_seen[1]
+
+    def wants_no_tests(self) -> bool:
+        """Whether the person chose that no tests run at the end of a task and set no command of their own."""
+        return self.tests_at_end().value == "none" and self.check_at_end() is None
 
     def check_was_found(self) -> bool:
         """Whether LocaLM found the session's check command itself: nobody typed it or set it in a config."""

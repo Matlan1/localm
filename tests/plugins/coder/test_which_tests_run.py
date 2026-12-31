@@ -161,6 +161,20 @@ def test_the_choice_for_the_end_of_a_task(tmp_path, choice, page, ran, said):
     assert said in answer
 
 
+@pytest.mark.parametrize("choice, rounds", [("none", 2), (None, 2)])
+@pytest.mark.parametrize("count", [3 + 1, MANY])
+def test_the_model_is_not_reminded_to_test(tmp_path, choice, rounds, count):
+    root = _project(tmp_path, count)
+    which_tests.choose(root, AT_END, choice)
+    agent = _agent(root, self_verify=True)
+    asked = []
+    with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: asked.append(1) or (_change() if len(asked) == 1 else "Done.")):
+        answer = agent.run_task("make mod3 longer")
+    assert len(asked) == rounds
+    assert not any("[self-verification]" in str(m.get("content")) for m in agent._messages)
+    assert ("[no tests ran]" in answer) is (choice == "none")
+
+
 def test_none_holds_in_a_small_project_and_a_run_of_the_coder_counts(tmp_path):
     root = _project(tmp_path, 3)
     config.update_config(lambda c: c.update(coder_tests_at_end="none"))
