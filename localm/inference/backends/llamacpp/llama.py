@@ -4122,7 +4122,7 @@ class LlamaCpp:
             if keep > 0:
                 keep_pos = sum(n_pos for _, n_pos in units[:keep])
                 mem = api.llama_get_memory(self._ctx_ptr)
-                if not api.llama_memory_seq_rm(mem, 0, keep_pos, -1):
+                if not self._go_back(mem, 0, keep_pos):
                     keep = 0
             if keep <= 0:
                 keep = 0
@@ -5260,6 +5260,43 @@ class LlamaCpp:
             return False
         return True
 
+    def _go_back(self, mem, seq: int, keep: int) -> bool:
+        """Drop the positions of sequence *seq* from *keep* on. False when the
+        memory cannot, or, with the cache unchanged, when
+        :meth:`_window_reaches` says positions before *keep* are missing; the
+        caller then reads the prompt again."""
+        if not self._window_reaches(mem, seq, keep):
+            return False
+        return bool(api.llama_memory_seq_rm(mem, seq, keep, -1))
+
+    def _window_reaches(self, mem, seq: int, keep: int) -> bool:
+        """Whether the cache of sequence *seq* holds every position a sliding
+        window of the model's size can read when position *keep* is decoded
+        next. llama.cpp before b13791 leaves the positions outside the window
+        out of a copied state and gives their cells to other sequences. True
+        without a sliding window, with recurrent layers (not asked: their first
+        held position is that of the recurrent state), and when the runtime
+        cannot say. A False is logged at INFO. Never raises."""
+        from localm.debuglog import logger
+        model = self._model_ptr
+        try:
+            if model is None or not api.has_window_api():
+                return True
+            window = int(api.llama_model_n_swa(model))
+            if window <= 0 or self._model_has_recurrent_layers() is True:
+                return True
+            held_from = int(api.llama_memory_seq_pos_min(mem, seq))
+        except Exception as exc:
+            logger.info("gguf cache: reading the sliding window raised %s", type(exc).__name__)
+            return True
+        first = max(0, keep - window + 1)
+        if held_from <= first:
+            return True
+        logger.info("gguf cache: sequence %d holds the window's positions from %d on, going "
+                    "back to %d reads from %d; reading the prompt again",
+                    seq, held_from, keep, first)
+        return False
+
     def _cache_can_drop_a_speculative_token(self) -> bool:
         """Whether the main cache can drop one trailing position.
 
@@ -6164,7 +6201,7 @@ class LlamaCpp:
         if prefix == 0:
             api.llama_memory_clear(mem, True)
         elif prefix < len(self._cached_tokens) or not self._cached_tokens:
-            if not (rewind and api.llama_memory_seq_rm(mem, 0, prefix, -1)):
+            if not (rewind and self._go_back(mem, 0, prefix)):
                 # Partial removal unsupported (recurrent state): resume from the
                 # newest state checkpoint inside the shared prefix, else start over.
                 prefix = self._restore_checkpoint(mem, prompt_tokens, prefix)

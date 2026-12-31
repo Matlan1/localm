@@ -67,6 +67,16 @@ def _suffix_tokens(old_prompt, new_prompt):
 
 
 class TestFollowUpTurns:
+    def test_a_cache_with_missing_window_positions_is_read_again(self):
+        rig = _Rig()
+        rig.prefill(TURN1, [IMG_A])
+        rig.llm._window_reaches = lambda mem, seq, keep: False
+
+        _pos, reused = rig.prefill(TURN2, [IMG_A])
+
+        assert reused == 0
+        assert rig.kv.cells == _fresh_cells(TURN2, [IMG_A])
+
     def test_a_follow_up_turn_neither_encodes_nor_redecodes_the_image(self):
         rig = _Rig()
         rig.prefill(TURN1, [IMG_A])

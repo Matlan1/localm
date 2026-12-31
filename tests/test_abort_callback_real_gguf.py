@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """REAL abort callback: llama.cpp's abort callback installed and removed around
-prompt decodes of the slot scheduler, and a reply whose larger context is
-refused, on the native runtime with a small GGUF on the CPU.
+prompt decodes of the slot scheduler, the calls that tell what a sliding window
+still holds, and a reply whose larger context is refused, on the native runtime
+with a small GGUF on the CPU.
 
 @integration: needs the native runtime (localm setup-llama) and the model on
 disk or reachable; their absence is a skip, any later failure is real.
@@ -56,6 +57,28 @@ def test_an_aborted_prompt_decode_leaves_the_context_usable(model_path):
             after = _logits_row(llm, len(entries) - 1)
             ops.clear_memory()
         assert max(abs(a - b) for a, b in zip(before, after, strict=True)) < 1e-3
+    finally:
+        llm.close()
+
+
+def test_the_runtime_tells_from_where_on_a_conversation_is_held(model_path):
+    from localm.inference.backends.llamacpp import _api as api
+    from localm.inference.backends.llamacpp._slots import LlamaSlotOps
+    from localm.inference.backends.llamacpp.llama import LlamaCpp
+    llm = LlamaCpp(model_path, n_ctx=2048, n_gpu_layers=0, n_parallel=2)
+    try:
+        ops = LlamaSlotOps(llm)
+        tokens = llm._tokenizer.encode(" ".join(str(i) for i in range(40)))
+        with llm._gen_lock:
+            ops.clear_memory()
+            assert ops.decode([(t, i, 1, False) for i, t in enumerate(tokens)]) == 0
+            mem = api.llama_get_memory(llm._ctx_ptr)
+            assert api.has_window_api() is True
+            assert api.llama_model_n_swa(llm._model_ptr) == 0
+            assert api.llama_memory_seq_pos_min(mem, 1) == 0
+            assert api.llama_memory_seq_pos_min(mem, 0) == -1
+            assert ops.seq_rm(1, 4, -1) is True
+            ops.clear_memory()
     finally:
         llm.close()
 
