@@ -588,3 +588,57 @@ class TestCallLLMEventSinkHidesFence:
         token_text = "".join(e["text"] for e in events if e["type"] == "token")
         assert '"name": "run_tests"' not in token_text
         assert "Now I'll run the tests" in token_text
+
+
+class TestSquareBracketWrappers:
+    """The [tool_call] and [TOOL_CALLS] forms parser.py runs are hidden too."""
+
+    _CALL = '{"name": "read_file", "args": {"path": "notes.txt"}}'
+    _LIST = '[{"name": "read_file", "arguments": {"path": "a]b}.txt"}}]'
+
+    @pytest.mark.parametrize("size", [1, 3, 5, 500])
+    @pytest.mark.parametrize("call", [
+        f"[tool_call]{_CALL}[/tool_call]",
+        f"[Tool_Call]\n{_CALL}\n[/Tool_Call]",
+        f"[tool_call]{_CALL}</tool_call>",
+        f"[TOOL_CALLS]{_LIST}",
+        f"[TOOL_CALLS] {_CALL}",
+        f"[TOOL_CALLS][tool_call]{_CALL}[/tool_call]",
+    ])
+    def test_the_call_is_hidden_and_the_prose_is_not(self, call, size):
+        text = f"I read it.\n{call}\nDone."
+        pieces = [text[i:i + size] for i in range(0, len(text), size)]
+        shown, _hidden = _hide(pieces, tool_names={"read_file"})
+        assert shown == "I read it.\n\nDone."
+
+    @pytest.mark.parametrize("size", [1, 3, 500])
+    @pytest.mark.parametrize("text", [
+        "The [TOOL_CALLS] token starts a list. More.",
+        "The [TOOL_CALLS] [brackets] come before the list. The rest.",
+        "Use [TOOL_CALLS] {name} as the placeholder. The rest.",
+        "The token [TOOL_CALLS][/INST] and then the explanation.",
+        "See [TOOL_CALLS] [1] in the notes. More.",
+        "It also takes [tool_call] tags. The rest.",
+        "It ends with [tool_call]",
+        "It ends with [TOOL_CALLS]",
+        "An [tool_call] {like this} aside. More.",
+        "Write [tool_call] <your JSON> to call a tool. The rest.",
+        'Format: [tool_call]{"name": TOOL} then close. The rest.',
+    ])
+    def test_a_marker_in_prose_is_shown(self, text, size):
+        pieces = [text[i:i + size] for i in range(0, len(text), size)]
+        shown, hidden = _hide(pieces, tool_names={"read_file"})
+        assert (shown, hidden) == (text, "")
+
+    @pytest.mark.parametrize("call", [
+        '[TOOL_CALLS][{"name": "read_file", "arguments": {"path": "a.txt"},}]',
+        "[TOOL_CALLS][{'name': 'read_file', 'arguments': {'path': 'C:\\Users'}}]",
+        '[TOOL_CALLS] <tool_call>{"name": "read_file", "args": {}}</tool_call>',
+        '[tool_call]call:read_file{"path": "a.txt"}[/tool_call]',
+        '[tool_call]{{"name": "read_file", "args": {}}}[/tool_call]',
+        '[TOOL_CALLS][{{"name": "read_file", "arguments": {}}}]',
+        '[tool_call]\n```json\n{"name": "read_file", "args": {}}\n```\n[/tool_call]',
+    ])
+    def test_a_loosely_written_list_ends_where_the_parser_reads_it_to(self, call):
+        shown, _hidden = _hide(list(f"Before.\n{call}\nAfter."), tool_names={"read_file"})
+        assert shown == "Before.\n\nAfter."
