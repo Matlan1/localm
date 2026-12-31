@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm.memory.compare import misses_nothing_telling, says_it_too, says_more, says_the_same
+from localm.memory.compare import misses_nothing_telling, says_it_too, says_more, says_the_same, stands_in
 from localm.memory.wordings import same_words
 
 # (what is stored, the new sentence, whether the stored one says all of it)
@@ -114,15 +114,25 @@ def test_numbers_names_and_nots_have_to_stand_in_a_typed_fact(stored, new, whole
     ("I scarcely eat meat", "User eats meat", False), ("I eat meat, allegedly", "User eats meat", False), ("I eat meat", "User scarcely eats meat", False),
     ("I was a nurse", "User is a nurse", False), ("I have a nurse", "User is a nurse", False), ("I liked tea", "User likes tea", False),
     ("I should eat meat", "User eats meat", False), ("My wife is a nurse", "User is a nurse", False), ("Tengo un hijo", "El usuario tiene una hija", False),
-    ("I like Anna", "Anna likes the user", False), ("I live in Linz with Tom", "User lives in Linz", False)])
+    ("I like Anna", "Anna likes the user", False), ("I live in Linz with Tom", "User lives in Linz", False),
+    ("Mario is my best friend", "Maria is the user's best friend", False), ("Paul is my brother", "Paula is the user's brother", False),
+    ("I wear shoes in size S", "User wears shoes in size L", False), ("I live in Springfield, MA", "User lives in Springfield, MI", False),
+    ("I work in group J", "User works in group L", False), ("I have 3 cats", "User has 3 year old cats", False)])
 def test_a_typed_text_says_a_sentence_only_in_the_same_words(stored, new, too):
     assert says_it_too(stored, new) is too
+
+
+def test_a_long_text_says_only_its_own_sentences():
+    letter = "Dear Anna, thank you.\nI work as a nurse in Hamburg. User likes tea."
+    assert stands_in(letter, "User likes tea") and not stands_in(letter, "User works as a nurse in Hamburg")
 
 
 @pytest.mark.parametrize("one, other, same", [
     ("The user lives in Bern.", "User lives in Bern", True), ("User lives in Bern", "User lives in Berlin", False),
     ("User programs in C", "User programs in C++", False), ("at 5 degrees", "at -5 degrees", False),
-    ("It costs 5 \u20ac", "It costs 5 $", False), ("3-5 people", "3 - 5 people", True), ("Anna loves Tom", "Tom loves Anna", False),
+    ("It costs 5 \u20ac", "It costs 5 $", False), ("3-5 people", "3 5 people", False), ("Blood type A", "Blood type A-", False),
+    ("User takes 5 mg", "User takes .5 mg", False), ("1/2 liters", "1-2 liters", False), ("An A in maths", "An A* in maths", False),
+    ("I am in the US", "I am in the us", False), ("Anna loves Tom", "Tom loves Anna", False),
     ("User lives in LA", "User lives in", False), ("Vitamin A", "Vitamin", False), ("User weighs 82.5 kg", "User weighs 82 5 kg", False),
     ("The plants die", "The plants", False), ("Zoe\u0301 sings", "Zo\u00e9 sings", True), ("User has a son", "User has", False),
     ("\u0e1b\u0e35", "\u0e1b\u0e39", False),

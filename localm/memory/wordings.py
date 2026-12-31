@@ -47,37 +47,29 @@ def language(text: str) -> str:
     return next((lang for lang, user in _USER_IN if user.search(text)), None) or foreign_language(telling_words(text)) or "en"
 
 
-def _in_a_word(ch: str) -> bool:
-    """Whether *ch* is a letter, a digit, an underscore or a sign written on a letter."""
-    return ch.isalnum() or ch == "_" or unicodedata.category(ch) in ("Mn", "Mc", "Cf")
+#: What stands around a word and does not belong to it.
+_AROUND = ".,;:!?\u2026\u3002\uff01\uff1f\"\u201c\u201d\u201e\u00ab\u00bb()[]"
 
 
 def words_of(text: str) -> list[str]:
-    """The words of *text* in lower case, without the articles of its language, each with the
-    signs that belong to it ("-5", "c++", "5%"), numbers whole ("82.5"), and its symbols such as
-    "&" and "\u20ac". Other punctuation is left out."""
-    articles = _ARTICLES[language(text)]
-    text, out, at = unicodedata.normalize("NFC", text), [], 0
-    while at < len(text):
-        begin, ch = at, text[at]
-        minus = ch == "-" and text[at + 1:at + 2].isdigit() and not (at and _in_a_word(text[at - 1]))
-        at += 1
-        if minus or _in_a_word(ch):
-            while at < len(text) and (_in_a_word(text[at]) or text[at] in "+#%" or (
-                    text[at] in ".,:" and text[at - 1].isdigit() and text[at + 1:at + 2].isdigit())):
-                at += 1
-            word = text[begin:at]
-            # "LA" and "group A" are no articles.
-            if word.lower() not in articles or not (word.islower() or (begin == 0 and word.istitle())):
-                out.append(word.lower())
-        elif ch in "#%&" or unicodedata.category(ch) in ("Sc", "Sm", "So"):
-            out.append(ch)
+    """The words of *text*, cut at spaces, without the articles of its language and without the
+    punctuation around them. Every sign in or at a word counts ("-5", ".5", "C++", "A-", "1/2",
+    "Tarek's"), and capital letters do, except for the first word."""
+    articles, out = _ARTICLES[language(text)], []
+    for word in unicodedata.normalize("NFC", text).split():
+        bare = word.strip(_AROUND)
+        if bare[:1].isdigit() and word[:1] == ".":
+            bare = "." + bare
+        if not out and bare != bare.upper():
+            bare = bare.lower()
+        if bare and bare not in articles:
+            out.append(bare)
     return out
 
 
 def same_words(one: str, other: str) -> bool:
-    """Whether two facts have the same words in the same order, whatever their case,
-    punctuation and articles: "lives in Bern" and "lives in Berlin" do not, nor do "C" and "C++"."""
+    """Whether two facts have the same words in the same order, whatever the punctuation around
+    them and their articles: "lives in Bern" and "lives in Berlin" do not, nor do "C" and "C++"."""
     return words_of(one) == words_of(other)
 
 

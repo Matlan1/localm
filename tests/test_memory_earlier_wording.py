@@ -153,6 +153,13 @@ def test_said_anew_an_earlier_wording_goes_on_top_and_read_again_it_does_not(hom
     assert _held(home) == {"User lives in Berlin": ["User lives in Munich"]} and _open(home).get(fact.id).created == 6000.0
 
 
+def test_a_fact_has_the_date_it_was_said(home):
+    _learn(home, "User lives in Berlin", said=(1000.0, 2000.0))
+    _learn(home, "User lives in Munich", said=(3000.0, 4000.0))
+    fact = _open(home).all()[0]
+    assert (fact.created, earlier(fact)) == (4000.0, [Wording("User lives in Berlin", 2000.0)])
+
+
 def test_a_backlog_read_in_parts_ends_with_what_was_said_last(home):
     for at, town in enumerate(("Berlin", "Munich", "Berlin"), 1):
         _learn(home, f"User lives in {town}", said=(at * 1000.0, at * 1000.0 + 5))
@@ -171,7 +178,22 @@ def test_nothing_new_about_a_typed_fact_keeps_the_sentence_and_the_typed_text(ho
     monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
     _add(home, typed, source="user")
     assert _learn(home, new, "NO_OP")["proposed"] == 0
-    assert _held(home) == {typed: [new]}
+    assert _held(home) == {typed: [], new: []}
+
+
+@pytest.mark.parametrize("typed, new", [("Mario is my best friend", "Maria is the user's best friend"), ("I have 2 cats at home", "User has 3 cats at home"),
+                                        ("I wear shoes in size S", "User wears shoes in size L")])
+def test_another_name_or_number_than_in_a_typed_fact_is_a_suggestion(home, monkeypatch, typed, new):
+    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+    _add(home, typed, source="user")
+    assert _learn(home, new, "NO_OP")["proposed"] == 1 and _held(home) == {typed: []}
+
+
+def test_a_part_of_a_typed_fact_stands_below_it(home, monkeypatch):
+    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+    _add(home, "I live in Linz with my cat", source="user")
+    _learn(home, "User lives in Linz", "NO_OP")
+    assert _held(home) == {"I live in Linz with my cat": ["User lives in Linz"]}
 
 
 # ---- at the same time -------------------------------------------------------- #
@@ -231,6 +253,13 @@ def test_both_are_true_of_what_another_fact_says_already_makes_no_double(home):
     assert len({r.meta[SPLIT] for r in _open(home).all()}) == 1
 
 
+def test_a_second_split_takes_no_mark_from_a_pair(home):
+    rome, third = _add(home, "User lived in Rome", "User lived in Berlin"), _add(home, "User lived in Munich", "User lived in Berlin")
+    _open(home).split(rome.id, "User lived in Berlin")
+    _open(home).split(third.id, "User lived in Berlin")
+    assert len(_held(home)) == 3 and len({r.meta[SPLIT] for r in _open(home).all()}) == 1
+
+
 def test_when_only_one_of_the_two_is_left_it_changes_again(home):
     fact = _add(home, "User lives in Munich", "User lives in Berlin")
     new = _open(home).split(fact.id, "User lives in Berlin")[1]
@@ -273,6 +302,14 @@ def test_undo_when_the_same_was_learned_again_meanwhile(home):
     _add(home, "User lives in Munich", "User lives in Graz")
     assert _route(plug.memory_back(plug.MemoryBack(**gone["item"], next=None), None))["status"] == "exists"
     assert _held(home) == {"User lives in Munich": ["User lives in Graz", "User lives in Berlin"]}
+
+
+def test_undo_when_the_same_fact_is_there_again_with_another_text(home):
+    fact = _add(home, "User lives in Munich")
+    gone = _route(plug.memory_delete(fact.id))
+    _open(home).add(MemoryRecord(id=fact.id, text="User lives in Berlin"))
+    _route(plug.memory_back(plug.MemoryBack(**gone["item"], next=None), None))
+    assert _held(home) == {"User lives in Berlin": ["User lives in Munich"]}
 
 
 def test_an_edit_keeps_the_wordings_except_the_one_it_says(home):

@@ -42,7 +42,7 @@ from localm.textlang import SMALL_WORDS, foreign_language, telling_words
 from localm.textnorm import strip_think
 
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
-from .compare import misses_nothing_telling, says_it_too, says_more, says_the_same
+from .compare import misses_nothing_telling, says_it_too, says_more, says_the_same, stands_in
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import SYNTH_IMP_CAP, MemoryRecord, _new_id, synth_importance
@@ -764,7 +764,8 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
             mark = target.meta.get(SPLIT) if target else None
             records.append(MemoryRecord(
                 text=step.text, id=step.id or _new_id(), kind="semantic", source="synth",
-                importance=synth_importance(step.confidence), created=now, meta={SPLIT: mark} if mark else {}))
+                importance=synth_importance(step.confidence), created=now if step.said is None else step.said,
+                last_used=now, meta={SPLIT: mark} if mark else {}))
             return "added"
         target = same
     if target is not None:
@@ -836,8 +837,10 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
             # What the model calls nothing new is only dropped when it stands there word for word.
             says = says_it_too if trusted else says_the_same
             whole = any(says(held, text) for held in (matched.text, *(w.text for w in earlier(matched))))
-            part = (misses_nothing_telling if trusted else says_more)(matched.text, text)
-            return "same" if whole else "below" if part else "changed", matched, sure
+            if whole or says_more(matched.text, text):
+                return "same" if whole else "below", matched, sure
+            # Other words for what the user typed: a fact of its own.
+            return "new" if trusted and misses_nothing_telling(matched.text, text) else "changed", matched, sure
         if decision != "ADD" and sure >= (SUPERSEDE_MIN_CONF if trusted else UPDATE_MIN_CONF):
             # Read once more, nobody knows which of the two was said later.
             below = again and not trusted and (earlier(matched) or says_more(matched.text, text))
@@ -845,7 +848,7 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
 
     passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD)
     if (passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP"
-            and says_it_too(passage, text)):
+            and stands_in(passage, text)):
         # It stands in a long fact already. No other answer changes a long fact.
         return "same", None, 1.0
     return "new", matched, 1.0

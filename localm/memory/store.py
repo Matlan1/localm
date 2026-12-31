@@ -1061,7 +1061,11 @@ class MemoryStore:
             if known is None:
                 self._records.insert(self._records.index(rec) + 1, new)
             else:
-                known.meta[wordings.SPLIT], known.last_used, new = new.meta[wordings.SPLIT], new.last_used, known
+                mark, before = new.meta[wordings.SPLIT], known.meta.get(wordings.SPLIT)
+                for r in self._records:
+                    if r is known or before and r.meta.get(wordings.SPLIT) == before:
+                        r.meta[wordings.SPLIT] = mark
+                known.last_used, new = new.last_used, known
             self._save()
             return "split", new
 

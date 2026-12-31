@@ -952,8 +952,8 @@ async def memory_back(req: MemoryBack, request: Request):
             records, key = store.all(), _fact_key(req.text)
             back = MemoryRecord(**req.model_dump(exclude={"next"}))
             same = next((r for r in records if r.id == req.id or _fact_key(r.text) == key), None)
-            # Learned again meanwhile: it gets the earlier wordings, when it has room for them.
-            if same is not None and (not wordings.earlier(back) or wordings.adopt(same, back)):
+            # There again meanwhile: it gets what it does not say, when it has room for that.
+            if same is not None and wordings.adopt(same, back):
                 store._save()
                 return "exists", same
             if len(records) >= N_MAX:
