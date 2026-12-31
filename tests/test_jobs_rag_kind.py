@@ -572,12 +572,19 @@ def test_what_is_read_through_another_folder_is_not_said_to_be_left_out(home, do
     assert "2 unchanged" in said and "1 document in it not looked at" in said, said
 
 
-def test_nothing_is_said_differently_to_the_owner(home, docs):
+def test_nothing_is_said_differently_to_the_owner_and_a_key_without_folders(home, docs, tmp_path):
+    from localm import auth
     from localm.plugins.builtin.jobs.runner import run_job
+    from localm.rag import Collection
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "a.txt").write_text("pears", encoding="utf-8")
     _collection_with(home, docs)
+    Collection("kb").add_paths([other])
     _write_config(home, {"rag_indexing_mode": "blacklist", "rag_denied_roots": [str(docs)]})
-    result = run_job(_rag_job(), engine=None)
-    assert result["status"] == "error" and "not looked at" not in result["error"], result
+    for job in (_rag_job(), _keyed_job(auth.create_key("plain", ["jobs", "rag"])["key"])):
+        result = run_job(job, engine=None)
+        assert result["status"] == "ok" and "(no new file was taken from it)" in result["output"], result
 
 
 def test_what_a_key_is_not_shown_does_not_change_how_its_run_ends(home, docs, tmp_path):
