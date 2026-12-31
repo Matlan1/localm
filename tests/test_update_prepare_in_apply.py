@@ -256,14 +256,21 @@ def test_a_preparing_that_fails_ends_no_other_process(tmp_path):
         _end(other)
 
 
-def test_preparing_nobody_can_see_or_stop_ends_by_itself(tmp_path):
+@pytest.mark.parametrize("stderr, terminal", [(subprocess.PIPE, False),
+                                              (subprocess.DEVNULL, False),
+                                              (subprocess.PIPE, True)])
+def test_preparing_nobody_can_see_or_stop_ends_by_itself(tmp_path, stderr, terminal):
     """No window and no terminal: preparing that does not end is stopped after its limit,
-    its child is ended and localm 1 is started again."""
+    its child is ended and localm 1 is started again. A server gives its applier no
+    terminal, though on Windows the null device calls itself one."""
     update = _unprepared(tmp_path, "hang")
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     with open(program / "applier.py", "a", encoding="utf-8") as f:
         f.write("\nUNSEEN_S = 5.0\n")
-    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+        if terminal:
+            f.write("def _at_terminal():\n    return True\n")
+    proc = update.apply(mode=applier.SERVER, stderr=stderr,
+                        relaunch=[sys.executable, "-m", "localm", "stay"])
     (_, err), = _end(proc)
     assert proc.returncode == 1, err
     assert update.is_old(), err
@@ -375,6 +382,27 @@ def test_closing_the_window_ends_the_wait_for_comfyui(tmp_path, monkeypatch):
         (_, err), = _end(proc)
         assert proc.returncode == 1, err
         assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
+        assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
+        assert holder.poll() is None, "the holder of the lock was ended"
+
+
+def test_a_window_that_died_leaves_the_wait_for_comfyui_to_its_limit(tmp_path, monkeypatch):
+    """The window program ends by itself during the wait, in which nothing is sent to it."""
+    monkeypatch.setattr(sys, "executable", getattr(sys, "_base_executable", sys.executable))
+    update = _unprepared(tmp_path, "comfy")
+    log = tmp_path / "window.log"
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    (program / "window_tk.py").write_text(
+        _CLOSED_BY_HAND.replace("LOG", repr(str(log)))
+        .replace('"Updating the CHILD "', '"Waiting for another ComfyUI "')
+        .replace('print("stop", flush=True)', "sys.exit(3)"), encoding="utf-8")
+    with open(program / "applier.py", "a", encoding="utf-8") as f:
+        f.write("\nUNSEEN_S = 15.0\n")
+    with _holding(update) as holder:
+        proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+        (_, err), = _end(proc)
+        assert proc.returncode == 1, err
+        assert "preparing it did not end within" in update.result()["note"], err
         assert procs.started_at(_waiting_child(update)) is None, "the waiting process still runs"
         assert holder.poll() is None, "the holder of the lock was ended"
 

@@ -450,9 +450,8 @@ class Applier:
             thread.start()
         late = False
         while thread.is_alive():
-            unseen = ((self.window is None or self.window.gone)
-                      and (not _at_terminal() or self._command_ended()))
-            late = late or (unseen and time.monotonic() - begun > UNSEEN_S)
+            late = late or (not self._can_be_stopped()
+                            and time.monotonic() - begun > UNSEEN_S)
             if late or self._stop_asked(begun):
                 self._end_preparing()
             thread.join(0.2)
@@ -480,6 +479,15 @@ class Applier:
         if key is None or procs.alive(procs.Entry(*key, "update")):
             return False
         return bool(self.h.get("ask")) or time.monotonic() - begun < GIVES_UP_S
+
+    def _can_be_stopped(self) -> bool:
+        """Whether somebody can still stop the update: at its window while the window's
+        program runs, or, in command mode at a terminal, by ending the ``localm update``
+        that waits."""
+        window = self.window
+        if window is not None and not window.gone and window.proc.poll() is None:
+            return True
+        return self.h["mode"] == COMMAND and _at_terminal() and not self._command_ended()
 
     def _command_ended(self) -> bool:
         """Whether the ``localm update`` that waited for this update has ended.
