@@ -79,7 +79,7 @@ def ending_of(path: str, text: str = "") -> str:
     if ending in _BY_ENDING:
         return ending
     named = next((_BY_NAME[pattern] for pattern in _BY_NAME if fnmatchcase(name, pattern)), "")
-    return named or ending or _BY_PROGRAM.get(re.sub(r"[-.\d]+$", "", program_of(text)), "")
+    return named or ending or _BY_PROGRAM.get(re.sub(r"(?<![-.\d])[-.\d]+$", "", program_of(text)), "")
 
 
 def of_file(path: str) -> Optional[Language]:
