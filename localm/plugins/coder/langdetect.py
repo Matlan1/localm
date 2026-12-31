@@ -687,6 +687,11 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     return tuple(found)
 
 
+def languages_by_files(root: Path) -> tuple[ProjectLanguage, ...]:
+    """:func:`detect_languages`, or, where the build files in *root* name no language, the languages of its source files."""
+    return detect_languages(root) or _of_loose_files(root)
+
+
 # A cached detection is used while the folder's build files are unchanged, for
 # at most this many seconds (source files and nested project files are not in
 # the cache key).

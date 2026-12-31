@@ -214,7 +214,12 @@ _PY = {"pyproject.toml": "[tool.pytest.ini_options]\n", "a.py": "", "tests/test_
 _CC = {"CMakeLists.txt": "", "build/CMakeCache.txt": "CMAKE_HOME_DIRECTORY:INTERNAL=ROOT\n", "a.c": "", "b.c": ""}
 
 
+_DJANGO = {"manage.py": "", "requirements.txt": "", "app/tests.py": "", "spec/x_spec.rb": _SPEC}
+
+
 @pytest.mark.parametrize("files, kind", [
+    (_DJANGO, "python"), ({**_DJANGO, "Gemfile": ""}, "python"), ({"Makefile": "all:\n", "a.c": "", "b.c": "", "test/test_x.rb": _MINI}, "none"),
+    ({"Makefile": "all:\n", "lib/a.rb": "", "test/test_x.rb": _MINI}, "minitest"), ({"a.go": "", "b.go": "", "Gemfile": "", "spec/x_spec.rb": _SPEC}, "rspec"),
     ({**_PY, "spec/x_spec.rb": _SPEC}, "python"), ({**_PY, "composer.json": '{"scripts": {"test": "x"}}'}, "python"), ({**_PY, **_UNIT}, "phpunit"),
     ({**_CC, "test/test_gen.rb": _MINI}, "ctest"), ({"Makefile": "test:\n", "a.c": "", "spec/a_spec.rb": _SPEC}, "make"),
     ({**_GEM, "Makefile": "test:\n"}, "rspec"), ({**_PEST, "package.json": "{}", "a.tsx": "", "b.tsx": "", "c.tsx": "", "d.ts": "", "e.ts": "", "f.ts": "", "g.ts": ""}, "pest")])
@@ -223,6 +228,17 @@ def test_a_stray_folder_of_ruby_takes_no_tests_away(project, monkeypatch, files,
     root = project.put({name: text.replace("ROOT", project.root.as_posix()) for name, text in files.items()})
     found, value = shell._detect_test(root)
     assert (value.runner if found == "plan" else found) == kind
+
+
+def test_pest_that_is_missing_beside_much_javascript_is_told(project):
+    root = project.put({**{k: v for k, v in _PEST.items() if "vendor" not in k}, "package.json": "{}", **{f"{name}.tsx": "" for name in "abcdefg"}})
+    assert shell._detect_test(root) == ("blocked", "Pest is not installed in this project (composer install does it).")
+
+
+def test_the_reason_of_the_projects_own_tool_is_told(project, monkeypatch):
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: None)
+    root = project.put({"CMakeLists.txt": "", "a.c": "", "b.c": "", "test/test_x.rb": _MINI, "Gemfile": ""})
+    assert shell._detect_test(root)[0] == "blocked" and "CMake is not installed" in shell._detect_test(root)[1]
 
 
 # --- what a run leaves behind -----------------------------------------------
