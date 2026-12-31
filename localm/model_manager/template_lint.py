@@ -590,44 +590,47 @@ def lint_into(report: ScanReport, source: str, where: str,
     return used
 
 
-def _names_into(report: ScanReport, source: str, where: str, steps_max: int) -> int:
+def _names_into(report: ScanReport, source: str, where: str, budget) -> None:
     """Read the names the chat template *source* (named *where*) looks up: adds the finding of
-    ``_GADGET_MESSAGE`` for an internal one, or an ``incomplete`` note when they cannot be read within
-    *steps_max* steps. A template with that finding already, or longer than ``LINT_MAX_CHARS``, is not
-    read. Returns the steps used."""
+    ``_GADGET_MESSAGE`` for an internal one, or an ``incomplete`` note when they cannot be read with
+    what is left of *budget* (a ``template_names.Budget``). A template with that finding already, or
+    longer than ``LINT_MAX_CHARS``, is not read."""
     message = f"{where}: {_GADGET_MESSAGE}"
     if len(source) > LINT_MAX_CHARS or any(f.message == message for f in report.findings):
-        return 0
+        return
     from . import template_names
     try:
-        line, steps = template_names.internal_lookup(source, steps_max)
+        line = template_names.internal_lookup(source, budget)
     except template_names.TooMuch:
         report.linted.discard(where)
         report.incomplete.append(_partly_checked(where))
-        return steps_max
+        return
     except Exception as exc:  # noqa: BLE001 - whatever keeps a template from being read is an open check.
         report.linted.discard(where)
-        report.incomplete.append(f"{where} could not be checked ({type(exc).__name__})")
-        return 0
+        missing = exc.name if isinstance(exc, ImportError) else None
+        report.incomplete.append(f"{where} could not be checked ({missing or type(exc).__name__})")
+        return
     if line is not None:
         text = re.split(r"\r\n|\r|\n", source)[line - 1]
         report.findings.append(Finding("template-python-gadget", SEVERITY_HIGH, message, evidence_excerpt(text)))
-    return steps
 
 
 def lint_all_into(report: ScanReport, templates: Iterable[tuple[str, str]]) -> int:
     """Lint the ``(where, source)`` chat templates of one model into *report*:
     the first ``LINT_MAX_TEMPLATES``, sharing ``LINT_TOTAL_CHARS`` normalized
     characters (``lint_into``) and ``LINT_TOTAL_STEPS`` steps (``_names_into``).
-    Templates past the first two bounds are counted, not read, and reported in an ``incomplete`` note. Returns the count linted."""
-    linted = skipped = used = steps = 0
+    Templates past the first two bounds are counted, not read, and reported in an
+    ``incomplete`` note. Returns the count linted."""
+    from .template_names import Budget
+    linted = skipped = used = 0
+    budget = Budget(LINT_TOTAL_STEPS)
     for where, source in templates:
         if linted >= LINT_MAX_TEMPLATES or used >= LINT_TOTAL_CHARS:
             skipped += 1
             continue
         linted += 1
         used += lint_into(report, source, where, LINT_TOTAL_CHARS - used)
-        steps += _names_into(report, source, where, LINT_TOTAL_STEPS - steps)
+        _names_into(report, source, where, budget)
     if skipped:
         report.incomplete.append(
             f"{skipped} more chat template(s) were not checked: at most "

@@ -21,8 +21,10 @@ from .template_lint import _PYTHON_NAMES
 # Python's names but for the comparisons (``__lt__``, ``__ne__``), and those of frames and of Jinja.
 _INTERNAL = frozenset(name for name in _PYTHON_NAMES if len(name) > 6) | frozenset(
     "gi_frame gi_code gi_yieldfrom cr_frame cr_code cr_await cr_origin ag_frame ag_code ag_await f_back f_builtins "
-    "f_code f_globals f_locals tb_frame tb_next _TemplateReference__context _Namespace__attrs _context "
-    "_environment _func _fail_with_undefined_error".split())
+    "f_code f_globals f_locals tb_frame tb_next _TemplateReference__context _Namespace__attrs "
+    "_context _environment _func _fail_with_undefined_error".split())
+# Those that only a macro or a block has.
+_OF_MACROS = frozenset("_context _environment _func _fail_with_undefined_error".split())
 # Where one can stand in a longer text.
 _NAME_RE = re.compile(r"__[A-Za-z]\w*?__|(?<![A-Za-z0-9])(?:(?:gi|cr|ag|tb|f)_[a-z]+|_[A-Zcef]\w+)")
 _PIECES = frozenset(name[i:j] for name in _INTERNAL for i in range(len(name)) for j in range(i + 1, len(name) + 1))
@@ -69,6 +71,19 @@ class TooMuch(Exception):
     """Reading the template takes more steps than allowed."""
 
 
+class Budget:
+    """The steps that are left for reading the templates of one model."""
+
+    def __init__(self, steps: int) -> None:
+        self.left = steps
+
+    def take(self, steps: int) -> None:
+        """Use *steps*. Raises :class:`TooMuch` when fewer are left."""
+        self.left = max(self.left - steps, -1)
+        if self.left < 0:
+            raise TooMuch
+
+
 class _Found(Exception):
     """Ends the reading at the first internal lookup."""
 
@@ -80,11 +95,10 @@ def _is_text(way) -> bool:
 class _Reader:
     """Collects the texts of one parsed template until nothing new comes."""
 
-    def __init__(self, nodes, tree, steps_max: int) -> None:
-        self.n, self.tree, self.steps_max = nodes, tree, steps_max
+    def __init__(self, nodes, tree, budget: Budget) -> None:
+        self.n, self.tree, self.budget = nodes, tree, budget
         self.known: dict = {}
         self.refs: dict = {}
-        self.steps = 0
         self.line = 1
         self.changed = False
 
@@ -104,10 +118,8 @@ class _Reader:
 
     def _all(self, *values: frozenset) -> frozenset:
         """Everything the *values* can be, within the bounds."""
+        self.budget.take(sum(map(len, values)) // 4 + 1)
         texts = _NONE.union(*values)
-        self.steps += len(texts) // 4 + 1
-        if self.steps > self.steps_max:
-            raise TooMuch
         if len(texts) > _TEXTS_MAX:
             texts = frozenset(t for t in texts if not _is_text(t) or t in _PIECES or "__" in t)
             if len(texts) > 2 * _TEXTS_MAX:
@@ -117,12 +129,13 @@ class _Reader:
 
     def _made(self, make: Callable, *values: frozenset) -> frozenset:
         """What *make* gives for every combination of *values*, and each whole internal name in them."""
-        out: set = {name for v in values for t in v if _is_text(t) and "_" in t for name in _NAME_RE.findall(t) if name in _INTERNAL}
+        out: set = {name for v in values for t in v if _is_text(t) and "_" in t for name in _NAME_RE.findall(t)
+                    if name in _INTERNAL and (name[:2] == "__" or " " not in t)}
         ways = [[t for t in v if t is None or _is_text(t) or isinstance(t, int)] for v in values]
         count = 1
         for v in ways:
             count *= len(v)
-        self.steps += 2 * count if count <= _WAYS_MAX else 0
+        self.budget.take(sum(map(len, values)) // 4 + (2 * count if count <= _WAYS_MAX else 0))
         for way in itertools.product(*ways) if count <= _WAYS_MAX else ():
             try:
                 made = make(*way)
@@ -152,8 +165,10 @@ class _Reader:
             self.known[key] = self._all(old, texts)
             self.changed = self.changed or self.known[key] != old
 
-    def _judge(self, node, texts: frozenset) -> None:
-        if any(isinstance(t, str) and t.strip() in _INTERNAL for t in texts):
+    def _judge(self, node, texts: frozenset, base: frozenset) -> None:
+        """Ends the reading when one of *texts* is an internal name of what *base* can be."""
+        names = _INTERNAL if any(type(t) is tuple for t in base) else _INTERNAL - _OF_MACROS
+        if any(isinstance(t, str) and t.strip() in names for t in texts):
             self.line = node.lineno
             raise _Found
 
@@ -179,7 +194,11 @@ class _Reader:
         self.refs[name] = (node, params)
         return frozenset([name])
 
-    def _print(self, body, before: Optional[frozenset] = _EMPTY) -> Optional[frozenset]:
+    def _printed(self, body) -> frozenset:
+        """What the statements *body* can print."""
+        return self._print(body, _EMPTY) or _NONE
+
+    def _print(self, body, before: Optional[frozenset]) -> Optional[frozenset]:
         """Reads the statements *body*; what they can have printed after *before*, None when nobody asks."""
         n = self.n
         for s in body:
@@ -190,7 +209,7 @@ class _Reader:
             elif kind is n.Assign:
                 self._assign(s.target, self._value(s.node))
             elif kind in (n.AssignBlock, n.FilterBlock):
-                texts = self._print(s.body)
+                texts = self._printed(s.body)
                 if s.filter is not None:
                     texts = self._filter(s.filter, texts)
                 if kind is n.AssignBlock:
@@ -222,7 +241,7 @@ class _Reader:
                     self._assign(param, self._value(default))
                 called = self._name(s.name) if kind is n.Macro else "caller" if kind is n.CallBlock else (".", s.name)
                 self._put(called, self._ref(s, params))
-                texts = self._print(s.body)
+                texts = self._printed(s.body)
                 self._put(("()", id(s)), texts)
                 if kind is not n.Macro:
                     before = self._joined(before, texts if kind is n.Block else self._value(s.call))
@@ -246,13 +265,13 @@ class _Reader:
 
     @staticmethod
     def _cut(texts: frozenset) -> frozenset:
-        """Those of *texts* that are followed when a piece is cut out. A list counts as its texts, so its
-        entries cannot be told from the characters of one."""
+        """Those of *texts* that are followed when a piece is cut out: short ones and those that hold or
+        are a piece of an internal name."""
         return frozenset(t for t in texts if _is_text(t) and "_" in t and (len(t) < 5 or "__" in t or t in _PIECES))
 
     def _value(self, e) -> frozenset:
         """The texts and numbers *e* can be or hold."""
-        self.steps += 1
+        self.budget.take(1)
         n, kind = self.n, type(e)
         if kind in (n.Const, n.TemplateData):
             value = e.value if kind is n.Const else e.data
@@ -292,10 +311,10 @@ class _Reader:
 
     def _look(self, e, base: frozenset, key: frozenset) -> frozenset:
         """What the lookup of *key* on *base* can give."""
-        self._judge(e, key)
+        self._judge(e, key, base)
         if "format" in key or "format_map" in key:
             self._judge(e, frozenset(f for t in base if _is_text(t)
-                                     for place in _OPEN_RE.findall(t) for f in _FIELD_RE.findall(place)))
+                                     for place in _OPEN_RE.findall(t) for f in _FIELD_RE.findall(place)), base)
         numbers = frozenset(k for k in key if isinstance(k, int))
         return self._all(base, self.known.get("held", _NONE), *(self.known.get((".", k), _NONE) for k in key),
                          self._made(lambda t, i: t[i], self._cut(base), numbers))
@@ -313,7 +332,8 @@ class _Reader:
         value = start if e.node is None else self._filter(e.node, start) if isinstance(e.node, self.n.Filter) else self._value(e.node)
         args, _, everything = self._arguments(e)
         if e.name in _BY_ATTRIBUTE:
-            self._judge(e, frozenset(p for t in everything if isinstance(t, str) for p in re.split("[.,]", t)))
+            named = args[0] if e.name in ("selectattr", "rejectattr") and args else everything
+            self._judge(e, frozenset(p for t in named if isinstance(t, str) for p in re.split("[.,]", t)), value)
         if e.name == "map" and args:
             return self._all(value, *(self._changed(name, value, args[1:], everything) for name in args[0] if _is_text(name)))
         return self._changed(e.name, value, args, everything)
@@ -354,6 +374,7 @@ class _Reader:
         out = [everything]
         for text in what:
             if text in self.refs:
+                self.budget.take(20 + len(everything))
                 node, params = self.refs[text]
                 for i, param in enumerate(params):
                     given = args[i] if i < len(args) else named.get(getattr(param, "name", ""), _NONE)
@@ -421,11 +442,10 @@ def _environment():
     return Environment(extensions=[loopcontrols, do, Generation], autoescape=True), nodes
 
 
-def internal_lookup(source: str, steps_max: int) -> tuple[Optional[int], int]:
-    """``(line, steps)``: the line of a lookup in the chat template *source* that can reach an internal
-    of Python or Jinja, None without one, and the steps the reading took. Raises :class:`TooMuch` past
-    *steps_max* steps, ImportError without jinja2, and jinja2's TemplateSyntaxError, ValueError,
-    RecursionError or MemoryError for a template that cannot be read."""
+def internal_lookup(source: str, budget: Budget) -> Optional[int]:
+    """The line of a lookup in the chat template *source* that can reach an internal of Python or
+    Jinja, None without one. Uses steps of *budget*, also when it raises: :class:`TooMuch` when none
+    are left, ImportError without jinja2, and jinja2's TemplateSyntaxError, ValueError, RecursionError
+    or MemoryError for a template that cannot be read."""
     env, nodes = _environment()
-    reader = _Reader(nodes, env.parse(source), steps_max)
-    return reader.read(), reader.steps
+    return _Reader(nodes, env.parse(source), budget).read()
