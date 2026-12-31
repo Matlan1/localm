@@ -9,18 +9,15 @@ from __future__ import annotations
 
 import re
 
-from localm.textlang import SMALL_WORDS, foreign_language, telling_words, without_accents
+from localm.textlang import SMALL_WORDS, without_accents
 
 from .clauses import _PERSONS
-from .wordings import words_of
+from .wordings import language, words_of
 
-#: Words that may be missing or added without a change.
-_FILLERS = frozenset(
-    "is are am currently now also really that who which "
-    "years year old jahre jahr alt ans an a\u00f1os a\u00f1o "
-    "ist sind bin derzeit aktuell jetzt auch "
-    "est sont actuellement maintenant aussi qui "
-    "es son actualmente ahora tambi\u00e9n que".split())
+#: Words that may be missing or added without a change, by language.
+_FILLERS = {"en": frozenset("currently now also".split()), "de": frozenset("derzeit aktuell jetzt auch".split()),
+            "fr": frozenset("actuellement maintenant aussi".split()), "es": frozenset("actualmente ahora tambi\u00e9n".split())}
+_YEARS_OLD = re.compile(r"(?<=\d) (?:years? old|jahre? alt|ans|a\u00f1os?)\b", re.IGNORECASE)
 #: Words that turn or bound what a sentence says.
 _TURNING = frozenset(
     "not no never none nothing nobody without neither nor longer cannot hardly barely rarely seldom stopped quit former "
@@ -33,7 +30,7 @@ _TURNING = frozenset(
 #: The second half of a German verb, which stands at the end ("h\u00f6rt ... auf").
 _VERB_ENDS = frozenset(
     "ab an auf aus bei durch ein fest fort her hin los mit nach nieder um vor weg weiter wieder zu zur\u00fcck zusammen".split())
-#: Before a German noun, which has a capital letter as well; a name has none of these.
+#: Before a German noun with a capital letter that is no name.
 _BEFORE_A_NOUN = frozenset(
     "der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner "
     "mein meine meinen meinem meiner sein seine seinen seinem seiner ihr ihre ihren ihrem ihrer zum zur im am beim vom".split())
@@ -45,7 +42,8 @@ _THE_USER = frozenset("i user users nutzer nutzers nutzerin benutzer benutzers b
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in words_of(_NEGATED.sub(" not", text)) if w not in _FILLERS]
+    fillers = _FILLERS[language(text)]
+    return [w for w in words_of(_YEARS_OLD.sub("", _NEGATED.sub(" not", text))) if w not in fillers]
 
 
 def _turning(words: list[str]) -> set[str]:
@@ -78,7 +76,7 @@ def says_more(stored: str, new: str) -> bool:
 def _names(text: str) -> set[str]:
     """The names in *text*, in lower case: its words with a capital letter, at the beginning of a
     sentence only one that is no small word, in German not one after an article or a possessive."""
-    german = foreign_language(telling_words(text)) == "de" or "nutzer" in text.lower()
+    german = language(text) == "de"
     out: set[str] = set()
     for m in _CAPITAL.finditer(text):
         word, left = m.group().lower(), text[:m.start()]

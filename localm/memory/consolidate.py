@@ -573,10 +573,10 @@ def run_consolidation(store: MemoryStore, session_text: str, complete: Complete,
                       embed_fn: Optional[EmbedFn] = None, surface: str = "chat",
                       max_candidates: int = MAX_CANDIDATES,
                       now: Optional[float] = None, again: bool = False,
-                      said_at: Optional[float] = None) -> dict:
+                      said: Optional[tuple[float, float]] = None) -> dict:
     """Extract facts from *session_text* and fold them into *store*.
 
-    *said_at* is the time (seconds since 1970) after which all of *session_text* was said, None
+    *said* is when the first and the last of *session_text* was said (seconds since 1970), None
     when that is not known; with *again* it is read once more. An earlier wording of a fact
     that comes again takes its place on top only when it was said after the fact changed.
 
@@ -600,14 +600,15 @@ def run_consolidation(store: MemoryStore, session_text: str, complete: Complete,
               "proposed": 0}
     try:
         return _consolidate(store, session_text, complete, embed_fn, surface,
-                            max_candidates, now, counts, again, said_at)
+                            max_candidates, now, counts, again, said)
     except _WritesForbidden:
         return {**dict.fromkeys(counts, 0), "status": "skipped", "reason": "privacy"}
 
 
 def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
                  embed_fn: Optional[EmbedFn], surface: str, max_candidates: int,
-                 now: Optional[float], counts: dict, again: bool, said_at: Optional[float]) -> dict:
+                 now: Optional[float], counts: dict, again: bool,
+                 said: Optional[tuple[float, float]]) -> dict:
     """run_consolidation once its result shape *counts* is made. Raises
     _WritesForbidden, with nothing written, when the mode forbids writes."""
     def require_writes() -> None:
@@ -659,7 +660,7 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
     try:
         working, steps = _decide_changeset(
             store, snapshot, candidates, gated, embed_fn=embed_fn, now=now,
-            require_writes=require_writes, again=again, said_at=said_at)
+            require_writes=require_writes, again=again, said=said)
     except ConsolidationModelError as e:
         return _model_failed(counts, e)
     require_writes()
@@ -717,7 +718,8 @@ class _Step(NamedTuple):
     """What was decided about one new sentence: ``"new"``, ``"same"`` (nothing to add),
     ``"changed"`` (it takes the place of what the fact *target* says) or ``"below"`` (it goes
     under its earlier wordings). *before* is what *target* said then, *id* the id the sentence
-    gets when it becomes a fact of its own, *sure* the model's confidence in this decision."""
+    gets when it becomes a fact of its own, *sure* the model's confidence in this decision, *said*
+    when the sentence was said, None when that is not known."""
 
     kind: str
     text: str
@@ -726,6 +728,7 @@ class _Step(NamedTuple):
     before: str = ""
     id: str = ""
     sure: float = 1.0
+    said: Optional[float] = None
 
 
 def _facts(records: list) -> list:
@@ -740,7 +743,7 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
     gone, long by now, split by "Both are true", or has no room) is a fact of its own."""
     target = next((r for r in records if r.id == step.target), None)
     if step.kind in ("changed", "below"):
-        if says_the_same(target.text if target else step.before, step.text):
+        if same_words(target.text if target else step.before, step.text):
             step = step._replace(kind="same")
         elif target is None or len(target.text) > SHORT_TEXT_LEN:
             pass
@@ -750,9 +753,8 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
             return "noop"
         elif not any(r is not target and r.meta.get(SPLIT) == target.meta[SPLIT] for r in records
                      if SPLIT in target.meta):
-            # The richer one of two sentences stays on top.
-            below = step.kind == "below" or says_more(target.text, step.text)
-            if (put_below if below else put_on_top)(target, step.text, now):
+            if (put_below(target, step.text, now) if step.kind == "below"
+                    else put_on_top(target, step.text, now, step.said)):
                 target.importance = min(SYNTH_IMP_CAP, max(target.importance, synth_importance(step.confidence)))
                 return "updated"
     if step.kind != "same":
@@ -772,7 +774,7 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
 def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                       complete: Complete, *, embed_fn: Optional[EmbedFn], now: float,
                       require_writes: Callable[[], None], again: bool = False,
-                      said_at: Optional[float] = None) -> tuple:
+                      said: Optional[tuple[float, float]] = None) -> tuple:
     """The DECIDE half of run_consolidation, run OFF the namespace lock against
     *snapshot* (= a lock-snapshot of store.all()). Holds NO lock and makes NO store
     write; only reads store._vectors (via semantic_nearest) and changes copies of the
@@ -795,9 +797,9 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             continue                              # idempotency within a run
         processed.add(key)
         require_writes()
-        kind, target, sure = _judge(store, _facts(working), text, complete, embed_fn, again, said_at)
+        kind, target, sure = _judge(store, _facts(working), text, complete, embed_fn, again, said)
         step = _Step(kind, text, cand["confidence"], target.id if target else "", target.text if target else "",
-                     _new_id(), sure)
+                     _new_id(), sure, said[1] if said and not again else None)
         if not log_content("memory consolidation: decision for %r -> %s", text, kind):
             logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), kind)
         steps.append(step)
@@ -806,7 +808,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
 
 
 def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed_fn: Optional[EmbedFn],
-           again: bool, said_at: Optional[float]) -> tuple:
+           again: bool, said: Optional[tuple[float, float]]) -> tuple:
     """``(kind, target, sure)`` of the ``_Step`` for the new sentence *text*: by its words when they
     stand in one of *facts* already, now or as an earlier wording, else by the model."""
     known = next((r for r in facts if same_words(text, r.text)), None)
@@ -815,7 +817,7 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
     known = next((r for r in facts if any(same_words(text, w.text) for w in earlier(r))), None)
     if known is not None:
         since = known.updated if known.source in TRUSTED_SOURCES else known.created
-        return "changed" if said_at is not None and not again and said_at > since else "same", known, 1.0
+        return "changed" if said and not again and said[0] > since else "same", known, 1.0
 
     idx, ratio = _nearest(text, facts)
     matched = facts[idx] if idx >= 0 and ratio >= MATCH_THRESHOLD else None
@@ -832,9 +834,11 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         if decision == "NO_OP":
             whole = (misses_nothing_telling(matched.text, text) if trusted
                      else any(says_the_same(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))))
-            return "same" if whole else "changed", matched, sure
+            return "same" if whole else "below" if says_more(matched.text, text) else "changed", matched, sure
         if decision != "ADD" and sure >= (SUPERSEDE_MIN_CONF if trusted else UPDATE_MIN_CONF):
-            return "below" if again and earlier(matched) else "changed", matched, sure
+            # Read once more, nobody knows which of the two was said later.
+            below = again and (earlier(matched) or says_more(matched.text, text))
+            return "below" if below else "changed", matched, sure
 
     passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD)
     if (passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP"

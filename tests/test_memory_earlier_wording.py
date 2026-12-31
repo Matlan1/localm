@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from localm.memory import Match, MemoryRecord, MemoryStore, PendingCorrection, fit_facts, run_consolidation
 from localm.memory.store import N_MAX
 from localm.memory.wordings import EARLIER, MAX_CHARS, SPLIT, Wording, earlier, put_on_top
+from localm.memory.store import _CORRECTIONS_MAX
 from localm.plugins.builtin.memory import plug
 
 DAY = 86_400.0
@@ -71,10 +72,24 @@ def test_the_new_sentence_stands_on_top_and_the_old_one_below_it(home, decision)
     assert now.created >= before and now.last_used >= before
 
 
-@pytest.mark.parametrize("decision", ["UPDATE", "NO_OP"])
-def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home, decision):
+@pytest.mark.parametrize("old, new", [
+    ("User lives in Berlin", "User lives in LA"), ("User works for the EU", "User works for the UN"), ("User was a nurse", "User is a nurse"),
+    ("Der Nutzer war B\u00e4cker", "Der Nutzer ist B\u00e4cker"), ("User weighs 82.5 kg", "User weighs 82 kg"),
+    ("User pays 1,500 euros rent", "User pays 500 euros rent"), ("User has a cat", "User has a son"), ("User is in group B", "User is in group A"),
+    ("User's cat is called Max", "User is called Max"), ("User wants to be a pilot", "User is a pilot"), ("User has 2 cats and 3 dogs", "User has 2 dogs"),
+    ("User's son Mila is 7 and Tim is 8", "User's son Mila is 8"), ("User has a car", "User has an old car"),
+    ("L'utilisateur \u00e9tait boulanger", "L'utilisateur est boulanger"), ("El usuario era panadero", "El usuario es panadero"),
+    ("\u092e\u0947\u0930\u0940 \u092c\u0947\u091f\u0940 \u092e\u0940\u0930\u093e \u0939\u0948", "\u092e\u0947\u0930\u0940 \u092c\u0947\u091f\u0940 \u092e\u094b\u0930\u093e \u0939\u0948")])
+def test_when_the_model_says_changed_the_new_sentence_is_what_the_fact_says(home, old, new):
+    _add(home, old)
+    _learn(home, new, "UPDATE")
+    assert _held(home) in ({new: [old]}, {old: [], new: []})
+
+
+@pytest.mark.parametrize("decision, more", [("NO_OP", {}), ("UPDATE", {"again": True})])
+def test_a_poorer_sentence_does_not_take_the_place_of_a_richer_one(home, decision, more):
     _add(home, MILA)
-    _learn(home, "User has a daughter named Mila who is 7 years old.", decision)
+    _learn(home, "User has a daughter named Mila who is 7 years old.", decision, **more)
     assert _held(home) == {MILA: ["User has a daughter named Mila who is 7 years old."]}
 
 
@@ -130,12 +145,18 @@ def test_what_is_kept_fits_the_way_back(home):
 
 def test_said_anew_an_earlier_wording_goes_on_top_and_read_again_it_does_not(home):
     fact = _add(home, "User lives in Munich", "User lives in Berlin", created=5000.0)
-    _learn(home, "User lives in Berlin", said_at=None)
-    _learn(home, "User lives in Berlin", said_at=4000.0)
-    _learn(home, "User lives in Berlin", said_at=6000.0, again=True)
+    _learn(home, "User lives in Berlin", said=None)
+    _learn(home, "User lives in Berlin", said=(4000.0, 7000.0))
+    _learn(home, "User lives in Berlin", said=(6000.0, 6000.0), again=True)
     assert _held(home) == {"User lives in Munich": ["User lives in Berlin"]}
-    _learn(home, "User lives in Berlin", said_at=6000.0)
-    assert _held(home) == {"User lives in Berlin": ["User lives in Munich"]} and _open(home).get(fact.id)
+    _learn(home, "User lives in Berlin", said=(6000.0, 6000.0))
+    assert _held(home) == {"User lives in Berlin": ["User lives in Munich"]} and _open(home).get(fact.id).created == 6000.0
+
+
+def test_a_backlog_read_in_parts_ends_with_what_was_said_last(home):
+    for at, town in enumerate(("Berlin", "Munich", "Berlin"), 1):
+        _learn(home, f"User lives in {town}", said=(at * 1000.0, at * 1000.0 + 5))
+    assert _held(home) == {"User lives in Berlin": ["User lives in Munich"]}
 
 
 def test_read_again_another_sentence_goes_below_and_leaves_the_top(home):
@@ -192,6 +213,13 @@ def test_both_are_true_makes_two_facts_that_stay_two(home):
     assert len({r.meta[SPLIT] for r in _open(home).all()}) == 1
     _learn(home, "User does not like tea", "ADD")
     assert len(_held(home)) == 4                                   # none was dropped for its age
+
+
+def test_both_are_true_of_what_another_fact_says_already_makes_no_double(home):
+    fact, other = _add(home, "User lives in Munich", "User lives in Berlin"), _add(home, "User lives in Berlin.")
+    out = _route(plug.memory_both(fact.id, plug.MemoryBoth(text="User lives in Berlin"), None))
+    assert out["item"]["id"] == other.id and _held(home) == {"User lives in Munich": [], "User lives in Berlin.": []}
+    assert len({r.meta[SPLIT] for r in _open(home).all()}) == 1
 
 
 def test_when_only_one_of_the_two_is_left_it_changes_again(home):
@@ -252,6 +280,13 @@ def test_a_line_changed_in_the_edited_list_keeps_the_wordings(home):
     assert _held(home) == {"User lives in Munich, Schwabing": ["User lives in Berlin"], "User likes tea": []}
 
 
+def test_an_unrelated_new_line_in_the_edited_list_gets_no_history(home):
+    _add(home, "User lives in Munich", "User lives in Berlin")
+    base = _route(plug.memory_get())["text"]
+    _route(plug.memory_put(plug.MemoryUpdate(text="- I play the cello", base=base)))
+    assert _held(home) == {"I play the cello": []}
+
+
 def test_a_restored_fact_keeps_the_text_it_replaces(home):
     fact = _add(home, "I live in Berlin", source="user")
     store = _open(home)
@@ -304,7 +339,49 @@ def test_the_suggestion_for_a_fact_that_became_long_is_a_fact_of_its_own(home, l
     assert _held(home) == {long.strip(): [], "User lives in Munich": []}
 
 
+def test_the_suggestion_for_a_fact_in_the_archive_is_a_fact_of_its_own(home):
+    fact, card = _card(home)
+    _open(home).forget(fact.id)
+    store = _open(home)
+    store._save_corrections([card])
+    assert _route(plug.memory_correction_accept(card.id))["status"] == "added"
+    assert _held(home) == {"User lives in Munich": []}
+
+
+def test_a_suggestion_turned_down_for_a_long_fact_is_turned_down(home):
+    fact, card = _card(home)
+    _open(home).update(fact.id, text="I live in Vienna. " + "It has two rooms. " * 40)
+    assert _route(plug.memory_correction_reject(card.id))["status"] == "rejected"
+    assert len(_held(home)) == 1 and _open(home)._load_corrections() == []
+
+
+def test_a_suggestion_over_the_cap_is_a_fact_of_its_own(home, monkeypatch):
+    monkeypatch.setattr("localm.memory.store._CORRECTIONS_MAX", 2)
+    assert _CORRECTIONS_MAX > 2
+    _add(home, "I live in Berlin", source="user")
+    for town in ("Munich", "Ghent", "Graz"):
+        _learn(home, f"I live in {town}")
+    assert _held(home) == {"I live in Berlin": [], "I live in Munich": []}
+    assert [c.proposed_text for c in _open(home).corrections()] == ["I live in Ghent", "I live in Graz"]
+
+
 # ---- for the model ----------------------------------------------------------- #
+
+def test_earlier_wordings_push_no_present_fact_out_of_the_prompt():
+    past = [f"User baked bread with {n} grams of flour " + "x" * 180 for n in range(7)]
+    first = MemoryRecord(text="User bakes bread", meta={EARLIER: json.dumps([{"text": p} for p in past])})
+    facts = [first, *(MemoryRecord(text=f"User has fact {n} about bread " + "b" * 60) for n in range(4))]
+    for room in (1200, 2048, 6400):
+        assert len(fit_facts(facts, ["How much flour for the bread?"], room=room).sent) == 5, room
+
+
+def test_an_earlier_wording_does_not_make_present_facts_harder_to_find(home):
+    for n in range(6):
+        _add(home, f"User has hobby number {n}")
+    for n in range(4):
+        _add(home, f"User lives in town {n}", f"User lived in Berlin, street {n}")
+    _add(home, "User works in Berlin on Fridays")
+    assert "User works in Berlin on Fridays" in [r.text for r in _open(home).recall("What do I do in Berlin at weekends?")]
 
 def test_a_question_finds_the_fact_by_its_earlier_wording_and_the_model_gets_both(home):
     _add(home, SHORTER, MILA)
@@ -364,6 +441,11 @@ def test_wordings_that_cannot_be_read_are_shown_and_kept(home, damaged):
     assert _route(plug.memory_get())["items"][0]["earlier"] == [{"text": raw, "at": 0.0}]
     _learn(home, "User lives in Ghent")
     assert [w.text for w in earlier(_open(home).get(fact.id))] == ["User lives in Munich", raw]
+
+
+def test_a_date_that_is_no_number_does_not_stop_the_window(home):
+    _add(home, "User lives in Munich", meta={EARLIER: '[{"text":"User lives in Berlin","at":1e999}]'})
+    assert json.loads(json.dumps(_route(plug.memory_get())["items"], allow_nan=False))[0]["earlier"] == [{"text": "User lives in Berlin", "at": 0.0}]
 
 
 def test_another_key_neither_sees_nor_splits_the_fact(home, monkeypatch):

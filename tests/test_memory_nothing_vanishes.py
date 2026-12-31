@@ -14,30 +14,35 @@ import pytest
 from localm.memory import MemoryRecord, MemoryStore, consolidate, run_consolidation
 from localm.memory.wordings import earlier
 
-SENTENCES = [
-    "User lives in Berlin", "User lives in Munich", "User lives in Linz, Austria (moved from Graz last month).",
-    "User currently lives in Linz", "User no longer lives in Berlin",
-    "User has a daughter named Mila who is 7 and allergic to hazelnuts", "User has a daughter named Mila who is 7 years old.",
-    "User has a daughter named Mila who is 8", "Mila is not allergic to hazelnuts", "User's wife is a nurse", "User is a nurse",
-    "User is not a nurse", "Anna is Tarek's sister", "Tarek is Anna's sister", "User eats meat", "User no longer eats meat",
-    "User programs in C", "User programs in C++", "User keeps the freezer at -18 degrees", "User keeps the freezer at 18 degrees",
-    "User has 2 cats", "User has 3 cats and a dog named Rex", "User's workshop closes on Mondays", "User's workshop has 4 employees",
-    "Der Nutzer wohnt in Kiel", "Der Nutzer wohnt nicht in Kiel", "Der Nutzer arbeitet als Hebamme in Kiel.",
-    "Der Nutzer hört mit dem Rauchen auf", "Der Nutzer hört mit dem Rauchen nicht auf", "Der Nutzer hat einen Sohn namens Finn, 4 Jahre alt",
-    "L'utilisateur habite à Lyon", "L'utilisateur n'habite plus à Lyon", "L'utilisateur a 2 enfants, Zoé et Luc",
-    "El usuario vive en Sevilla", "El usuario ya no vive en Sevilla", "El usuario tiene un perro llamado Toby",
-]
+TOWNS = ["Berlin", "Munich", "Bern", "LA", "Linz, Austria", "Graz"]
+NAMES = ["Mila", "Tim", "Anna", "Tarek"]
+NUMBERS = ["7", "8", "82", "82.5", "1,500", "500", "-5", "5"]
+#: One of each is filled in at random, so that sentences about the same thing meet all the time.
+PATTERNS = {
+    "home": ["User lives in {town}", "User no longer lives in {town}", "User currently lives in {town}", "User works in {town}",
+             "User lived in {town} and lives in {town} now"],
+    "family": ["User has a daughter named {name} who is {n}", "User has a daughter named {name} who is {n} years old.",
+               "User has a daughter named {name} who is {n} and allergic to nuts", "{name} is not allergic to nuts",
+               "{name} is {name}'s sister", "{name} is allergic to nuts, {name} is not"],
+    "numbers": ["User weighs {n} kg", "User pays {n} euros rent", "User keeps the freezer at {n} degrees", "User does not pay {n} euros rent"],
+    "de": ["Der Nutzer wohnt in {town}", "Der Nutzer wohnt nicht mehr in {town}", "Der Nutzer hat einen Sohn namens {name}, {n} Jahre alt",
+           "Der Nutzer h\u00f6rt in {town} auf", "Der Nutzer h\u00f6rt in {town} nicht auf"],
+    "fr": ["L'utilisateur habite \u00e0 {town}", "L'utilisateur n'habite plus \u00e0 {town}", "L'utilisateur a {n} chats"],
+    "es": ["El usuario vive en {town}", "El usuario ya no vive en {town}", "El usuario tiene {n} perros"],
+}
 NOTS = {"not", "no", "longer", "nicht", "plus", "n"}
-#: German words with a capital letter that are no names.
-NOUNS = {"nutzer", "rauchen", "sohn"}
-VERDICTS = ["UPDATE", "DELETE", "NO_OP", "ADD", "MAYBE"]
+VERDICTS = ["UPDATE", "UPDATE", "DELETE", "NO_OP", "NO_OP", "ADD", "MAYBE"]
+
+
+def _sentence(dice: random.Random, topic: str) -> str:
+    return re.sub(r"\{(\w+)\}", lambda m: dice.choice({"town": TOWNS, "name": NAMES, "n": NUMBERS}[m[1]]), dice.choice(PATTERNS[topic]))
 
 
 def _telling(text: str) -> tuple[set, set]:
-    """The names, numbers and signs of *text*, and its words for "not"."""
-    words = re.findall(r"-?\w+[+]*", text)
-    names = {w.lower() for w in words[1:] if w[0].isupper()} | {w for w in words if w[0].isdigit() or w[0] == "-" or "+" in w}
-    return names - NOUNS, {w.lower() for w in words if w.lower() in NOTS}
+    """The names and numbers of *text*, and its words for "not"."""
+    words = re.findall(r"(?<!\w)-?\d+(?:[.,]\d+)*|\w+", text)
+    names = {w.lower() for w in words if w[0].isupper()} | {w for w in words if w[-1].isdigit()}
+    return names - {"user", "der", "nutzer", "sohn", "jahre", "l", "el"}, {w.lower() for w in words if w.lower() in NOTS}
 
 
 def _texts(store: MemoryStore) -> list[str]:
@@ -60,12 +65,17 @@ class _Run:
         self.apart: list[tuple[str, str]] = []
         self.now = 1_800_000_000.0
         self.acts = Counter() if acts is None else acts
+        self.topics = self.dice.sample(sorted(PATTERNS), 2)
+        self.taken: list[str] = []
+
+    def sentences(self, many: int) -> list[str]:
+        return list(dict.fromkeys(_sentence(self.dice, self.dice.choice(self.topics)) for _ in range(many)))
 
     def store(self) -> MemoryStore:
         return MemoryStore("owner", "chat", root=self.root)
 
     def _verdict(self) -> str:
-        if self.dice.random() < 0.3:
+        if self.dice.random() < 0.4:
             self._person()
         verdict, sure = self.dice.choice(VERDICTS), self.dice.choice([None, 0.4, 0.7, 0.95])
         self.log.append(f"    the model says {verdict} {sure}")
@@ -73,9 +83,9 @@ class _Run:
 
     def _person(self) -> None:
         store, act = self.store(), self.dice.choice(["delete", "edit", "both", "accept", "reject", "type"])
-        records = store.all()
+        records, before = store.all(), _texts(store)
         if act == "type":
-            text = self.dice.choice(SENTENCES)
+            text = self.sentences(1)[0]
             store.add(MemoryRecord(text=text, source="user", created=self.now, last_used=self.now))
         elif act in ("accept", "reject"):
             if not (cards := store.corrections()):
@@ -97,15 +107,18 @@ class _Run:
         self.acts[act] += 1
         self.log.append(f"    the person: {act} {text if act not in ('accept', 'reject') else ''}")
         texts = _texts(self.store())
+        # What the person took away: of the sentences learned so far, and of those of this pass.
+        self.taken += [t for t in before if t not in texts]
         self.learned = [s for s in self.learned if _stands(s, texts)]
         self.apart = [pair for pair in self.apart if set(pair) <= {r.text for r in self.store().all()}]
 
-    def read(self, sentences: list[str], *, again: bool = False, said_at=None) -> None:
+    def read(self, sentences: list[str], *, again: bool = False, said=None) -> None:
         self.log.append(f"  read{' once more' if again else ''}: {sentences}")
+        self.taken = []
         facts = json.dumps({"facts": [{"fact": s, "confidence": 0.9} for s in sentences]})
         run_consolidation(self.store(), "The conversation.", lambda p: self._verdict() if "CANDIDATE:" in p else facts,
-                          now=self.now, again=again, said_at=said_at)
-        self.learned += [s for s in sentences if s not in self.learned]
+                          now=self.now, again=again, said=said)
+        self.learned += [s for s in sentences if s not in self.learned and not _stands(s, self.taken)]
 
     def check(self) -> None:
         store = self.store()
@@ -114,7 +127,8 @@ class _Run:
         for sentence in self.learned:
             if sentence.casefold() in turned_down:
                 continue
-            assert _stands(sentence, texts), "\n".join([f"{sentence!r} is gone", *self.log, "left:", *texts])
+            assert _stands(sentence, texts), "\n".join(
+                [f"{sentence!r} is gone: {' / '.join(x.strip() for x in self.log[-9:])}", *self.log, "left:", *texts])
         for one, other in self.apart:
             for r in store.all():
                 said = [r.text, *(w.text for w in earlier(r))]
@@ -128,7 +142,7 @@ def _writes(monkeypatch):
 
 @pytest.mark.parametrize("block", range(6))
 def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypatch, block):
-    """10 memories of 14 passes each per block. Every kind of step has to come up in every block."""
+    """20 memories of 10 passes each per block. Every kind of step has to come up in every block."""
     steps: Counter = Counter()
     land = consolidate._land
 
@@ -139,23 +153,24 @@ def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypa
         return outcome
     monkeypatch.setattr(consolidate, "_land", counted)
     acts: Counter = Counter()
-    for seed in range(block * 10, block * 10 + 10):
+    for seed in range(block * 20, block * 20 + 20):
         run = _Run(seed, tmp_path / str(seed), acts)
-        for _ in range(14):
+        for _ in range(10):
             run.now += run.dice.choice([60, 86_400])
-            run.read(run.dice.sample(SENTENCES, run.dice.randint(1, 5)), again=run.dice.random() < 0.3,
-                     said_at=run.dice.choice([None, run.now]))
+            run._person()
+            run.read(run.sentences(run.dice.randint(1, 5)), again=run.dice.random() < 0.3,
+                     said=run.dice.choice([None, (run.now, run.now)]))
             run.check()
     assert {("new", "added"), ("same", "noop"), ("changed", "updated"), ("changed", "added"), ("changed", "card"),
-            ("below", "updated")} <= steps.keys(), steps
-    assert acts.keys() >= {"delete", "edit", "both", "accept", "reject", "type"}, acts
+            ("below", "updated"), ("changed", "noop")} <= steps.keys(), f"{steps}"
+    assert acts.keys() >= {"delete", "edit", "both", "accept", "reject", "type"}, f"{acts}"
 
 
 @pytest.mark.parametrize("seed", range(20))
 def test_the_same_conversation_read_again_changes_nothing(tmp_path, seed):
     run = _Run(seed, tmp_path)
     run._person = lambda: None
-    sentences = run.dice.sample(SENTENCES, 8)
+    sentences = run.sentences(8)
     run.read(sentences)
     before = [(r.text, earlier(r)) for r in run.store().all()]
     for _ in range(2):
@@ -170,8 +185,8 @@ def test_deleting_every_fact_leaves_no_word_of_them(tmp_path, seed):
     run._person = lambda: None
     for _ in range(5):
         run.now += 3600
-        run.read(run.dice.sample(SENTENCES, 5))
+        run.read(run.sentences(5))
     for r in run.store().all():
         run.store().delete(r.id)
     left = "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file())
-    assert not [w for w in ("Berlin", "Mila", "Kiel", "Lyon", "Sevilla", "Tarek", "nurse") if w in left], left
+    assert not [w for w in ("Berlin", "Munich", "Linz", "Graz", "Mila", "Anna", "Tarek", "82.5", "1,500", "rent") if w in left], left

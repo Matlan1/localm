@@ -59,7 +59,7 @@ Type `/memory` in the chat. A window shows each fact with a line below it: wheth
   it asks first.
 - **Delete** deletes at once, with its earlier wordings. **Undo** brings it back as it was, until you close the window.
 - **Earlier** in the line below a fact shows what it said before LocaLM learned something else, for example that you lived in Berlin.
-  The model gets both. If the earlier one still holds, press **Both are true**: it becomes a fact of its own. What you say later about
+  The model gets both when there is room. If the earlier one still holds, press **Both are true**: it becomes a fact of its own. What you say later about
   one of the two then stands beside them until you delete one.
 - In privacy mode you can only delete. The window asks first, because this cannot be undone.
 

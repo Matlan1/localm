@@ -256,9 +256,9 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     for nothing. A block has at most *small* characters or at most *room* bytes. Facts with a
     clear match grow in the larger room, all others share *small*; of long ones found by single
     words it is their text that has at most SMALL_CHARS together. A fact that does not fit
-    whole is given in passages; none ends the list. The earlier wordings of a fact that have
-    words of the message come with it, before other facts take the room; the others get what
-    is left of *small*."""
+    whole is given in passages; none ends the list. The earlier wording of a fact that has most
+    words of the message comes with it, before other facts take the room; the others with such
+    words come after the facts, and the rest gets what is left of *small*."""
     asked = [text[:_ASKED_CHARS] for text in asked]
     facts = [_Fact(r, (matches or {}).get(getattr(r, "id", None)) or Match(), asked, common)
              for r in records]
@@ -288,7 +288,7 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     for fact in _kept_before(facts, small):
         fact.grow(allowed(fact, facts, small), passages=False)
         if fact.line:
-            fact.add_past(fact.meant, in_block(fact))
+            fact.add_past(fact.meant[:1], in_block(fact))
     for fact in facts:
         if not fact.line:
             fits = allowed(fact, facts, small)

@@ -3248,7 +3248,7 @@
   "memory.window.showAll": "Mostrar todo",
   "memory.window.showLess": "Mostrar menos",
   "memory.window.earlier": "Antes",
-  "memory.window.bothTrue": "Las dos son ciertas",
+  "memory.window.bothTrue": "Los dos son ciertos",
   "memory.window.deleted": "Eliminado: {text}",
   "memory.window.undo": "Deshacer",
   "memory.window.deleteAsk": "¿Eliminar este recuerdo? En modo privado no se puede deshacer.",

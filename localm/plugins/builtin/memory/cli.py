@@ -421,8 +421,8 @@ def _resolve(correction_id: str, accept: bool) -> None:
     if done["status"] == "target_gone":
         _fail(f"Did not resolve {correction_id}: the fact it is about is no longer there.")
     if done["status"] == "added":
-        click.echo(f"Accepted {correction_id}. The fact it was about is a long text by now and stays; "
-                   "the suggestion was saved as a fact of its own.")
+        click.echo(f"Accepted {correction_id}: saved as a fact of its own, because the one it was about is a "
+                   "long text or in the archive by now.")
         return
     click.echo(("Accepted " if accept else "Rejected ") + correction_id + ".")
 

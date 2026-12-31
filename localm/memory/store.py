@@ -1042,20 +1042,26 @@ class MemoryStore:
 
     def split(self, mem_id: str, text: str) -> tuple[str, Optional[MemoryRecord]]:
         """Make the earlier wording *text* of the record *mem_id* a record of its own, right
-        after it; learning does not put the two together again (``wordings.SPLIT``). Returns
-        ``("split", the new record)``, ``("absent", None)`` when there is no such record or
-        wording, or ``("full", None)`` with nothing changed at N_MAX records."""
+        after it; learning does not put the two together again (``wordings.SPLIT``). A record
+        that says it already is taken for it. Returns ``("split", that record)``,
+        ``("absent", None)`` when there is no such record or wording, or ``("full", None)``
+        with nothing changed at N_MAX records."""
         with self._wlock('a split'):
             self._load()
             rec = self.get(mem_id)
             if rec is None or all(w.text != text for w in wordings.earlier(rec)):
                 return "absent", None
-            if len(self._records) >= N_MAX:
+            known = next((r for r in self._records if r is not rec and r.kind != "episodic"
+                          and wordings.same_words(r.text, text)), None)
+            if known is None and len(self._records) >= N_MAX:
                 return "full", None
             new = wordings.take_out(rec, text, time.time())
             if new is None:
                 return "absent", None
-            self._records.insert(self._records.index(rec) + 1, new)
+            if known is None:
+                self._records.insert(self._records.index(rec) + 1, new)
+            else:
+                known.meta[wordings.SPLIT], known.last_used, new = new.meta[wordings.SPLIT], new.last_used, known
             self._save()
             return "split", new
 
@@ -1519,9 +1525,8 @@ class MemoryStore:
         return words
 
     def _frequent(self) -> frozenset:
-        """The words that many of the short records have, in what they say or said before."""
-        return generic_tokens([self._held(r.text).union(*(self._held(w.text) for w in wordings.earlier(r)))
-                               for r in self._short()])
+        """The words that many of the short records have."""
+        return generic_tokens([self._held(r.text) for r in self._short()])
 
     def _eligible(self, query: str, embed_fn: Optional[EmbedFn]) -> list[str]:
         """ABSOLUTE relevance eligibility of each of ``_lines`` for the recall precision
@@ -1572,12 +1577,12 @@ class MemoryStore:
                                            telling[i]))
                     for i in range(len(lines))]
         # A LEXICAL HIT RAISES THE BAR FOR EVERYTHING ELSE. When the query shares a
-        # content word with some record, that word says what the query is about, so
+        # content word with what a record says now, that word says what the query is about, so
         # a cosine-only record riding in behind it must be strongly similar, not
         # merely over the floor. A cosine-only record is still eligible on a
         # strong paraphrase, so a semantic-only record can out-rank a
         # lexical-only one.
-        bar = REL_COS_COMPANION if any(lex_hits) else REL_COS_MIN
+        bar = REL_COS_COMPANION if any(lex_hits[:len(self._short())]) else REL_COS_MIN
         return ["meaning" if cos is not None and cos[i] >= bar else "word" if lex_hits[i] else ""
                 for i in range(len(lines))]
 
@@ -2006,7 +2011,7 @@ class MemoryStore:
             snapshot = MemoryRecord.from_dict(entry)
             live = self.get(mem_id)
             if live is None:
-                snapshot.last_used = time.time()  # or the next prune evicts it again
+                snapshot.last_used = time.time()  # prune evicts by the time of the last use
                 self._records.append(snapshot)    # EVICTED: re-add as a live record
                 record = live = snapshot
             else:
@@ -2236,7 +2241,7 @@ class MemoryStore:
         target/action/proposed text), so the same contradiction distilled run after
         run does not stack or re-nag. Newest are kept when the cap is exceeded.
         Returns the number newly recorded. Those that cannot be kept (their record is long,
-        or the sidecar cannot be read now) are added to *refused*, when given.
+        the sidecar cannot be read now, or they are over the cap) are added to *refused*, when given.
 
         Locked and re-read like the record methods so a proposal from a
         consolidation pass cannot clobber a concurrent accept/reject."""
@@ -2276,6 +2281,8 @@ class MemoryStore:
                 seen.add(key)
                 added += 1
             if added:
+                if refused is not None:
+                    refused += existing[:-_CORRECTIONS_MAX]
                 self._save_corrections(existing[-_CORRECTIONS_MAX:])
             return added
 
@@ -2371,7 +2378,8 @@ class MemoryStore:
         over MAX_TEXT_LEN raises FactTooLong and changes nothing. *base* is what the record
         said when the suggestion was shown (default: when it was made or last listed); when it
         says something else now, accepting changes nothing and the status is "changed". Accepted
-        for a record that is long by now, the sentence becomes a record of its own ("added")."""
+        for a record that is long or in the archive by now, the sentence becomes a record of its
+        own ("added")."""
         if embed_fn is not None:
             embed_fn = self.embed_ahead(
                 embed_fn, self._correction_texts(correction_id) if accept else [])
@@ -2396,12 +2404,15 @@ class MemoryStore:
             target = self.get(corr.target_id)
             outcome = "target_gone"
             shown = corr.target_text if base is None else base.strip()
-            if target is not None and len(target.text) > SHORT_TEXT_LEN:
+            long = target is not None and len(target.text) > SHORT_TEXT_LEN
+            if long:
                 target = None                     # a suggestion never replaces or deletes a long one
-                if accept and corr.proposed_text:
-                    self._add_apart(corr, now)
-                    self._save()
-                    outcome = "added"
+                outcome = outcome if accept else "rejected"
+            if target is None and accept and corr.proposed_text and (
+                    long or any(e.get("id") == corr.target_id for e in self._load_forgotten())):
+                self._add_apart(corr, now)
+                self._save()
+                outcome = "added"
             if target is not None and accept and shown and shown != target.text:
                 return {"status": "changed", "id": correction_id,
                         "target_id": corr.target_id, "action": corr.action}

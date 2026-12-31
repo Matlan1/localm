@@ -683,6 +683,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     snapshot and store.replace() would otherwise be discarded by replace()'s
     whole-namespace overwrite."""
     _require_writable()
+    from difflib import SequenceMatcher
     from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length, wordings
     facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
@@ -716,10 +717,11 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                 opened[f] -= opened[f] > 0
             gone = {_fact_key(f) for f, left in opened.items() if left}
             seen = {_fact_key(s.text) for s in slots if not isinstance(s, str)}
-            # One line gone and one new: the fact was edited and keeps its earlier wordings.
+            # One line gone and one like it new: the fact was edited and keeps its earlier wordings.
             typed = [s for s in slots if isinstance(s, str)]
             left_out = [r for r in free if _fact_key(r.text) in gone]
-            edited = left_out[0] if len(typed) == len(left_out) == 1 and wordings.earlier(left_out[0]) else None
+            edited = left_out[0] if (len(typed) == len(left_out) == 1 and wordings.earlier(left_out[0])
+                                     and SequenceMatcher(None, typed[0], left_out[0].text).ratio() > 0.6) else None
             records: list = []
             retexted: list = []
             for s in slots:
@@ -1716,7 +1718,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         logger.info("memory synthesis: analyzing session history (%d chars)...", len(sessions))
     res = run_consolidation(store, sessions, complete, embed_fn=embed_fn,
                             surface="chat", max_candidates=max_facts, again=again,
-                            said_at=min(times) / 1000 if times else None)
+                            said=(min(times) / 1000, max(times) / 1000) if times else None)
     new_facts = [r.text for r in store.all() if r.id not in before]
     # Episodic capture is per-session and watermarked: one episode per NEW session,
     # not one blob summary over all of them.

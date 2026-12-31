@@ -1661,7 +1661,8 @@ is refused (`403`).
 - For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
 - An item has `id`, `text`, `earlier`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. `earlier` lists what the fact said
-  before, the newest first, each with `text` and `at`, since when it was known (`0`: not known). A correction has `id`, `action`,
+  before, the newest first, each with `text` and `at`, since when it was known (`0`: not known). The `item` of `DELETE` is in the form
+  that `POST /back` takes, with these wordings in `meta`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own. `limit` is the number of characters
   a fact can have.

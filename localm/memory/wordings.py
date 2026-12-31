@@ -9,9 +9,12 @@ true" made out of one record have the same ``meta["split"]``."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from typing import Iterable, NamedTuple, Optional
+
+from localm.textlang import foreign_language, telling_words
 
 from .record import MemoryRecord, _new_id
 
@@ -30,17 +33,46 @@ class Wording(NamedTuple):
     source: str = ""
 
 
-#: Words that change nothing about what a fact says.
-_ARTICLES = frozenset("the a an der die das den dem ein eine einen einem einer le la les un une el los las una".split())
-_WORDS = re.compile(r"(?:(?<!\w)-(?=\d))?\w+[+#%]*|[^\w\s]")
+#: The articles of each language: they change nothing about what a fact says.
+_ARTICLES = {"en": frozenset("the a an".split()),
+             "de": frozenset("der die das den dem ein eine einen einem einer".split()),
+             "fr": frozenset("le la les un une".split()), "es": frozenset("el los la las un una".split())}
+_USER_IN = (("de", re.compile(r"\b(?:be)?nutzer", re.IGNORECASE)), ("fr", re.compile(r"\butilisat", re.IGNORECASE)),
+            ("es", re.compile(r"\busuari", re.IGNORECASE)), ("en", re.compile(r"\busers?\b", re.IGNORECASE)))
+
+
+def language(text: str) -> str:
+    """"de", "fr" or "es" when *text* calls the user so or has several small words of that
+    language, else "en"."""
+    return next((lang for lang, user in _USER_IN if user.search(text)), None) or foreign_language(telling_words(text)) or "en"
+
+
+def _in_a_word(ch: str) -> bool:
+    """Whether *ch* is a letter, a digit, an underscore or a sign written on a letter."""
+    return ch.isalnum() or ch == "_" or unicodedata.category(ch) in ("Mn", "Mc", "Cf")
 
 
 def words_of(text: str) -> list[str]:
-    """The words of *text* in lower case, without articles, each with the signs that belong to
-    it ("-5", "c++", "5%"), and its symbols such as "&" and "\u20ac". Other punctuation is left out."""
-    found = _WORDS.findall(text.lower())
-    return [w for w in found if w not in _ARTICLES
-            and (len(w) > 1 or w.isalnum() or w in "_#%&" or unicodedata.category(w) in ("Sc", "Sm", "So"))]
+    """The words of *text* in lower case, without the articles of its language, each with the
+    signs that belong to it ("-5", "c++", "5%"), numbers whole ("82.5"), and its symbols such as
+    "&" and "\u20ac". Other punctuation is left out."""
+    articles = _ARTICLES[language(text)]
+    text, out, at = unicodedata.normalize("NFC", text), [], 0
+    while at < len(text):
+        begin, ch = at, text[at]
+        minus = ch == "-" and text[at + 1:at + 2].isdigit() and not (at and _in_a_word(text[at - 1]))
+        at += 1
+        if minus or _in_a_word(ch):
+            while at < len(text) and (_in_a_word(text[at]) or text[at] in "+#%" or (
+                    text[at] in ".,:" and text[at - 1].isdigit() and text[at + 1:at + 2].isdigit())):
+                at += 1
+            word = text[begin:at]
+            # "LA" and "group A" are no articles.
+            if word.lower() not in articles or not (word.islower() or (begin == 0 and word.istitle())):
+                out.append(word.lower())
+        elif ch in "#%&" or unicodedata.category(ch) in ("Sc", "Sm", "So"):
+            out.append(ch)
+    return out
 
 
 def same_words(one: str, other: str) -> bool:
@@ -58,7 +90,7 @@ def earlier(record: MemoryRecord) -> list[Wording]:
     try:
         out = [Wording(e["text"], float(e.get("at") or 0.0), str(e.get("by") or "")) for e in json.loads(raw)]
         if all(isinstance(w.text, str) and w.text.strip() for w in out):
-            return out
+            return [w if math.isfinite(w.at) else w._replace(at=0.0) for w in out]
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
     return [Wording(raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False))]
@@ -90,13 +122,14 @@ def _top(record: MemoryRecord) -> Wording:
     return Wording(record.text, record.created, "" if record.source == "synth" else record.source)
 
 
-def put_on_top(record: MemoryRecord, text: str, now: float) -> bool:
-    """Let *record* say *text* from *now* on and keep what it said as its newest earlier
-    wording. False, with nothing changed, when there is no room for that."""
+def put_on_top(record: MemoryRecord, text: str, now: float, said: Optional[float] = None) -> bool:
+    """Let *record* say *text*, which was said at *said* (default: *now*), and keep what it said
+    as its newest earlier wording. False, with nothing changed, when there is no room for that."""
     if not _keep(record, [_top(record), *earlier(record)], text):
         return False
     record.text = text
-    record.created = record.updated = record.last_used = now
+    record.created = now if said is None else said
+    record.updated = record.last_used = now
     return True
 
 

@@ -95,6 +95,9 @@ def test_a_word_no_list_knows_never_makes_two_sentences_the_same(word, stored, n
     ("Ich wohne in Kiel", "Der Nutzer wohnt in Lübeck", False),
     ("Ich esse kein Fleisch", "Der Nutzer isst Fleisch", False),
     ("Ich liebe Lena", "Der Nutzer liebt Anna", False),
+    ("I weigh 82.5 kg", "User weighs 82 kg", False),
+    ("I live in Berlin", "User lives in LA", False),
+    ("I have two children: Lena and Tim", "User has two children: Mila and Tim", False),
     ("Ich habe einen Hund", "Der Nutzer hat einen Dackel", True),
     ("J'habite à Lyon", "L'utilisateur habite à Lyon", True),
     ("J'habite à Lyon", "L'utilisateur habite à Lille", False),
@@ -108,6 +111,9 @@ def test_numbers_names_and_nots_have_to_stand_in_a_typed_fact(stored, new, whole
     ("The user lives in Bern.", "User lives in Bern", True), ("User lives in Bern", "User lives in Berlin", False),
     ("User programs in C", "User programs in C++", False), ("at 5 degrees", "at -5 degrees", False),
     ("It costs 5 \u20ac", "It costs 5 $", False), ("3-5 people", "3 - 5 people", True), ("Anna loves Tom", "Tom loves Anna", False),
+    ("User lives in LA", "User lives in", False), ("Vitamin A", "Vitamin", False), ("User weighs 82.5 kg", "User weighs 82 5 kg", False),
+    ("The plants die", "The plants", False), ("Zoe\u0301 sings", "Zo\u00e9 sings", True), ("User has a son", "User has", False),
+    ("\u0e1b\u0e35", "\u0e1b\u0e39", False),
 ])
 def test_the_same_words(one, other, same):
     assert same_words(one, other) is same
