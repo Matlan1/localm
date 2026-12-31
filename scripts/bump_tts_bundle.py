@@ -69,6 +69,8 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 VENDOR_REL = "localm/plugins/builtin/tts/static/vendor"
@@ -436,7 +438,7 @@ def build_bundle(pins: Pins, workdir: Path) -> Built:
         "overrides": {"@huggingface/transformers": pins.transformers},
         "devDependencies": {"esbuild": pins.esbuild},
     }
-    (workdir / "package.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    save_text((workdir / "package.json"), json.dumps(manifest, indent=2), encoding="utf-8")
     (workdir / "entry.js").write_text(ENTRY, encoding="utf-8")
     _run([npm, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"],
          workdir, "npm install")

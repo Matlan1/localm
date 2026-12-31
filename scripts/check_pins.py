@@ -48,6 +48,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import ci_runner_files  # noqa: E402
+from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -1436,8 +1437,7 @@ def main(argv: list[str] | None = None) -> int:
     _write_summary("## Pin currency (all runtimes)\n\n" + table)
 
     if args.json:
-        Path(args.json).write_text(
-            json.dumps([asdict(r) for r in rows], indent=2), encoding="utf-8")
+        save_text(Path(args.json), json.dumps([asdict(r) for r in rows], indent=2), encoding="utf-8")
 
     return exit_code(rows) if args.gate else EXIT_OK
 

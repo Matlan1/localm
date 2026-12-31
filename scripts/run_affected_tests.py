@@ -85,6 +85,7 @@ if str(SCRIPTS) not in sys.path:
 import affected_tests  # noqa: E402
 import ci_runner_files  # noqa: E402
 import tests_since  # noqa: E402
+from save_whole import save_text  # noqa: E402
 
 NOTHING_AFFECTED = "tests/NO_TEST_FILE_IS_AFFECTED"
 WIDE_EXIT = 3
@@ -550,7 +551,7 @@ def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | 
     plan, 1 otherwise."""
     plan = make_plan(selection, extra, done, failed, red)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    save_text(path, json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     _publish(plan["summary"])
     run = selection.mode == "selected"
     shards = list(range(1, plan["count"] + 1))
@@ -581,11 +582,11 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
     passed = plan.get("done", {}).get(PLATFORMS[platform][0])
     if passed:
         skip = (out_dir / f"skip-{index}.json").resolve()
-        skip.write_text(json.dumps(passed), encoding="utf-8")
+        save_text(skip, json.dumps(passed), encoding="utf-8")
     options = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
     paths = plan["parts"][platform][index - 1]
     if not paths:
-        (out_dir / f"ids-{index}.json").write_text(json.dumps(
+        save_text((out_dir / f"ids-{index}.json"), json.dumps(
             {"index": index, "count": count, "all_total": 0, "selected": [], "passed_before": 0,
              "platform": platform, "files": []}), encoding="utf-8")
         _publish(f"### Affected tests, shard {index}/{count}\n\nNo test file of the plan is left for "

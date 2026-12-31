@@ -74,6 +74,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 _MODEL_REPO = "bartowski/SmolLM2-135M-Instruct-GGUF"
 _MODEL_FILE = "SmolLM2-135M-Instruct-Q4_K_M.gguf"
@@ -812,7 +814,7 @@ def _write_receipt(path: Path, summary: dict, backends: list[str], rc: int) -> N
         "lib_sha256": summary["lib_sha256"],
         "core_sha256": summary.get("core_sha256", {}),
     }
-    path.write_text(json.dumps(receipt, indent=2, default=str), encoding="utf-8")
+    save_text(path, json.dumps(receipt, indent=2, default=str), encoding="utf-8")
     print(f"receipt written: {path}")
 
 

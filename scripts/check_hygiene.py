@@ -108,6 +108,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -1889,8 +1891,7 @@ def _write_import_baseline() -> int:
         print("Import baseline NOT written.", file=sys.stderr)
         return 1
     data = {k: dict(sorted(counts[k].items())) for k in _IMPORT_BASELINE_KEYS}
-    (REPO / _IMPORT_BASELINE).write_text(
-        json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    save_text((REPO / _IMPORT_BASELINE), json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     total = {k: sum(v.values()) for k, v in data.items()}
     print(f"Wrote {_IMPORT_BASELINE}: {total}")
     return 0

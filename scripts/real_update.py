@@ -40,6 +40,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from save_whole import save_text  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
@@ -106,7 +108,7 @@ def sign(target: Path) -> str:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     key = Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    Path(f"{target}.sig").write_text(json.dumps({"format": "localm-update-sig/2", "signatures": [
+    save_text(Path(f"{target}.sig"), json.dumps({"format": "localm-update-sig/2", "signatures": [
         {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
     return public
 
@@ -240,7 +242,7 @@ class Install:
             raise Wrong(f"setup found a graphics card on this machine and installed PyTorch:\n{said[-6000:]}")
         config = self.home / "config.json"
         chosen = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
-        config.write_text(json.dumps({
+        save_text(config, json.dumps({
             **chosen, "mode": "full", "keep_diagnostics": True, "update_url": f"https://localhost:{UPDATES}",
             "bugreport_upload_url": ""}), encoding="utf-8")
         self.run(self.localm, "add", model)
