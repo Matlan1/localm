@@ -23,10 +23,10 @@ _PIECE = 65536
 
 # Grammar -> its package, and the function that returns it where that is not ``language``.
 _PACKAGES = {
-    "c": ("tree_sitter_c",), "cpp": ("tree_sitter_cpp",), "csharp": ("tree_sitter_c_sharp",),
+    "bash": ("tree_sitter_bash",), "c": ("tree_sitter_c",), "cpp": ("tree_sitter_cpp",), "csharp": ("tree_sitter_c_sharp",),
     "fsharp": ("tree_sitter_fsharp",), "fsharp_signature": ("tree_sitter_fsharp", "language_signature"),
     "go": ("tree_sitter_go",), "java": ("tree_sitter_java",), "javascript": ("tree_sitter_javascript",),
-    "kotlin": ("tree_sitter_kotlin",), "php": ("tree_sitter_php", "language_php"),
+    "kotlin": ("tree_sitter_kotlin",), "php": ("tree_sitter_php", "language_php"), "powershell": ("tree_sitter_powershell",),
     "python": ("tree_sitter_python",), "ruby": ("tree_sitter_ruby",), "rust": ("tree_sitter_rust",),
     "scala": ("tree_sitter_scala",), "swift": ("tree_sitter_swift",),
     "tsx": ("tree_sitter_typescript", "language_tsx"),

@@ -139,7 +139,7 @@ def test_a_utf8_bom_does_not_push_python_off_the_exact_parser():
 
 
 def test_a_bom_hides_no_declaration_on_line_one():
-    for suffix, text in ((".js", "function f()"), (".sh", "function f() {}")):
+    for suffix, text in ((".js", "function f()"), (".bats", "function f() {}")):
         out = outline_source("\ufefffunction f() {}\n", suffix)
         assert [(e.text, e.start) for e in out.entries] == [(text, 1)]
 
@@ -259,7 +259,7 @@ def test_prose_in_a_markdown_file_is_not_outlined():
 
 def test_long_line_is_not_scanned():
     src = "function a() {}\n" + "function b() {" + "x" * 1000 + "}\n"
-    texts = [e.text for e in outline_source(src, ".sh").entries]
+    texts = [e.text for e in outline_source(src, ".bats").entries]
     assert texts == ["function a() {}"]
     assert [e.text for e in outline_source(src, ".js").entries] == ["function a()", "function b()"], "the parser reads it"
 
@@ -277,7 +277,7 @@ def test_hostile_whitespace_lines_do_not_stall_any_language():
 
 def test_regex_end_line_is_before_the_next_sibling_and_skips_trailing_blanks():
     src = "function a() {\n  x;\n}\n\n\nfunction b() {\n  y;\n}\n"
-    for suffix, method in ((".sh", "regex"), (".js", "parsed")):
+    for suffix, method in ((".bats", "regex"), (".js", "parsed")):
         out = outline_source(src, suffix)
         assert out.method == method and [(e.start, e.end) for e in out.entries] == [(1, 3), (6, 8)]
 
@@ -352,8 +352,8 @@ def test_tool_reports_spans_and_the_ast_label(tmp_path):
 
 
 def test_tool_labels_regex_results_as_approximate(tmp_path):
-    (tmp_path / "a.sh").write_text("total() {\n  :\n}\n", encoding="utf-8")
-    r = tool_outline_file(tmp_path, "a.sh")
+    (tmp_path / "a.bats").write_text("total() {\n  :\n}\n", encoding="utf-8")
+    r = tool_outline_file(tmp_path, "a.bats")
     assert r.ok and "L1-3  total()" in r.output
     assert "approximate" in r.output and "because" not in r.output and 'method="ast"' not in r.output
 
@@ -421,8 +421,8 @@ def test_tool_output_cap_holds_for_a_very_long_path_and_the_regex_label(tmp_path
     for _ in range(5):
         deep = deep / ("d" * 24)
     deep.mkdir(parents=True)
-    (deep / "big.sh").write_text("".join(f"function f{i} {{\n}}\n" for i in range(500)), encoding="utf-8")
-    rel = deep.relative_to(tmp_path).as_posix() + "/big.sh"
+    (deep / "big.bats").write_text("".join(f"function f{i} {{\n}}\n" for i in range(500)), encoding="utf-8")
+    rel = deep.relative_to(tmp_path).as_posix() + "/big.bats"
     assert len(rel) > 125
     r = tool_outline_file(tmp_path, rel)
     assert r.ok and r.truncated is True and "approximate" in r.output

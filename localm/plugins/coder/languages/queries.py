@@ -17,7 +17,7 @@ class Queries:
     file may spell a name declared here (``uses.other_spellings``). *listed* is what only an outline
     names besides the definitions. *traits*: ``headed`` a function has a head and a body,
     ``announces`` a file holds only heads, ``selves`` a member is declared behind a name for its object (``this.total``),
-    ``modules`` a file is reached by its import, ``one_space`` a name stands for one thing in a namespace, ``bare`` a member
+    ``modules`` a file is reached by its import, ``sourced`` a file is taken in by running it, so what an edit left behind is not said, ``one_space`` a name stands for one thing in a namespace, ``bare`` a member
     needs no ``this``. *gives*: a pattern for how a file gives the name ``@`` where the grammar shows no declaration."""
     definitions: str
     values: str
@@ -101,6 +101,10 @@ _JS_GIVES = (r"\b(?:const|let|var)\s*[\[{](?:(?!\b(?:const|let|var)\s*[\[{])[^=]
 _TS_GIVES = _JS_GIVES + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"
 
 QUERIES = {
+    "bash": Queries(_named("function_definition"), """
+(program (variable_assignment name:(variable_name) @name) @t)
+(program (declaration_command (variable_assignment name:(variable_name) @name) @t))
+""", "(command name:(command_name (word) @f))", traits="sourced"),
     "c": Queries(_C + f"(declaration declarator:{_C_FUNCTION}) @t", _C_VALUES, "(call_expression function:(_) @f)", traits="headed one_space bare"),
     "cpp": Queries(_C + f"""
 (declaration type:(_) declarator:{_C_FUNCTION}) @t
@@ -177,6 +181,22 @@ QUERIES = {
 (binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
   right:(parenthesized_expression))
 """, also=("getter",), traits="one_space bare", gives=r"\b(?:val|var)\s+@\b|" + _HEAD_GIVES),
+    "powershell": Queries("""
+(function_statement (function_name) @name) @t
+(class_statement . (simple_name) @name) @t
+(enum_statement . (simple_name) @name) @t
+(class_method_definition (simple_name) @name) @t
+""", """
+(class_property_definition (variable) @name) @t
+(enum_member (simple_name) @name) @t
+((program (statement_list (pipeline (assignment_expression (left_assignment_expression) @name) @t)))
+  (#match? @name "^([^$=]*])?[$]([{][^}]*[}]|[A-Za-z0-9_:]+)$"))
+""", """
+(command (command_name) @f)
+(command (command_name_expr (command_name) @f))
+(command (command_name_expr (path_command_name (path_command_name_token) @f)))
+(invokation_expression (member_name (simple_name) @f))
+""", traits="sourced"),
     "php": Queries(_named(
         "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
         "function_definition", "method_declaration"), """

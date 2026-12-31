@@ -207,7 +207,7 @@ def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> Option
     ending, data, new = Path(path).suffix.lower(), before.encode("utf-8", "replace"), after.encode("utf-8", "replace")
     now = uses.declared(new, ending, late, _READ_S)
     had = uses.declared(data, ending, late, _READ_S)
-    if had is None or now is None or now[1] > had[1]:
+    if had is None or now is None or now[1] > had[1] or "sourced" in _of(path).traits:
         return None
     left = Counter(name for _owner, name, _head in had[0].elements())
     left.subtract(name for _owner, name, _head in now[0].elements())

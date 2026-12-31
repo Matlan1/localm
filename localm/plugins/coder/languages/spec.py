@@ -169,7 +169,7 @@ class Language:
 
     ``endings`` are lowercase. ``not_in`` maps a use (:data:`USES`) to the
     endings that use leaves out. ``grammars`` maps an ending to its tree-sitter
-    grammar where that is not ``grammar``; ``grammar_shown`` names each grammar
+    grammar where that is not ``grammar``, "" for an ending no grammar reads; ``grammar_shown`` names each grammar
     in a note, ``shown`` when absent. ``project_files`` make a folder a project
     of the language, ``helping_files`` only refine one, ``project_endings`` do
     the first by ending. ``part_with`` maps one of these to the folders of which one has to lie beside it before a folder below

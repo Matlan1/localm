@@ -24,6 +24,36 @@ from localm.plugins.coder.tools.outline import tool_outline_file
 
 # Ending -> a text, its outline, and its names in the project map.
 WRITTEN = {
+    ".sh": (
+        'rate=2\n'
+        'function total {\n'
+        '  echo $((rate * $1))\n'
+        '}\n'
+        'basket() {\n'
+        '  total 3\n'
+        '}\n',
+        [
+            'L2-4  function total',
+            'L5-7  basket()',
+        ],
+        "total basket"),
+    ".ps1": (
+        '$rate = 2\n'
+        'function total($count) {\n'
+        '  $rate * $count\n'
+        '}\n'
+        'class Cart {\n'
+        '  [int]$Count\n'
+        '  [int] Sum() { return total $this.Count }\n'
+        '}\n'
+        'enum Size { Small }\n',
+        [
+            'L2-4  function total($count)',
+            'L5-8  class Cart',
+            '  L7-7  [int] Sum() { return total $this.Count }',
+            'L9-9  enum Size { Small }',
+        ],
+        "Cart Size total Sum"),
     ".c": (
         '#include "cart.h"\n'
         '#define TWICE(x) (2 * (x))\n'
