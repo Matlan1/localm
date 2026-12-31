@@ -122,7 +122,7 @@ _CASES = {
     "phpcs": ({"phpcs.xml.dist": "", **_VENDOR}, "src/A.php", (2, "ROOT/src/A.php:4:13: error - Opening brace of a class must be on the line after the definition\n"), (0, ""),
               (3, "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid\n- On line 1, column 10: Premature end\n"), "src/A.php: error - Opening brace of a class", "ERROR: Ruleset ROOT/phpcs.xml.dist is not valid"),
     "pint": ({"pint.json": "{}", **_VENDOR}, "src/A.php", (1, "\n  \u2a2f\n\n  \u2500\u2500 PSR 12\n    FAIL   ....... 1 file, 1 style issue\n  \u2a2f src/A.php       class_definition, spaces_inside_parentheses  \n"),
-             (0, "\n  .\n\n  \u2500\u2500 PSR 12\n    PASS   ....... 1 file\n"), (1, "\n  !\n\n    FAIL   ....... 1 file, 1 error\n  ! src/A.php Parse error: syntax error, unexpected token\n"),
+             (0, "\n  .\n\n  \u2500\u2500 PSR 12\n    PASS   ....... 1 file\n"), (1, "\n  !\n\n    FAIL   ....... 1 file, 1 error\n  ! src/A.php" + " " * 300 + "Parse error: syntax error, unexpected token\n"),
              "src/A.php: class_definition, spaces_inside_parentheses", "Parse error: syntax error"),
     "rubocop": ({".rubocop.yml": ""}, "lib/a.rb", (1, "ROOT/lib/a.rb:3:5: W: [Correctable] Lint/UselessAssignment: Useless assignment to variable - `x`.\n== lib/a.rb ==\nW:  3:  5: [Correctable] Lint/UselessAssignment: Useless\n\n1 file inspected, 1 offense detected\n"),
                 (0, "\n1 file inspected, no offenses detected\n"), (2, "Error: unrecognized cop or department Style/NoSuchCop found in .rubocop.yml\n"),

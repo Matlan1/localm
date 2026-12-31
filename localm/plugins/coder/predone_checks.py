@@ -491,7 +491,7 @@ def _run(cwd: Path, linter: languages.Linter, argv: list[str], cancel, may_start
 
 def _why(text: str) -> str:
     """What the output *text* of a linter that named no problem says about itself, in one line."""
-    line = re.sub(r" {2,}", " ", telling_line(text))
+    line = telling_line(re.sub(r"(?<! ) {2,}", " ", text))
     return f"it would have to download something first ({line})" if NOT_FETCHED.search(text) else line
 
 
