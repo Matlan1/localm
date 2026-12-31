@@ -155,7 +155,8 @@ def test_learning_compares_no_german_fact_by_an_english_model(tmp_path):
         model = _Alike(english)
         store = _store(tmp_path / str(english), "de", model.embed)
         deferred = DeferredEmbed(lambda model=model: model.embed)
-        assert store.semantic_nearest("Ich bin nach M\u00fcnchen gezogen und wohne jetzt dort", store.all(), deferred)[0] == near
+        found = store.semantic_near("Ich bin nach M\u00fcnchen gezogen und wohne jetzt dort", store.all(), deferred)
+        assert (found[0][0] if found else -1) == near
 
 
 def test_which_models_understand_only_english():

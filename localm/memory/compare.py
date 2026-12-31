@@ -11,8 +11,9 @@ import re
 from os.path import commonprefix
 from typing import Optional
 
-from localm.textlang import SMALL_WORDS, without_accents
+from localm.textlang import SMALL_WORDS, one_in_other, without_accents
 
+from .alike import telling
 from .clauses import _PERSONS, STEM_CHARS, names_a_person
 from .wordings import language, words_of
 
@@ -37,11 +38,13 @@ _VERB_ENDS = frozenset(
 _BEFORE_A_NOUN = frozenset(
     "der die das den dem des ein eine einen einem einer eines kein keine keinen keinem keiner "
     "mein meine meinen meinem meiner sein seine seinen seinem seiner ihr ihre ihren ihrem ihrer zum zur im am beim vom".split())
-#: Numbers as words, by their first letters.
-_COUNTED = {word[:STEM_CHARS]: str(n) for n, words in enumerate(
+#: Numbers as words. Spanish "once" is left out: it is an English word, too.
+_COUNTED = {word: str(n) for n, words in enumerate(
     ("two zwei deux dos", "three drei trois tres", "four vier quatre cuatro", "five f\u00fcnf cinq cinco", "six sechs seis",
      "seven sieben sept siete", "eight acht huit ocho", "nine neun neuf nueve", "ten zehn dix diez",
-     "eleven elf onze once", "twelve zw\u00f6lf douze doce"), 2) for word in without_accents(words).split()}
+     "eleven elf onze", "twelve zw\u00f6lf douze doce"), 2) for word in without_accents(words).split()}
+#: What a name can end with beside its own form.
+_NAME_ENDINGS = frozenset(["", "s", "n", "e", "en", "es"])
 _NEGATED = re.compile(r"n['\u2019]t\b", re.IGNORECASE)
 _SENTENCE_ENDS = re.compile(r"(?<=[.!?;])\s+|\n")
 #: The person at the beginning of a fact ("The user", "User's") and of their own words ("I'm", "my").
@@ -52,6 +55,7 @@ _AS_THIRD = {"am": "is", "'m": "is", "\u2019m": "is", "have": "has", "'ve": "has
              "habe": "hat", "suis": "est", "ai": "a", "soy": "es", "tengo": "tiene"}
 #: What joins two sentences about one person.
 _AND = frozenset("and und et y e".split())
+_JOINED = re.compile(r",|\s(?:and|und|et|y|e)\s", re.IGNORECASE)
 #: What the first and the third person of a verb end with.
 _VERB_ENDINGS = frozenset(["", "s", "es", "e", "t", "o", "a"])
 
@@ -97,10 +101,10 @@ def stands_in(text: str, new: str) -> bool:
     return any(says_the_same(sentence, new) for sentence in _SENTENCE_ENDS.split(text))
 
 
-def joins_only(stored: list[str], new: str) -> bool:
-    """True when *new* joins with "and" what several sentences of *stored* say about the person
-    in the same words: "User lives in Bern and plays chess" beside "User lives in Bern" and
-    "User plays chess". One part that stands nowhere makes it False."""
+def joined_of(stored: list[str], new: str) -> list[int]:
+    """The places of the sentences of *stored* that *new* joins with "and", each about the person
+    and in the same words: "User lives in Bern and plays chess" beside "User lives in Bern" and
+    "User plays chess". [] when a part of it stands nowhere."""
     whose, words = _told(new)
     parts: list[list[str]] = [[]]
     for word in words:
@@ -109,9 +113,9 @@ def joins_only(stored: list[str], new: str) -> bool:
         else:
             parts[-1].append(word)
     if whose != "self" or len(parts) < 2:
-        return False
-    held = [said for who, said in map(_told, stored) if who == "self"]
-    return all(part in held for part in parts)
+        return []
+    held = [said if who == "self" else None for who, said in map(_told, stored)]
+    return [held.index(part) for part in parts] if all(part in held for part in parts) else []
 
 
 def says_it_too(stored: str, new: str) -> bool:
@@ -155,16 +159,56 @@ def _names(text: str, words: list[str]) -> list[str]:
         else person is None and not any(word in small for small in SMALL_WORDS.values()))]
 
 
+def _pieces(words: list[str]) -> list[str]:
+    """The numbers in *words*, those written out as digits, and the words, cut at other signs."""
+    return [_COUNTED.get(without_accents(piece.lower()), piece) for word in words for piece in re.findall(r"\d+(?:[.,]\d+)*|[^\W\d_]+", word)]
+
+
+def _begins(words: list[str]) -> set:
+    return {piece if piece[0].isdigit() else without_accents(piece.lower())[:STEM_CHARS] for piece in _pieces(words)}
+
+
+def _has_names(text: str, other: str) -> bool:
+    """Whether every number and name of *other* is in *text*, too: a name as it is, with an ending
+    or as a part of a longer one, or as a common word that begins with the same letters."""
+    held, asked = _told(text)[1], _told(other)[1]
+    known = [(without_accents(w.lower()), w in _names(text, held)) for w in held]
+    known = [(piece, name) for w, name in known for piece in _pieces([w])]
+    for name in _pieces([w for w in _names(other, asked)]):
+        plain = without_accents(name.lower())
+        if name.islower() and name not in asked or any(
+                plain == word or not name[0].isdigit() and (
+                    one_in_other(plain, word) or plain[:STEM_CHARS] == word[:STEM_CHARS] and (
+                        not named or word.removeprefix(plain) in _NAME_ENDINGS or plain.removeprefix(word) in _NAME_ENDINGS))
+                for word, named in known):
+            continue
+        return False
+    return True
+
+
 def another_thing(stored: str, new: str) -> bool:
-    """True when *new* has a number or a name that *stored* has nowhere, by its first letters,
-    and does not say all that *stored* says, or when it has none and only one of them is about
-    a person of the user's."""
-    def begins(words: list[str], every: bool) -> set:
-        pieces = [(piece, every or word.isalpha()) for word in words for piece in re.findall(r"\d+|[^\W\d_]+", word)]
-        return {_COUNTED.get(plain, plain) for piece, counts in pieces if counts or not piece.islower()
-                for plain in [piece if piece.isdigit() else without_accents(piece.lower())[:STEM_CHARS]]}
-    asked, held = _told(new)[1], begins(_told(stored)[1], True)
-    names = begins(_names(new, asked), False)
-    if names and not names <= held:
-        return not held <= begins(asked, True)
-    return not names and names_a_person(new) != names_a_person(stored)
+    """True when *new* has a number or a name that *stored* has nowhere and does not say all that
+    *stored* says, or when only one of them is about a person of the user's (``another_person``)."""
+    if _has_names(stored, new):
+        return another_person(stored, new)
+    return not (_begins(_told(stored)[1]) <= _begins(_told(new)[1]) and _has_names(new, stored))
+
+
+def another_person(stored: str, new: str) -> bool:
+    """True when only one of *stored* and *new* names a person of the user's ("wife"), and *new*
+    no name or number."""
+    return names_a_person(new) != names_a_person(stored) and not _names(new, _told(new)[1])
+
+
+def about_somebody_else(stored: str, new: str) -> bool:
+    """True when *new* names a person of the user's and *stored* does not."""
+    return names_a_person(new) and not names_a_person(stored)
+
+
+def says_something_else_too(stored: str, new: str) -> bool:
+    """True when *new* joins several sentences with "and" or a comma and one of them says all
+    the telling words of *stored*, with the same known words for "not"."""
+    whole, held = telling(stored), {w for w in _told(stored)[1] if w in _TURNING}
+    parts = [_words(part, language(new)) for part in _JOINED.split(new)]
+    return len(parts) > 1 and bool(whole) and any(
+        whole <= _begins(part) and held == {w for w in part if w in _TURNING} for part in parts)

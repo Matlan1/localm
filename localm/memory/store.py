@@ -1186,11 +1186,6 @@ class MemoryStore:
         for mem_id in ids:
             self._drop_vector(mem_id)
 
-    def semantic_nearest(self, text: str, records: list,
-                         embed_fn: Optional[EmbedFn]) -> tuple:
-        """The first of ``semantic_near``, or (-1, 0.0) when it is empty."""
-        return next(iter(self.semantic_near(text, records, embed_fn)), (-1, 0.0))
-
     def semantic_near(self, text: str, records: list, embed_fn: Optional[EmbedFn]) -> list[tuple]:
         """(index into *records*, cosine) of the records with a cosine over 0 to *text*, the most
         similar first; [] when no embedder, no stored vectors, or a dim mismatch. A record counts

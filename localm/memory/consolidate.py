@@ -42,8 +42,8 @@ from localm.textnorm import strip_think
 
 from .alike import MOST, by_words, of_a_kind
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
-from .compare import (another_thing, joins_only, misses_nothing_telling, says_it_too, says_more, says_the_same,
-                      stands_in)
+from .compare import (about_somebody_else, another_person, another_thing, joined_of, misses_nothing_telling, says_it_too, says_more,
+                      says_something_else_too, says_the_same, stands_in)
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import SYNTH_IMP_CAP, MemoryRecord, _new_id, synth_importance
@@ -775,10 +775,11 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                       said: Optional[tuple[float, float]] = None) -> tuple:
     """The DECIDE half of run_consolidation, run OFF the namespace lock against
     *snapshot* (= a lock-snapshot of store.all()). Holds NO lock and makes NO store
-    write; only reads store._vectors (via semantic_nearest) and changes copies of the
+    write; only reads store._vectors (via semantic_near) and changes copies of the
     snapshot. *require_writes* is called before each candidate.
 
-    Returns ``(working, steps)``: the steps for ``_land``, one per candidate, and the copies
+    Returns ``(working, steps)``: the steps for ``_land``, one per candidate (one per fact for a
+    sentence that joins stored ones), and the copies
     with these steps carried out. The caller carries them out again on a fresh reload under
     the lock, so a concurrent write during the lock-free decide window is not lost."""
     from localm.debuglog import log_content, logger
@@ -795,6 +796,10 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             continue                              # idempotency within a run
         processed.add(key)
         require_writes()
+        joined = joined_of([r.text for r in _facts(working)], text)
+        if joined:
+            steps += [_Step("same", text, cand["confidence"], _facts(working)[place].id) for place in joined]
+            continue
         kind, target = _judge(store, _facts(working), text, complete, embed_fn, again, said)
         step = _Step(kind, text, cand["confidence"], target.id if target else "", target.text if target else "",
                      _new_id(), said[1] if said and not again else None)
@@ -816,17 +821,19 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
     if known is not None:
         since = known.updated if known.source in TRUSTED_SOURCES else known.created
         return "changed" if said and not again and said[0] > since else "same", known
-    if joins_only([r.text for r in facts], text):
-        return "same", None
 
     shown = _alike(store, facts, text, embed_fn)
     answer, i = _compare(complete, [r.text for r, _close in shown], text) if shown else ("new", -1)
     matched, close = shown[i] if answer != "new" else (None, False)
     if matched is not None:
         trusted = matched.source in TRUSTED_SOURCES
+        if trusted and says_something_else_too(matched.text, text):
+            # What the person typed stands in it, and more: the rest is compared with the other facts.
+            return _judge(store, [r for r in facts if r is not matched], text, complete, embed_fn, again, said)
+        if answer == "changed" and about_somebody_else(matched.text, text):
+            return "new", None
         if answer == "changed":
-            # Read once more, nobody knows which of the two was said later: without a history
-            # both stand side by side.
+            # Read once more: below a fact with a history, beside one without.
             if not again or trusted:
                 return "changed", matched
             return ("below", matched) if earlier(matched) or says_more(matched.text, text) else ("new", None)
@@ -836,7 +843,7 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
             return "same", matched
         if says_more(matched.text, text):
             return "below", matched
-        if not close:
+        if not close or another_person(matched.text, text):
             return "new", None
         if trusted:
             return "below" if misses_nothing_telling(matched.text, text) else "changed", matched

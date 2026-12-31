@@ -184,7 +184,7 @@ def test_accept_update_applies_and_archives_old(tmp_path, allow_writes):
     assert fresh.all()[0].id == target.id
     assert fresh.all()[0].source == "user"
     # The vector tracks the NEW text (cosine to a Munich query is high).
-    idx, score = fresh.semantic_nearest("User moved to Munich", fresh.all(), _fake_embed)
+    idx, score = fresh.semantic_near("User moved to Munich", fresh.all(), _fake_embed)[0]
     assert idx == 0 and score > 0.9
 
 

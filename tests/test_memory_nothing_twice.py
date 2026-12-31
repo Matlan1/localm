@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 
 from localm.memory import MemoryRecord, MemoryStore, run_consolidation
 from localm.memory.alike import MOST
+from localm.memory.compare import another_thing
 from localm.memory.wordings import earlier
 
 
@@ -48,10 +50,10 @@ def _held(home) -> dict:
 
 @pytest.mark.parametrize("stored, new", [
     ("User lives in Berlin", "User moved to Munich"), ("User is a nurse", "User works as a pilot"), ("User's name is Rosa", "El usuario se llama Rosa"),
-    ("User's wife is called Anna", "User is divorced"), ("User is 41 years old", "User turned 42"), ("User eats meat every day", "User is off meat"),
+    ("User's wife is called Anna", "User is divorced"), ("Der Nutzer hei\u00dft Rosa", "Der Name des Nutzers ist Rosi"), ("User is 41 years old", "User turned 42"), ("User eats meat every day", "User is off meat"),
     ("Der Nutzer wohnt in Kiel", "Der Nutzer ist nach L\u00fcbeck gezogen"), ("Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren.", "Der Nutzer raucht nicht mehr."),
     ("Der Nutzer arbeitet als Hebamme", "Der Nutzer ist Pilot"), ("Der Nutzer ist verheiratet", "Der Nutzer hat eine Freundin"),
-    ("L'utilisateur habite \u00e0 Lyon", "L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille"), ("L'utilisateur a arr\u00eat\u00e9 l'alcool", "L'utilisateur ne boit plus d'alcool"),
+    ("L'utilisateur habite \u00e0 Lyon", "L'utilisateur a d\u00e9m\u00e9nag\u00e9 \u00e0 Lille"), ("L'utilisateur vit \u00e0 Metz", "L'utilisateur a emm\u00e9nag\u00e9 \u00e0 Lille"), ("L'utilisateur a arr\u00eat\u00e9 l'alcool", "L'utilisateur ne boit plus d'alcool"),
     ("L'utilisateur a 5 ans", "L'utilisateur a f\u00eat\u00e9 son anniversaire"), ("L'utilisateur est professeur", "L'utilisateur travaille dans une librairie"),
     ("El usuario vive en Sevilla", "El usuario se ha mudado a M\u00e1laga"), ("El usuario estudia alem\u00e1n", "El usuario ya no aprende alem\u00e1n"),
     ("El usuario es enfermera", "El usuario trabaja en una tienda"), ("El usuario tiene 38 a\u00f1os", "El usuario cumpli\u00f3 39 a\u00f1os")])
@@ -128,6 +130,35 @@ def test_a_sentence_that_joins_stored_ones_adds_nothing(home, stored, new):
     assert _learn(home, new) == [] and _held(home) == {text: [] for text in stored}
 
 
+def test_facts_said_again_in_one_sentence_count_as_used(home):
+    old = time.time() - 130 * 86_400
+    _add(home, "User lives in Bern", "User plays chess", importance=0.7, created=old, last_used=old)
+    _learn(home, "User lives in Bern and plays chess")
+    assert set(_held(home)) == {"User lives in Bern", "User plays chess"}
+
+
+@pytest.mark.parametrize("stored, new", [
+    ("User has a friend called Martin", "User has a friend called Martha"), ("User has a friend called Maria", "User has a friend called Marianne"),
+    ("User was born in 7 minutes", "User was born in September"), ("User once lived in Rome", "User lived 11 years in Rome"),
+    ("User uses Python 3.11", "User uses Python 11.3"), ("Martin plays chess with the user", "Martha plays chess with the user")])
+def test_names_and_numbers_that_only_begin_alike_are_others(stored, new):
+    assert another_thing(stored, new)
+
+
+@pytest.mark.parametrize("stored, new", [
+    ("Der Nutzer hat eine Laktoseintoleranz", "Der Nutzer vertr\u00e4gt keine Laktose"), ("Annas Hund bellt den Nutzer an", "Der Hund von Anna bellt den Nutzer an"),
+    ("Der Nutzer raucht nicht mehr", "Der Nutzer hat aufgeh\u00f6rt, Rauch zu konsumieren"), ("User has three cats", "User has 3 cats"),
+    ("Der Nutzer hat f\u00fcnf Katzen", "Der Nutzer hat 5 Katzen")])
+def test_another_form_of_a_name_or_number_is_the_same(stored, new):
+    assert not another_thing(stored, new)
+
+
+def test_a_sentence_about_the_person_does_not_stand_below_a_typed_one_about_somebody_else(home):
+    _add(home, "User's wife is a nurse", source="user")
+    _learn(home, "User is a nurse", {"number": 1, "answer": "same"})
+    assert _held(home) == {"User's wife is a nurse": [], "User is a nurse": []}
+
+
 @pytest.mark.parametrize("stored, new", [
     (("User likes tea",), "User likes tea and coffee"), (("User lives in Bern", "User's wife plays chess"), "User lives in Bern and plays chess"),
     (("User eats meat", "User drinks wine"), "User no longer eats meat and drinks wine")])
@@ -135,6 +166,40 @@ def test_a_sentence_with_a_part_that_stands_nowhere_is_kept(home, stored, new):
     _add(home, *stored)
     _learn(home, new, {"number": 0, "answer": "new"})
     assert set(_held(home)) == {*stored, new}
+
+
+@pytest.mark.parametrize("answer", ["same", "changed"])
+@pytest.mark.parametrize("typed, new", [
+    ("Ich arbeite als Hebamme in Kiel.", "Der Nutzer arbeitet als Hebamme in Kiel und trinkt keinen Kaffee, nur Tee."),
+    ("Wir haben einen Hund namens Rex.", "Der Nutzer hat eine Frau namens Anna und einen Hund namens Rex."),
+    ("I study Spanish in the evenings.", "User is a nurse who works in Bristol and studies Spanish in the evenings")])
+def test_what_a_sentence_says_besides_a_typed_fact_is_known_at_once(home, answer, typed, new):
+    _add(home, typed, source="user")
+    _learn(home, new, {"number": 1, "answer": answer})
+    assert _held(home) == {typed: [], new: []} and _open(home).corrections() == []
+
+
+def test_said_besides_a_typed_fact_twice_is_one_learned_fact(home):
+    typed, learned = "Ich arbeite als Hebamme in Kiel.", "Der Nutzer ist Hebamme in Kiel und trinkt nur Tee"
+    _add(home, typed, source="user")
+    _add(home, learned)
+    new = "Der Nutzer arbeitet als Hebamme in Kiel und trinkt keinen Kaffee, nur Tee."
+    _learn(home, new, lambda facts: json.dumps({"number": facts.index(typed if typed in facts else learned) + 1, "answer": "same"}))
+    assert _held(home) == {typed: [], new: [learned]}
+
+
+@pytest.mark.parametrize("typed, new", [("I live in Linz.", "User no longer lives in Linz, since May"), ("I like cats and dogs", "User likes cats, but not dogs"),
+                                        ("Mila is 7 and allergic to nuts", "Mila is 8, and she is allergic to nuts")])
+def test_a_contradiction_of_a_typed_fact_is_still_a_suggestion(home, typed, new):
+    _add(home, typed, source="user")
+    _learn(home, new, {"number": 1, "answer": "changed"})
+    assert _held(home) == {typed: []} and [c.proposed_text for c in _open(home).corrections()] == [new]
+
+
+def test_what_is_said_about_somebody_else_changes_nothing_about_the_person(home):
+    _add(home, "User works as a teacher in Leeds")
+    _learn(home, "User's brother works as a teacher in York", {"number": 1, "answer": "changed"})
+    assert set(_held(home)) == {"User works as a teacher in Leeds", "User's brother works as a teacher in York"}
 
 
 def test_nothing_alike_is_new_without_a_question(home):

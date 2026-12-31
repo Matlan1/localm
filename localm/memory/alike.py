@@ -25,8 +25,8 @@ _COMMON = stems(
 _KINDS = tuple(re.compile(rf"\b(?:{words})\b") for words in (
     r"liv(?:es?|ed|ing)|mov(?:es?|ed|ing)|resid\w+|home|hometown|flat|apartment|"
     r"wohn\w*|lebt|zieht|zog|umzieh\w*|umgezogen|gezogen|umzug|"
-    r"habite\w*|vit|demenag\w*|install\w*|vive|muda\w*|mudo",
-    r"names?|called|heiss?t|appelle|nom|prenom|llama|nombre",
+    r"habite\w*|vit|demenag\w*|emmenag\w*|install\w*|vive|muda\w*|mudo",
+    r"names?|called|hei(?:\u00df|ss?)t|appelle|nom|prenom|llama|nombre",
     r"works?|worked|working|jobs?|profession|employ\w*|retired|quit|users? is an?|"
     r"arbeite\w*|beruf\w*|nutzer(?:in)? ist|travaille\w*|metier|emploi|utilisat\w+ est|"
     r"trabaj\w*|empleo|oficio|usuari[oa] es",
@@ -42,11 +42,14 @@ def _plain(text: str) -> str:
     return " ".join(without_accents(w) for w in text.lower().split())
 
 
+def telling(text: str) -> set:
+    """The first letters of the words of *text* that tell what it is about."""
+    return stems(text, SMALL_WORDS.get(language(text), frozenset())) - _COMMON
+
+
 def by_words(text: str, texts: list[str]) -> list[int]:
     """The places in *texts* of those that share a telling word, by its first letters, with
     *text*: first the one with the rarest."""
-    def telling(one: str) -> set:
-        return stems(one, SMALL_WORDS.get(language(one), frozenset())) - _COMMON
     held = [telling(one) for one in texts]
     asked = telling(text) - generic_tokens(held)
     count = {word: sum(word in one for one in held) for word in asked}

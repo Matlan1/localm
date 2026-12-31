@@ -240,7 +240,7 @@ class TestDeferredEmbedContract:
         d = DeferredEmbed(lambda: None)
         rec = store.add(MemoryRecord(text="User loves sailing"), embed_fn=d)
         assert rec.id not in store._vectors
-        assert store.semantic_nearest("sailing", [rec], d) == (-1, 0.0)
+        assert store.semantic_near("sailing", [rec], d) == []
 
     def test_vector_status_does_not_resolve_and_does_not_misreport(self, tmp_path):
         from localm.memory import open_store
