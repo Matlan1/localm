@@ -41,7 +41,7 @@ def _search_model(name: str, model: object) -> str:
 def own_beside(backend: object = None) -> frozenset:
     """What LocaLM has on the cards beside the model of *backend*: a name for each."""
     from localm.inference import embedder, engine, reranker, speech
-    from localm.vram import loaded_native_media_runtimes, other_media_jobs
+    from localm.vram import load_card_numbers, loaded_native_media_runtimes, other_media_jobs
     comfy = sys.modules.get("localm.media.comfy_client")
     names = {name for name, held in (
         (_search_model(_EMBEDDING, embedder._EMBEDDER), True),
@@ -50,7 +50,6 @@ def own_beside(backend: object = None) -> frozenset:
         ("another chat model", engine.others_loaded(backend)),
         ("a picture, music or video job", other_media_jobs() > 0),
         ("ComfyUI", bool(getattr(comfy, "_spawned_procs", None)))) if held and name}
-    from localm.discover import load_card_numbers
     media = loaded_native_media_runtimes(cards=load_card_numbers())
     return frozenset(names).union(f"the {name}" for name in media)
 

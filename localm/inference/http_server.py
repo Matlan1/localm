@@ -2218,11 +2218,11 @@ def _load_cards(name: str) -> Optional[frozenset]:
     """The numbers of the graphics cards a load of chat model *name* is to go on
     (``discover.load_card_numbers``, with the --device of its engine), None when
     that is not known. Reads the registry: not for the event loop."""
-    from localm.discover import load_card_numbers
+    from localm import vram as _vram
     from localm.inference.engine import _is_gguf
     args = getattr(_engines.get(name), "_backend_args", None)
     device = args.get("device") if isinstance(args, dict) else _factory_device
-    return load_card_numbers(device, gguf=_is_gguf(str(_model_file(name))))
+    return _vram.load_card_numbers(device, gguf=_is_gguf(str(_model_file(name))))
 
 
 async def _stop_idle_media_for(loop, name: str) -> tuple[bool, list]:

@@ -901,6 +901,12 @@ def _runtime_ops(key: str) -> _RuntimeOps:
                        server.lies_on)
 
 
+def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Optional[frozenset]:
+    """``discover.load_card_numbers``: the numbers of the cards a chat load goes on, None when that is
+    not known."""
+    return _discover().load_card_numbers(device, gguf=gguf)
+
+
 def _may_lie_on(key: str, cards: Optional[Collection]) -> bool:
     """Whether the native runtime *key* may lie on one of the graphics cards *cards* (their numbers,
     those a job or load uses; None for any): False only when it is restricted to a card that is none

@@ -2209,8 +2209,7 @@ class VramSizingMixin:
         that lies on a card this load does not use never."""
         self._named_peer = None
         try:
-            from localm.vram import loaded_native_media_runtimes
-            from localm.discover import load_card_numbers
+            from localm.vram import load_card_numbers, loaded_native_media_runtimes
             media = loaded_native_media_runtimes(cards=load_card_numbers())
             if media:
                 return (f"this localm server's own {' and '.join(media)} "
