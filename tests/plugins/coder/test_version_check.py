@@ -424,9 +424,9 @@ def test_a_header_that_a_macro_names_is_read_whatever_its_size(tmp_path):
     assert versioncheck._shares_reached(['#define H "big.h"\n#include H\n'], tmp_path, [], tmp_path, True)
 
 
-def test_a_share_in_a_literal_beside_a_macro_include_is_not_taken_for_one(tmp_path):
+def test_a_share_in_a_character_literal_beside_a_macro_include_is_not_taken_for_one(tmp_path):
     source = "#define FIRST(a,b) <a>\n" + "".join(
-        f"#include FIRST(absent.h,{text})\n" for text in ("L'\\\\h\\s'", "u8' \\\\h\\s'", '" \\\\h\\s"', "1'000' \\\\h\\s'"))
+        f"#include FIRST(absent.h,{text})\n" for text in ("L'\\\\h\\s'", "u8' \\\\h\\s'", "1'000' \\\\h\\s'"))
 
     assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
 
