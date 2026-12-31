@@ -483,6 +483,7 @@ class SessionTests:
         self.cwd = near_path(cwd)
         self.written = written or (lambda: [])
         self.now: dict = {}
+        self.own_tests: Optional[list[str]] = None      # see ``_own_tests``, until the next ``look``
         self.start: Optional[dict] = None
         self.whole = True          # the folder is small enough to look at all of it
         self.runs: dict[str, TestRun] = {}       # the newest of each key, oldest first
@@ -563,6 +564,7 @@ class SessionTests:
         found = files_state(self.cwd) if self.whole else None
         self.whole, found = found is not None, found or {}
         self.listed = set(found)
+        self.own_tests = None
         for rel in self.written():
             _add_file(found, self.cwd, rel, _NO_DOCUMENT)
         self.now = found
@@ -890,24 +892,28 @@ class SessionTests:
         names = set(map(plain, red.names))
         return {f for f in self._own_tests() if plain(Path(f).stem) in names} or set(self._needed(self.changed()))
 
-    def _own_tests(self) -> list[str]:
-        """The test files of the project as the last ``look`` saw them: without what git ignores and without other working copies
-        of the repository; :func:`_test_files` for a folder that is too large to look at."""
-        if not self.whole:
-            return _test_files(self.cwd)
-        copies: dict[Path, bool] = {}
-
-        def in_copy(folder: Path) -> bool:
-            if folder not in copies:
-                copies[folder] = folder != Path(".") and (_is_working_copy(self.cwd / folder) or in_copy(folder.parent))
-            return copies[folder]
-        return [f for f in sorted(self.now) if test_file_kind(f) and not in_copy(Path(f).parent)]
+    def _own_tests(self, rel: str = "") -> list[str]:
+        """The test files that can belong to the file *rel*: those of the project, without the folders git ignores and without other
+        working copies of the repository; for a file in such a copy those of that copy."""
+        copy = next((folder for folder in Path(rel).parents if folder != Path(".") and _is_working_copy(self.cwd / folder)), None)
+        if copy is not None:
+            return [(copy / f).as_posix() for f in _test_files(self.cwd / copy)]
+        if self.own_tests is None:
+            self.own_tests = _test_files(self.cwd, _ignored(self.cwd)[1])
+        return self.own_tests
 
     def _changed_names(self, rel: str) -> set[str]:
-        """:func:`changed_names` of the file *rel* since the task began, none when it is not known what it held then."""
+        """:func:`changed_names` of the file *rel* since the task began. What it held then is what a write tool kept, else what the
+        last commit has; none when neither is there."""
         was = (self.start or {}).get(rel)
         held = b"" if was is None else self.kept.get((rel, was))
-        return set() if held is None else changed_names(self._text(rel), _read(held), rel)
+        if held is None:
+            from .tools.git import run_git
+            shown = run_git(("show", f"HEAD:./{rel}"), self.cwd, timeout=10)
+            if shown.returncode != 0 or shown.timed_out:
+                return set()
+            return changed_names(self._text(rel), textfile.line_feeds(str(shown.stdout or "")), rel)
+        return changed_names(self._text(rel), _read(held), rel)
 
     def _changed_since_built(self) -> bool:
         """Whether a code file the run changed is newer than all that a build made in the project."""
@@ -1132,7 +1138,7 @@ class SessionTests:
     def _needed(self, changed: list[str]) -> list[str]:
         """The test files among *changed* and the ones that cover the code files in
         it (``covering_tests``); the code files without one become ``uncovered``."""
-        covering, self.uncovered = covering_tests(self.cwd, changed, self._own_tests(), self._changed_names)
+        covering, self.uncovered = covering_tests(self.cwd, changed, self._own_tests, self._changed_names)
         return sorted(f for f in {*covering, *(f for f in changed if test_file_kind(f, self.cwd))}
                       if (self.cwd / f).is_file())
 
@@ -1249,13 +1255,14 @@ def _code_files(written: list[str]) -> list[str]:
                    and Path(p).name != "conftest.py"})
 
 
-def _test_files(cwd: Path) -> list[str]:
+def _test_files(cwd: Path, without: Iterable[str] = ()) -> list[str]:
     """Every test file under *cwd* (``test_file_kind``), skipping tool and
-    dependency folders, at most ``_MAX_TEST_FILES_SCANNED`` of them."""
+    dependency folders, the folders *without* and further working copies of a repository, at most ``_MAX_TEST_FILES_SCANNED`` of them."""
     found: list[str] = []
     for root, dirs, names in walk_near(cwd):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS and not languages.holds_packages(Path(root, d)))
         folder = Path(root).relative_to(cwd)
+        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS and (folder / d).as_posix() not in without
+                         and not languages.holds_packages(Path(root, d)) and not _is_working_copy(Path(root, d)))
         for name in sorted(names):
             if test_file_kind(rel := (folder / name).as_posix()):
                 found.append(rel)
@@ -1267,9 +1274,14 @@ def _test_files(cwd: Path) -> list[str]:
 def _is_working_copy(folder: Path) -> bool:
     """Whether *folder* is a further working copy of a git repository (``git worktree``)."""
     try:
-        return bool(re.match(r"gitdir:.*[/\\]worktrees[/\\][^/\\]+\s*$", (folder / ".git").read_text(encoding="utf-8", errors="replace")))
+        return bool(re.match(r"gitdir:.*(?<!modules)[/\\]worktrees[/\\][^/\\]+\s*$", (folder / ".git").read_text(encoding="utf-8", errors="replace")))
     except OSError:       # it has no .git, or a folder of that name
         return False
+
+
+def _plain_name(rel: str) -> str:
+    """The name of the file *rel* without its endings and the words test and spec."""
+    return re.sub(r"tests?|specs?|[\W_]", "", Path(rel).name.split(".")[0].lower())
 
 
 def changed_names(text: str, before: str, rel: str) -> set[str]:
@@ -1340,16 +1352,16 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
         "CLASS", "".join(word[:1].upper() + word[1:] for word in path.stem.split("_"))).replace("STEM", stem))
 
 
-def covering_tests(cwd: Path, written: list[str], candidates: Optional[list[str]] = None,
+def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[str], list[str]]] = None,
                    names_of: Callable[[str], set[str]] = lambda rel: set()) -> tuple[list[str], list[str]]:
-    """``(tests, uncovered)``: those of the test files *candidates* (all below *cwd* when None) that cover the code files in
-    *written* (the file itself when it holds tests, a test named for the file, or one that uses it), and the written
-    code files no test was found for. With more than ``_MAX_COVERING_PER_FILE`` for a file first come those named for it that
-    use it, then those that name the most of what changed in it (*names_of*), then the others that use it."""
+    """``(tests, uncovered)``: the test files that cover the code files in *written* (the file itself when it holds
+    tests, a test named for the file, or one that uses it), and the written code files no test was found for. *tests_for* gives
+    the test files looked at for a file, all below *cwd* when None. With more than ``_MAX_COVERING_PER_FILE`` for a file first
+    come those with just its name, then those named for it that use it, then those that name the most of what changed in it (*names_of*), then the others that use it."""
     code = _code_files(written)
     if not code:
         return [], []
-    candidates = _test_files(cwd) if candidates is None else candidates
+    every = _test_files(cwd) if tests_for is None else []
     texts: dict[str, str] = {}
 
     def text_of(rel: str) -> str:
@@ -1372,13 +1384,13 @@ def covering_tests(cwd: Path, written: list[str], candidates: Optional[list[str]
 
         def uses(test: str, kind=kind, word=word, imports=imports) -> bool:
             return bool(imports.search(test) if kind == "go" else word in text_of(test) and imports.search(text_of(test)))
-        same_kind = [t for t in candidates if test_file_kind(t) == kind]
+        same_kind = [t for t in (every if tests_for is None else tests_for(rel)) if test_file_kind(t) == kind]
         named = [t for t in same_kind if name.search(t)]
         mine = named + [t for t in same_kind if t not in named and uses(t)]
         if len(mine) > _MAX_COVERING_PER_FILE:
             said = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(names_of(rel)))) or '(?!)'})(?!\w)")
-            by_name = {t for t in named if uses(t)}
-            mine.sort(key=lambda t: (t not in by_name, -len(set(said.findall(text_of(t)))), t in named))      # noqa: B023
+            by_name, plain = {t for t in named if uses(t)}, _plain_name(rel)
+            mine.sort(key=lambda t: (_plain_name(t) != plain, t not in by_name, -len(set(said.findall(text_of(t)))), t in named))      # noqa: B023
         mine = [*([rel] if test_file_kind(rel, cwd) else []), *mine][:_MAX_COVERING_PER_FILE]
         if mine:
             tests += [t for t in mine if t not in tests]
