@@ -88,7 +88,7 @@ def test_a_shell_setup_answers_and_changes_nothing(tmp_path, script, args, code,
 def test_a_batch_setup_answers_and_changes_nothing(tmp_path, script, args, code, said):
     folder = _alone(tmp_path, script)
     (folder / ".uv").mkdir()
-    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", folder / ".uv" / "uv.exe")
+    shutil.copy(sys.executable, folder / ".uv" / "uv.exe")
     before = _files(folder)
     r = _run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", ".\\" + script, *args], folder,
              _env(LOCALM_SETUP_GUI_INPLACE="1"))
