@@ -28,7 +28,7 @@ memory), never to trusted file reads that legitimately contain these strings.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Iterable, Optional
 
 # Frame markers localm owns. The body of untrusted content must not be able to
 # contain a literal one (or it could end / forge the frame). Match an opening or
@@ -191,6 +191,61 @@ def untrusted_span(text) -> _Untrusted:
     return _Untrusted(neutralise("" if text is None else str(text)))
 
 
+# A word of a chat template that can be a mark: anything like ``<think>``, ``<|user|>`` or ``[INST]``.
+_TEMPLATE_WORD_RE = re.compile(r"<[|/]{0,2}[A-Za-z_][\w.:-]{0,60}\|?>|\[/?[A-Z_]{2,40}\]")
+# The marks the models' vocabularies hold, in a text; other tags (``<div>``, ``[ERROR]``) are none.
+_MARK_RE = re.compile(
+    r"<[|\uff5c][^\s<>|\uff5c]{1,60}[|\uff5c]?>|</?[A-Za-z_]\w{0,60}\|>"
+    r"|</?(?:think|tools?|tool_calls?|tool_response|arg_key|arg_value|(?:start|end)_of_\w{1,20}|begin_of_\w{1,20}"
+    r"|image_soft_token|image|video|audio|s|bos|eos|pad|unk|mask|unused\d{1,4})>"
+    r"|\[/?(?:INST|THINK|TOOL_[A-Z]{1,20}|AVAILABLE_TOOLS|SYSTEM_PROMPT|MODEL_SETTINGS|ARGS|CALL_ID|IMG(?:_[A-Z]{1,8})?"
+    r"|(?:BEGIN_)?AUDIO)\]")
+_KNOWN_MARKS = ("<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>")
+
+
+def as_text(text: str) -> str:
+    """*text* as content in which no word is a mark for the model, such as a file it
+    reads: one whole range of a :class:`GuardedText`, the text itself unchanged. Text
+    that holds no such word is returned as it is."""
+    if untrusted_spans_of(text) or not _MARK_RE.search(text):
+        return text
+    return GuardedText(text, ((0, len(text)),))
+
+
+def whole_marks(template: Optional[str], encode: Callable[[str], list[int]],
+                decode: Callable[[list[int]], str]) -> tuple[str, ...]:
+    """The marks of the chat *template* that *encode*, which parses no special token,
+    still turns into one token, and that :func:`cut_marks` turns into several with the
+    same text."""
+    found = []
+    for mark in dict.fromkeys([*_KNOWN_MARKS, *_TEMPLATE_WORD_RE.findall(template or "")]):
+        if len(encode(mark)) == 1:
+            cut = _cut_of(mark)
+            parts = [encode(mark[:cut]), encode(mark[cut:])]
+            ids = [*parts[0], *parts[1]]
+            if all(parts) and decode(ids) == mark:
+                found.append(mark)
+    return tuple(found)
+
+
+def _cut_of(mark: str) -> int:
+    """How many characters of *mark* stand before its name: 2 for ``</think>``."""
+    return max(1, len(mark) - len(mark.lstrip("<[|/")))
+
+
+def cut_marks(text: str, marks: Iterable[str]) -> list[str]:
+    """*text* in pieces that join to it, cut before the name of each of *marks* in it."""
+    words = sorted(marks, key=len, reverse=True)
+    if not words:
+        return [text]
+    pieces, at = [], 0
+    for m in re.finditer("|".join(map(re.escape, words)), text):
+        cut = m.start() + _cut_of(m[0])
+        pieces.append(text[at:cut])
+        at = cut
+    return [*pieces, text[at:]]
+
+
 def compose(*parts) -> GuardedText:
     """Concatenate *parts* into one :class:`GuardedText`, recording untrusted ranges.
 
@@ -244,7 +299,7 @@ def written_out(value: Any) -> Any:
     if not isinstance(value, str) or not _RE_NOT_UNICODE.search(value):
         return value
     if spans := untrusted_spans_of(value):
-        return compose(*(untrusted_span(written_out(piece)) if untrusted else written_out(piece)
+        return compose(*(_Untrusted(written_out(piece)) if untrusted else written_out(piece)
                          for piece, untrusted in split_by_trust(str(value), spans)))
     return _RE_NOT_UNICODE.sub(lambda m: (
         f"\\x{ord(m[0]) - 0xdc00:02x}" if 0xdc80 <= ord(m[0]) <= 0xdcff
