@@ -3259,7 +3259,7 @@ ws     ::= [ \t\n\r]*
         from localm.textnorm import RepeatWatch
         watched = getattr(self.backend, "is_localm", False) is not True
         thinking_watch = RepeatWatch(thinking=True)
-        answer_watch = RepeatWatch(thinking=False, window=self._known_ctx_window() if watched else None)
+        answer_watch = RepeatWatch(thinking=False)
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
         def _capture_reasoning(piece: str) -> None:
@@ -3376,8 +3376,8 @@ ws     ::= [ \t\n\r]*
             close = getattr(raw_stream, "close", None)
             if callable(close):
                 close()
-            self._repeating = self._repeating or (
-                not stopped_early and getattr(self.backend, "last_repeating", False) is True)
+            if not stopped_early and not watched:
+                self._repeating = self._localm_repeated(full)
             self._reply_finish = "" if stopped_early or self._repeating else _finish_reason(self.backend)
             self._note_dropped_grammar()
             self._note_lone_reasoning(read)
@@ -3395,11 +3395,19 @@ ws     ::= [ \t\n\r]*
         """Whether a reply that came whole only repeats itself at the end of its *answer*
         or, without one, of its *reasoning*; a localm says so itself."""
         if getattr(self.backend, "is_localm", False) is True:
-            return getattr(self.backend, "last_repeating", False) is True
+            return self._localm_repeated(answer)
         from localm.textnorm import RepeatWatch
-        text = answer if isinstance(answer, str) and answer.strip() else ""
-        said = reasoning if isinstance(reasoning, str) else ""
-        return RepeatWatch(thinking=False, window=self._known_ctx_window()).feed(text) or not text and RepeatWatch(thinking=True).feed(said)
+        answered = isinstance(answer, str) and bool(answer.strip())
+        return RepeatWatch(thinking=not answered).feed(
+            answer if answered else reasoning if isinstance(reasoning, str) else "")
+
+    def _localm_repeated(self, answer: str) -> bool:
+        """Whether the localm that made the reply just read ended it because it only
+        repeated itself, or its *answer* did so until the whole context window was full."""
+        from localm.textnorm import first_round
+        return getattr(self.backend, "last_repeating", False) is True or (
+            _finish_reason(self.backend) == "length" and self._reply_fits_window()
+            and "max_tokens" not in self.gen_kwargs and first_round(answer) != answer)
 
     def _note_repeating(self, reasoning: str) -> None:
         """Keep whether the reply just read had thinking in it, and record one that was

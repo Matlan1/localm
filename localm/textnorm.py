@@ -1679,7 +1679,7 @@ def _note_marker_flood() -> None:
 # A reply that only repeats itself: one text of at most _REPEAT_UNIT characters, over and
 # over at the end of what was written. In the thinking it ends the reply once it stands there
 # _REPEAT_TIMES times and fills _REPEAT_THINKING characters, in the answer once it fills
-# _REPEAT_ANSWER characters, or half as many as the model's window has tokens where that is less.
+# _REPEAT_ANSWER characters.
 _REPEAT_UNIT = 4000
 _REPEAT_TIMES = 5
 _REPEAT_THINKING = 1000
@@ -1713,13 +1713,11 @@ class RepeatWatch:
     """Finds the place where a reply only repeats itself, whatever the pieces it arrives
     in. *thinking* says whether the text fed is thinking (True) or an answer (False); None
     for a reply that holds both, which is then told apart as :class:`ThinkSplitter` does
-    with *exit_marker*. *window* is the model's context window in tokens, when known."""
+    with *exit_marker*."""
 
-    def __init__(self, exit_marker=None, *, thinking: Optional[bool] = None,
-                 window: Optional[int] = None) -> None:
+    def __init__(self, exit_marker=None, *, thinking: Optional[bool] = None) -> None:
         self._exit_marker = exit_marker
         self._thinking = thinking
-        self._most = min(_REPEAT_ANSWER, window // 2) if window else _REPEAT_ANSWER
         self._parts: list[str] = []
         self._tail = ""
         self._new: list[str] = []
@@ -1743,13 +1741,14 @@ class RepeatWatch:
             self._answer = True
         else:
             self._answer = False
-        return not self._thinking and bool(_repeated_unit(self._tail, self._most))
+        return not self._thinking and bool(_repeated_unit(self._tail, _REPEAT_ANSWER))
 
     def _ends_in_thinking(self) -> bool:
-        self._parts = ["".join(self._parts)]
+        text = "".join(self._parts)
+        self._parts = [text]
         splitter = ThinkSplitter(self._exit_marker)
-        splitter.feed(self._parts[0])
-        return splitter.in_thinking
+        splitter.feed(text)
+        return splitter.in_thinking or bool(_OTHER_OPENING.match(text) and not _OTHER_THINKING.match(text))
 
 
 def first_round(text: str) -> str:

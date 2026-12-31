@@ -261,11 +261,16 @@ export function estimateTokens(text) {
   return Math.ceil((text || "").length / 4) + 4;
 }
 
+/** The text of message *m* that a request carries: of a reply that only repeated itself,
+ *  its answer up to the end of the first round. */
+export const sentText = (m) => (Number.isInteger(m.repeated)
+  ? [...stripThink(msgText(m))].slice(0, m.repeated).join("") : msgText(m));
+
 export function estimateConvTokens(conv) {
   let total = estimateTokens(paramText(conv, "system"));
   for (const m of conv.messages) {
     if (m.refused) continue;
-    total += estimateTokens(msgText(m)) + msgImages(m).length * 750 +
+    total += estimateTokens(sentText(m)) + msgImages(m).length * 750 +
              msgAudioClips(m).length * 750;
   }
   return total;
@@ -543,7 +548,7 @@ export async function compactConversation(conv, signal = null) {
   let keepCount = 0, used = 0;
   for (let i = conv.messages.length - 1; i >= 0; i--) {
     const t = conv.messages[i].refused ? 0
-      : estimateTokens(msgText(conv.messages[i])) +
+      : estimateTokens(sentText(conv.messages[i])) +
         msgImages(conv.messages[i]).length * 750 +
         msgAudioClips(conv.messages[i]).length * 750;
     const overBudget = budget > 0 ? (used + t > budget) : true;
@@ -4889,7 +4894,7 @@ export function renderChat() {
 }
 
 /** Whether reply *m* had thinking in it and was ended because it only repeated itself. */
-const thinkingGotStuck = (m) => Number.isInteger(m.repeated) && !!hasThinking("", msgText(m));
+const thinkingGotStuck = (m) => Number.isInteger(m.repeated) && hasThinking("", msgText(m)) !== false;
 
 /** Whether reply *m* failed with the server naming a graphics card that is not used. */
 const failedForCard = (m) => !!m.failed && namesUnusedCard(msgText(m));

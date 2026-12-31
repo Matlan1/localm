@@ -589,7 +589,7 @@
   "coder.info.lint_still": "Problemas que quedan tras los intentos de corregirlos ({attempts}): {count} ({name}): {problems}",
   "coder.info.repeating_quiet": "La respuesta solo se repetía y se detuvo. El modelo responde otra vez, sin razonamiento.",
   "coder.info.repeating_told": "La respuesta solo se repetía y se detuvo. Se le indicó al modelo.",
-  "coder.info.repeating_end": "La respuesta volvió a repetirse, así que la tarea termina aquí. No está terminada.",
+  "coder.info.repeating_end": "La respuesta siguiente también se repetía, así que la tarea termina aquí. No está terminada.",
   "coder.notes.given": "Notas del proyecto: el modelo recibe {file}.",
   "coder.notes.info": "Notas del proyecto: el modelo recibe {file}, solo como información.",
   "coder.turnLimit.cardTitle": "Límite de turnos alcanzado",

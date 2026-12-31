@@ -114,6 +114,40 @@ def test_a_file_that_only_repeats_is_not_written_half(tmp_path):
     assert "reply limit is unchanged" in notes[0]
 
 
+def test_a_loop_that_fills_the_whole_window_is_no_reply_that_was_too_long(tmp_path):
+    body = json.dumps({"name": "write_file", "args": {"path": "big.txt", "content": "x"}})[:-3]
+    backend = _localm("<tool_call>\n" + body + "0" * 9000, "I leave it.")
+    worker = backend.engine._backend._runner
+    whole = worker.chat_stream
+
+    def full_window(**kw):
+        yield from whole(**kw)
+        if len(worker.requests) == 1:
+            worker.last_done = {**worker.last_done, "finish_reason": "length"}
+
+    worker.chat_stream = full_window
+    agent, _said, _events = _run(tmp_path, backend, "what would big.txt hold?")
+    assert [t for t in _texts(agent, "user") if "kept repeating itself" in t]
+    assert not (tmp_path / "big.txt").exists() and agent._reply_limit is None
+
+
+def test_on_the_last_turn_it_is_the_turn_limit_that_ends_the_run(tmp_path):
+    asked = []
+    events: list[dict] = []
+    agent = _agent(tmp_path, _localm(THINKS, "It adds two numbers."), max_turns=1,
+                   on_event=lambda e: events.append(e))
+    agent.turn_limit_asker = lambda used, limit, step: asked.append(used) or 2
+    said = agent.run_task("what does this do?")
+    assert asked == [1] and said.startswith("It adds two numbers.")
+    assert _codes(events) == ["repeating_quiet"]
+
+
+def test_a_closing_summary_keeps_its_first_round_only(tmp_path):
+    backend = _localm(WRITE, LOOPS)
+    agent, said, _events = _run(tmp_path, backend, "create a.txt", max_turns=1)
+    assert said.count("Wait, let me try") == 1
+
+
 def test_a_file_of_zeros_is_written_whole(tmp_path):
     zeros = "A" * 5336
     backend = _localm(_xml("write_file", path="zeros.b64", content=zeros), "Done.")

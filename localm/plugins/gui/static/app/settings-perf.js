@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addLiveRow, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, dropLiveRows, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, liveRowStands, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, sentText, saveDraftsSoon, scopedKeyPrivate, sendingIn, setConversationPin, settleLiveRows, showLiveRow, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast, pageHolds } from "./helpers.js";
 import { hasThinking, noteThinking, parseThinkingHeader } from "./chat-thinking.js";
 import { fitTable } from "./table-fit.js";
@@ -3320,9 +3320,7 @@ export async function runCompletion(conv, webDepth = 0, web = null, thinking = n
     if (m.role === "assistant" && typeof m.content === "string") {
       const next = conv.messages[i + 1];
       const answered = isToolEvent(next) && next.tool !== "note";
-      // A reply that only repeated itself is sent up to the end of its first round.
-      let text = assistantHistoryText(Number.isInteger(m.repeated)
-        ? [...stripThink(m.content)].slice(0, m.repeated).join("") : m.content, answered);
+      let text = assistantHistoryText(sentText(m), answered);
       // A failed reply that the next message continues is sent without its
       // trailing inference-error text.
       if (m.failed && next && next.continues) text = stripInferenceError(text);

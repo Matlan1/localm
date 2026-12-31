@@ -589,7 +589,7 @@
   "coder.info.lint_still": "Problèmes restants après les tentatives de correction ({attempts}) : {count} ({name}) : {problems}",
   "coder.info.repeating_quiet": "La réponse ne faisait que se répéter et a été arrêtée. Le modèle répond à nouveau, sans réflexion.",
   "coder.info.repeating_told": "La réponse ne faisait que se répéter et a été arrêtée. Le modèle en a été informé.",
-  "coder.info.repeating_end": "La réponse n'a fait que se répéter à nouveau ; la tâche s'arrête donc ici. Elle n'est pas terminée.",
+  "coder.info.repeating_end": "La réponse suivante ne faisait, elle aussi, que se répéter ; la tâche s'arrête donc ici. Elle n'est pas terminée.",
   "coder.notes.given": "Notes du projet : le modèle reçoit {file}.",
   "coder.notes.info": "Notes du projet : le modèle reçoit {file}, à titre d'information seulement.",
   "coder.turnLimit.cardTitle": "Limite de tours atteinte",

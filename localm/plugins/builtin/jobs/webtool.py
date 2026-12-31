@@ -587,7 +587,7 @@ class _Replies:
         text = self._ask(messages, grammar_pair)
         if self._repeated() and not self._second:
             self._second = True
-            self._told.append("quiet" if has_thinking(text) else "again")
+            self._told.append("again" if has_thinking(text) is False else "quiet")
             logger.info("jobs: a reply only repeated itself; asking once more without thinking")
             text = self._ask(messages, grammar_pair)
         if self._repeated():

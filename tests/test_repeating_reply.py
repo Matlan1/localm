@@ -76,11 +76,11 @@ def test_an_endless_answer_ends(unit):
     assert 20_000 <= at <= 20_000 + len("Here it is:\n") + 204
 
 
-def test_a_small_window_is_not_filled_by_it():
-    # A digit is a token of its own.
-    assert 8192 <= ended_at("0" * 60_000, window=16384) <= 8192 + 204
-    assert ended_at("Here is your planner:\n\n" + WEEK * 8, window=4096) == -1
-    assert ended_at("0" * 60_000, window=1_000_000) >= 20_000
+@pytest.mark.parametrize("opening", ["[THINK]", "<|START_THINKING|>", "\u25c1think\u25b7"])
+def test_thinking_in_other_marks_is_thinking(opening):
+    assert 0 < ended_at(opening + START + ROUND * 40) < 5 * len(ROUND) + 500
+    closed = opening.replace("[", "[/").replace("START", "END").replace("\u25c1", "\u25c1/")
+    assert ended_at(opening + START + closed + ROUND * 40) == -1
 
 
 def test_a_loop_in_the_answer_is_told_from_one_in_the_thinking():

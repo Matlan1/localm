@@ -728,7 +728,7 @@ export const I18N_EN = {
   "coder.info.lint_still": "Problems left after the attempts to fix them ({attempts}): {count} ({name}): {problems}",
   "coder.info.repeating_quiet": "The reply only repeated itself and was stopped. The model answers again without thinking.",
   "coder.info.repeating_told": "The reply only repeated itself and was stopped. The model was told.",
-  "coder.info.repeating_end": "The reply only repeated itself again, so the task ends here. It is not finished.",
+  "coder.info.repeating_end": "The next reply only repeated itself too, so the task ends here. It is not finished.",
   "coder.notes.given": "Project notes: {file} is given to the model.",
   "coder.notes.info": "Project notes: {file} is given to the model, as information only.",
   "coder.turnLimit.cardTitle": "Turn limit reached",

@@ -123,6 +123,16 @@ def test_the_completions_route_says_it_too(stream):
     assert 0 < body[REPEATING_FIELD] <= len("The trip takes 145 minutes.\n\n" + ROUND)
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_one_short_piece_over_and_over_beside_tools_is_named_too(stream):
+    tools = [{"type": "function", "function": {
+        "name": "weather", "parameters": {"type": "object", "properties": {}}}}]
+    r = _post(_engine("It is " + "very " * 2000), stream=stream, tools=tools)
+    body = _finish_chunks(_sse(r.text))[0] if stream else r.json()
+    assert body["choices"][0]["finish_reason"] == "length"
+    assert body[REPEATING_FIELD] <= len("It is very ")
+
+
 def test_the_other_forms_of_the_api_say_it_in_their_words():
     with TestClient(create_app(_engine(LOOPS, LOOPS, LOOPS))) as client:
         ollama = client.post("/api/chat", json={"model": "test-model", "messages": _MSG, "stream": False}).json()

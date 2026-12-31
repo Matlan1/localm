@@ -1729,15 +1729,12 @@ class _LoopMixin:
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
-                repeating_note = ""
                 if not self._repeating or calls:
                     st.repeating = 0
                 if self._repeating:
                     if self._unfinished_call(response, tool_names):
                         self._runaway_reason = "the same text again and again"
-                    elif calls:
-                        repeating_note = self._after_repeating(interactive)
-                    else:
+                    elif not calls:
                         final_response = self._repeating_turn(response, interactive, st)
                         if final_response:
                             break
@@ -1819,8 +1816,8 @@ class _LoopMixin:
                         f"{self._call_flood_reason}: only the calls up to there were "
                         "read, and a call repeated with the same arguments ran once. "
                         "Read the results above before you write the next call.")
-                if repeating_note:
-                    result_blocks.append(repeating_note)
+                if self._repeating and not self._runaway_reason:
+                    result_blocks.append(self._after_repeating(interactive))
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -2174,6 +2171,8 @@ class _LoopMixin:
             "what you did, what is not done, and what you did not check.")
         try:
             reply = self._call_llm(self._build_messages(), interactive=interactive)
+            if self._repeating:
+                reply = first_round(reply)
         except Exception as e:
             from localm.debuglog import logger
             logger.warning("closing summary of a run that used its turns failed: %r", e)
@@ -2458,18 +2457,18 @@ class _LoopMixin:
     def _repeating_turn(self, response: str, interactive: bool, st) -> str:
         """Answer a reply without a call that only repeated itself, *response* being its text
         up to the end of the first round: the model is asked once more
-        (``_after_repeating``). When the next reply does the same, or no turn is left, the
+        (``_after_repeating``). When the next reply does the same, the
         run ends: returns its final text then, else ""."""
         st.repeating += 1
         kept = response if response.strip() else ""
-        if st.repeating < 2 and self._task_turns_left():
+        if st.repeating < 2:
             note = self._after_repeating(interactive)
             if kept:
                 self._add_assistant(kept)
             if kept or not self._quiet_once:
                 self._add_user(note)
             return ""
-        said = ("[stopped: the reply only repeated itself again, so the task ends here. "
+        said = ("[stopped: the next reply only repeated itself too, so the task ends here. "
                 "It is not finished.]")
         self._emit("info", code="repeating_end", text=said)
         if interactive:

@@ -1621,8 +1621,7 @@ class Engine:
         if raw_prompt is not None:
             typedtext.hand(raw_prompt)
         from localm.inference.gbnf import think_exit_marker
-        watch = RepeatWatch(think_exit_marker(grammar_lazy, grammar_triggers),
-                            window=self.context_capacity())
+        watch = RepeatWatch(think_exit_marker(grammar_lazy, grammar_triggers))
         return typedtext.remembering_reply(self._until_repeating(scrub_stream(self._backend.chat_stream(
             messages,
             max_tokens=max_tokens if max_tokens is not None else cfg["max_tokens"],
