@@ -5,6 +5,7 @@ else both stay."""
 from __future__ import annotations
 
 import base64
+import json
 import threading
 
 import pytest
@@ -173,6 +174,94 @@ def test_an_archive_kept_beside_is_told_with_the_name_it_was_sent_under(kb):
     keys = kb.client.get("/api/rag/collections/kb", headers=kb.header("owner")).json()["left_out"]["keys"]
     assert [(k["path"], k.get("sent_as")) for k in keys] == [
         ("upload:x (2).zip", "x.zip"), ("upload:x.zip", None)]
+
+
+@pytest.fixture
+def two(kb):
+    """x.zip and x (2).zip, each with its own text and a file with credentials that was left out."""
+    import io
+    import zipfile
+
+    class Two:
+        names = {"first": "x.zip", "second": "x (2).zip"}
+
+        def pack(self, text):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as z:
+                z.writestr("a.md", "text " + text)
+                z.writestr("server.pem", "standin " + text)
+            return base64.b64encode(out.getvalue()).decode()
+
+        def __init__(self):
+            self.files = {name: self.pack(name) for name in self.names}
+
+        def send(self, content, who="owner", **body):
+            r = kb.client.post("/api/rag/collections/kb/upload", headers=kb.header(who), json={
+                "embed": False, "files": [{"filename": "x.zip", "content_b64": content}], **body})
+            if r.status_code == 200:
+                self.said = kb.client.get(f"/api/jobs/{r.json()['job_id']}/events", headers=kb.header(who)).text
+            return r.status_code, r.json()
+
+        def add(self, content, meant, **body):
+            """"Add" beside the document *meant*, with the file *content* picked for it."""
+            return self.send(content, key_files=True, into=f"upload:{meant}", **body)
+
+        def left(self):
+            detail = kb.client.get("/api/rag/collections/kb", headers=kb.header("owner")).json()
+            return sorted(k["path"].removeprefix("upload:") for k in detail["left_out"]["keys"])
+
+        def text(self, name):
+            return " ".join(c["text"] for c in Collection("kb")._chunks if c["source"] == f"upload:{name}")
+    two = Two()
+    assert two.send(two.files["first"])[0] == two.send(two.files["second"], same_name="keep")[0] == 200
+    assert two.left() == sorted(two.names.values())
+    return two
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_the_credentials_of_an_archive_go_to_the_document_they_were_asked_for(two, which):
+    name, other = two.names[which], two.names["second" if which == "first" else "first"]
+    assert two.add(two.files[which], name)[0] == 200
+    assert two.left() == [other] and f"standin {which}" in two.text(name) and "standin" not in two.text(other)
+
+
+def test_an_upload_tells_which_file_the_left_out_ones_came_from(two):
+    two.send(two.pack("third"), same_name="keep")
+    said = [json.loads(line[5:]) for line in two.said.splitlines() if line.startswith("data:")]
+    assert [e["keys"] for e in said if e["type"] == "left_out"] == [
+        [{"path": "upload:x (3).zip", "members": ["server.pem"], "sent_as": "x.zip"}]]
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_the_file_of_the_other_document_is_refused_and_nothing_changes(two, which):
+    before = {n: two.text(n) for n in two.names.values()}
+    code, said = two.add(two.files["second" if which == "first" else "first"], two.names[which])
+    assert (code, said["reason"]) == (409, "other_document") and f'"{two.names[which]}"' in said["detail"]
+    assert {n: two.text(n) for n in two.names.values()} == before and two.left() == sorted(two.names.values())
+
+
+def test_a_file_that_changed_since_is_asked_about_for_the_document_that_was_meant(two):
+    changed = two.pack("second, changed")
+    code, asked = two.add(changed, "x (2).zip")
+    assert (code, asked["reason"], asked["names"]) == (409, "same_name", ["x (2).zip"])
+    assert two.add(changed, "x (2).zip", same_name="replace", seen=asked["seen"])[0] == 200
+    assert "standin second, changed" in two.text("x (2).zip") and two.text("x.zip") == "[file: a.md]\ntext first"
+    assert two.left() == ["x.zip"]
+    again = two.pack("third")
+    assert two.add(again, "x (2).zip", same_name="keep")[0] == 200
+    assert "standin third" in two.text("x (3).zip") and "standin second, changed" in two.text("x (2).zip")
+
+
+def test_a_document_that_is_gone_or_no_name_leaves_it_to_the_name_of_the_file(two, kb):
+    assert kb.client.post("/api/rag/collections/kb/remove-doc", json={"path": "upload:x (2).zip"}, headers=kb.header("owner")).status_code == 200
+    assert two.add(two.pack("new"), "x (2).zip")[1]["names"] == ["x.zip"]
+
+
+def test_only_the_owner_says_what_a_file_is_meant_for_and_for_one_file(two, kb):
+    for who in ("full", "adds"):
+        assert two.send(two.files["first"], who=who, into="upload:x.zip")[0] == 403
+    assert two.send(two.files["first"], into="C:\\docs\\x.zip")[0] == 400
+    assert kb.send("owner", ("a.txt", "1"), ("b.txt", "2"), into="upload:x.zip")["code"] == 400
 
 
 def test_a_name_the_key_is_not_shown_is_not_in_the_question(kb):

@@ -899,8 +899,9 @@ export const KB_UPLOAD_MAX_BYTES = 30000000;
 
 /** POST the bytes of files picked from the user's own device to /upload for
  *  indexing. Reads no server path. keyFiles=true takes the key files inside
- *  archives too. Returns whether the job ended well. */
-export async function uploadAndIndexFiles(name, files, keyFiles = false) {
+ *  archives too. *into*: the document the one file is meant for. Returns whether the
+ *  job ended well. */
+export async function uploadAndIndexFiles(name, files, keyFiles = false, into = null) {
   const MAX = KB_UPLOAD_MAX_BYTES;
   const tooBig = files.filter((f) => f.size > MAX);
   if (tooBig.length) {
@@ -930,7 +931,7 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
       r = await fetch(
         `/api/rag/collections/${encodeURIComponent(name)}/upload`, {
           method: "POST", headers: authHeaders(),
-          body: JSON.stringify({ files: payload, embed, key_files: keyFiles, ...answer }),
+          body: JSON.stringify({ files: payload, embed, key_files: keyFiles, ...(into && { into }), ...answer }),
         });
       data = await r.json();
       if (r.status !== 409 || data.reason !== "same_name") break;
@@ -940,6 +941,12 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
         return false;
       }
       answer = { same_name, seen: data.seen };
+    }
+    if (data.reason === "other_document") {
+      const said = t("knowledge.leftOut.otherDocument", { name: fileName(into) });
+      log.textContent += said + "\n";
+      toast(said, true);
+      return false;
     }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const end = await streamIndexJob(data.job_id, log, name, files);
@@ -1100,12 +1107,13 @@ async function kbAddLeftOut(name, keys, box, files = [], keyFiles = true) {
   if (box !== $("kb-left-out") && (open ? box.isConnected : uploads.length)) kbInfoModal(name);
 }
 
-/** Upload the archive of *key* again with its key files: the one of *files*, else the
- *  one the person picks. Returns whether it went in. */
+/** Upload the archive of *key* again with its key files: the only one of *files* with its
+ *  name, else the one the person picks. Returns whether it went in. */
 async function kbAddFromUpload(name, key, files) {
   const wanted = key.sent_as || fileName(key.path);
-  let file = files.find((f) => f.name.trim() === wanted);
-  if (!file) {
+  const named = files.filter((f) => f.name.trim() === wanted);
+  let file = named[0];
+  if (named.length !== 1) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.body", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.button"), "btn-primary"))) return false;
@@ -1116,7 +1124,7 @@ async function kbAddFromUpload(name, key, files) {
       return false;
     }
   }
-  return uploadAndIndexFiles(name, [file], true);
+  return uploadAndIndexFiles(name, [file], true, key.path);
 }
 
 /** One row of the Info window: a file, its folder, *notes* and a button. A note with the

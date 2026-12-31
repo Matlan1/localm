@@ -28,7 +28,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
 from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut, is_key_name, upload_name)
+                      _CollectionLeftOut, _archive_told, is_key_name, upload_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -833,10 +833,11 @@ class _CollectionIndexing(_CollectionLeftOut):
                             owner: bool = True, key_files: bool = False,
                             sender: Optional[str] = None,
                             limited: bool = False,
-                            may_replace: Optional[dict] = None) -> dict:
+                            may_replace: Optional[dict] = None,
+                            into: Optional[str] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
         *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*,
-        *sender*, *limited*, *may_replace*: see ``add_uploads``.
+        *sender*, *limited*, *may_replace*, *into*: see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -873,7 +874,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             filename = upload_name(up)
             data = up.get("data") or b""
             digest = hashlib.sha256(data).hexdigest()
-            key = self._upload_key(filename, digest, sender, limited)
+            key = self._upload_key(filename, digest, sender, limited, into)
             known = self._meta["docs"].get(key)
             if (known and known.get("hash") != digest and may_replace is not None
                     and may_replace.get(key) != known.get("hash")):
@@ -965,7 +966,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "chunks": len(self._chunks), "saved_as": saved_as,
-                **({"left_out_keys": [{"path": k, "members": left}
+                **({"left_out_keys": [_archive_told(k, left, self._meta["docs"])
                                       for k, left in keys.archives.items() if left]}
                    if owner else {})}
 
