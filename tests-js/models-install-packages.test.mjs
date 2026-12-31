@@ -124,6 +124,22 @@ test("install packages: a failed install is reported as an error with the reason
             JSON.stringify(toasts));
 });
 
+test("install packages: only with the right, and while other devices can connect the list says where they go", async () => {
+  const { window } = await open([NEEDS]);
+  runScript(window, "setRights({ may: { packages: false } });");
+  await window.refreshModelsPage();
+  assert.equal(rowButton(window, "kimi", "install packages"), undefined);
+
+  runScript(window, "setRights({ may: { packages: true } }); caps.networkBind = true; caps.container = true;");
+  await window.refreshModelsPage();
+  const clicked = rowButton(window, "kimi", "install packages").onclick();
+  await settle(10);
+  const body = window.document.getElementById("modal-body").textContent;
+  modalButton(window, "Cancel").onclick();
+  await clicked;
+  assert.match(body, /LocaLM downloads them and installs them on the computer it runs on\. This LocaLM runs in a container\. A new container does not have the packages\./);
+});
+
 // The server's refusals as the page's list has them; tests/test_server_texts_are_swapped_whole.py holds it to the server.
 const REFUSALS = JSON.parse(/export const REMEDIES = (\{[\s\S]*?\n\});/.exec(
   readFileSync(new URL("../localm/plugins/gui/static/app/remedies.js", import.meta.url), "utf-8").replace(/\r/g, ""))[1])
@@ -134,7 +150,7 @@ const XGRAMMAR = { plan_id: "g1", modules: ["xgrammar"], packages: ["xgrammar"],
                    adds: [{ name: "xgrammar", version: "0.2.9", source: "pypi.org" }] };
 
 /** A chat with a fixed format whose first request is refused for want of the package. */
-async function refusedFormat({ rights = { may: { plugins: true }, network_bind: false }, end, detail = NO_PACKAGE, peers } = {}) {
+async function refusedFormat({ rights = { may: { plugins: true, packages: true } }, end, detail = NO_PACKAGE, peers } = {}) {
   const calls = [];
   const packages = makeFetch([PLAIN], calls, end ? { end } : {});
   let asked = 0;
@@ -225,8 +241,8 @@ test("a fixed format: the button is there again after another chat was open, and
   assert.equal(doc.querySelector(".media-offer"), null);
 });
 
-test("a fixed format: no button without the right, while other devices can connect, for another refusal, or for a model of another LocaLM", async () => {
-  for (const how of [{ rights: { may: { plugins: false }, network_bind: false } }, { rights: { may: { plugins: true }, network_bind: true } },
+test("a fixed format: no button without the right, for another refusal, or for a model of another LocaLM", async () => {
+  for (const how of [{ rights: { may: { plugins: true, packages: false } } },
     { detail: "the grammar could not be parsed" }, { detail: NO_GRAMMAR }, { peers: { plain: { instance_id: "x" } } }]) {
     assert.equal((await refusedFormat(how)).offer, null, JSON.stringify(how));
   }

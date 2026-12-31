@@ -2742,10 +2742,9 @@ class PluginManager:
         return {spec.scope or name for name, spec in self.discover().items()}
 
     def install_plugin_deps(self, name: str, *, on_progress=None):
-        """Install a plugin's declared pip extras on THIS host. HOST-ONLY: an
-        HTTP route must confirm the server is loopback-bound
-        (``deps_task.host_pip_allowed``) before calling this; the CLI is always
-        host-side. Returns a ``deps.InstallResult`` (a no-op success when the
+        """Install a plugin's declared pip extras on THIS host. An HTTP route
+        must ask ``deps_task.may_install_packages`` before calling this; the CLI is
+        always host-side. Returns a ``deps.InstallResult`` (a no-op success when the
         plugin declares none)."""
         from localm.plugins import deps
         spec = self._spec_for(name)
@@ -2779,7 +2778,7 @@ class PluginManager:
 
     def start_dep_install(self, name: str):
         """Start (or return the still-running) background dep install for *name*.
-        HOST-ONLY: the route confirms the request is local first. Idempotent while
+        The route asks ``deps_task.may_install_packages`` first. Idempotent while
         a task is running so a double-click does not launch two pip runs."""
         from localm.plugins.deps_task import DepInstallTask, run_dep_install
         with self._dep_tasks_lock:

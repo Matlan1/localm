@@ -13,22 +13,22 @@ const here = dirname(fileURLToPath(import.meta.url));
 const staticDir = join(here, "..", "localm", "plugins", "gui", "static");
 const catalog = (id) => JSON.parse(readFileSync(join(staticDir, "i18n", `${id}.json`), "utf-8"));
 const LANGS = { en: {}, de: catalog("de"), es: catalog("es"), fr: catalog("fr") };
-const ALL = { owner: true, settings: true, models: true, plugins: true };
-const NONE = { owner: false, settings: false, models: false, plugins: false };
+const ALL = { owner: true, settings: true, models: true, plugins: true, packages: true };
+const NONE = { owner: false, settings: false, models: false, plugins: false, packages: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV",
   file: "M\u00fcller 1.gguf", need: "8.5 GB", free: "3.0 GB", have: "12.8",
   family: "GPT-2", format: "EXL2", wanted: "1.7.6", found: "1.8.0" };
 
-async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
+async function page(lang = "en", may = ALL, load = loadApp) {
   const { window } = load();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
   await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, renderChat, chat, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
-  window.__p.setRights({ may, network_bind });
+  window.__p.setRights({ may });
   return window;
 }
 
@@ -228,7 +228,7 @@ const NOTES = [
 ];
 
 test("what the scan says of one model is in the page's language, and a quote from the model stays", async () => {
-  const window = await page("de", ALL, false, loadAppWithPages);
+  const window = await page("de", ALL, loadAppWithPages);
   const p = window.__p;
   const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
   const lines = [
@@ -431,9 +431,9 @@ test("somebody who may not press the button reads the sentence without it", asyn
   assert.match(scoped.pageText(runtime), /Reinstall the runtime in Settings/);
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
     + "or run: localm config net_mode ask."), /off\. Only the person who runs this LocaLM can fix this\.$/);
-  const shared = (await page("en", ALL, true)).__p;
-  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no plugin or model packages\..*"Install dependencies" beside voice/);
-  const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
+  const keyless = (await page("en", { ...ALL, packages: false })).__p;
+  assert.match(keyless.pageText(packages), /While other devices can reach LocaLM, it installs plugin and model packages only for somebody signed in with the owner key\.$/);
+  const scopedAndShared = (await page("en", { ...NONE, plugins: true })).__p;
   assert.match(scopedAndShared.pageText(packages), /Only the person who runs this LocaLM can fix this\.$/);
 });
 
@@ -650,7 +650,7 @@ test("a text that only looks like an answer stays as it is", async () => {
 });
 
 test("a refused alias is shown in the page's language", async () => {
-  const window = await page("de", ALL, false, loadAppWithPages);
+  const window = await page("de", ALL, loadAppWithPages);
   const answers = window.fetch;
   window.fetch = (url, opts) => {
     const u = String(url);

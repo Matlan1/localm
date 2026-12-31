@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Routes + helpers for the GUI's host-side dependency install.
 
-Key security property under test: a NON-local (remote) client is refused (403)
-even with the PLUGINS_ADMIN scope - a remote client must never trigger a
-server-side pip. The happy path (local operator) starts a background task and
+Key security property under test: on a network bind a client without the owner
+key is refused (403), even with the PLUGINS_ADMIN scope (every kind of caller:
+test_packages_need_the_owner_key.py). The happy path (local operator) starts a background task and
 streams its progress over SSE.
 """
 
@@ -65,7 +65,7 @@ def test_install_deps_remote_is_forbidden(app_mgr, monkeypatch):
     with TestClient(app) as c:
         r = c.post("/api/plugins/voice/install-deps")
     assert r.status_code == 403
-    assert "Bind address" in r.json()["detail"]
+    assert r.json()["detail"] == deps_task.OWNER_KEY_NEEDED
 
 
 def test_events_remote_is_forbidden(app_mgr, monkeypatch):

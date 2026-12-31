@@ -778,7 +778,7 @@ export async function refreshModelsPage() {
         };
         actions.appendChild(reload);
       }
-      if (m.packages && m.packages.installable) {
+      if (m.packages && m.packages.installable && mayDo("packages")) {
         const pkgBtn = el("button", "primary", t("models.action.packages"));
         pkgBtn.title = t("models.packages.hint", { packages: m.packages.addable.join(", ") });
         pkgBtn.onclick = () => installModelPackages(m.name, pkgBtn);
@@ -897,6 +897,9 @@ function confirmPackages(name, plan, intro) {
     openModal(t("models.packages.title", { name }), (body) => {
       body.appendChild(el("p", "", t(intro,
                                      { packages: (plan.packages || []).join(", ") })));
+      if (caps.networkBind !== false) {
+        body.appendChild(el("p", "", [t("packages.where"), caps.container ? t("packages.container") : ""].filter(Boolean).join(" ")));
+      }
       if ((plan.adds || []).length) {
         const list = el("ul", "packages-plan");
         for (const a of plan.adds) {
