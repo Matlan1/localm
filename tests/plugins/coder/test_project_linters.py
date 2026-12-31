@@ -1127,17 +1127,18 @@ def test_the_reason_a_task_did_not_finish_does_not_repeat_what_changed_during_a_
 
 
 @pytest.mark.parametrize("linter", _LINTERS, ids=lambda linter: linter.name)
-@pytest.mark.parametrize("answer", ["no", "run nothing", "yes"])
+@pytest.mark.parametrize("answer", ["no", "run nothing", "restricted", "yes"])
 def test_every_linter_needs_the_yes_for_the_checks_of_the_project(bench, linter, answer):
     settings, file, *_ = _CASES.get(linter.name) or _FORMATTERS[linter.name]
     bench.write({file: "x\n", **settings})
     asked = []
-    agent = _make_agent(bench.folder, auto_approve=False, confirm_handler=lambda call, agent=None: True)
+    agent = _make_agent(bench.folder, auto_approve=False, confirm_handler=lambda call, agent=None: True, restricted=answer == "restricted")
     agent.checks_asker = lambda names: asked.append(names) or (True, False)
     if answer == "no":
         agent.checks_session[config_key(agent.checks_folder)] = False
     order = "change the file" + (", but do not run anything" if answer == "run nothing" else "")
     _run(agent, order, [_call("read_file", path=file), _call("write_file", path=file, content="y\n"), "Done."])
+    assert (bench.folder / file).read_text(encoding="utf-8") == "y\n"
     own = any(linter.name.split(" ")[0] in " ".join(argv) for argv, *_ in bench.started)
     assert own is (answer == "yes")
     assert bool(asked) is (answer == "yes" and linter.name not in {"ruff", *_NOT_ASKED})
