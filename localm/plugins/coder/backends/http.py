@@ -69,9 +69,6 @@ _IDENTIFY_MAX_BYTES = 4096
 # keeps the existing behaviour.
 
 
-# Seconds between two looks at whether the server's model is still being changed.
-
-
 class CoderAuthError(RuntimeError):
     """The inference server rejected the request for auth reasons (401/403).
 
