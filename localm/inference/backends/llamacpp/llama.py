@@ -5252,12 +5252,13 @@ class LlamaCpp:
         return bool(api.llama_memory_seq_rm(mem, seq, keep, -1))
 
     def _window_reaches(self, mem, seq: int, keep: int) -> bool:
-        """Whether the cache of sequence *seq* holds every position the sliding
-        window reads when position *keep* is decoded next. llama.cpp before
-        b13791 leaves the positions outside the window out of a copied state
-        and gives their cells to other sequences. True without a sliding
-        window, with recurrent layers (their state cannot go back at all), and
-        when the runtime cannot say. A False is logged at INFO. Never raises."""
+        """Whether the cache of sequence *seq* holds every position a sliding
+        window of the model's size can read when position *keep* is decoded
+        next. llama.cpp before b13791 leaves the positions outside the window
+        out of a copied state and gives their cells to other sequences. True
+        without a sliding window, with recurrent layers (not asked: their first
+        held position is that of the recurrent state), and when the runtime
+        cannot say. A False is logged at INFO. Never raises."""
         from localm.debuglog import logger
         model = self._model_ptr
         try:
