@@ -136,10 +136,11 @@ _THINK_BARE_CLOSE_RE = re.compile(
     r"<\s{0,4}/\s{0,4}(?:reasoning|thinking|thought|reflection)\s{0,4}>", re.IGNORECASE)
 
 # The same tags with the blanks and the visible character after them that can show
-# that the line names the tag (_Line.names_tag). A bracket or brace is left out: it
-# can open a marker or a call, or end one.
-_AFTER_A_NAME = (r"(?:[ \t]{0,4}[!-/:;=?@\\^_`|~\u2018-\u201f\u2026]"
-                 r"|[ \t]{1,4}[0-9A-Za-z\u00c0-\u1fff\u3040-\ud7ff])")
+# that the line names the tag (_Line.names_tag). A square bracket, a brace and "<" are
+# left out: they can open a marker or a call, or end one.
+_AFTER_A_NAME = (r"(?:[ \t]{0,8}[!-/:;=?@\\^_`|~\u00a1-\u167f\u1681-\u1fff\u200b-\u2027"
+                 r"\u202a-\u202e\u2030-\u205e\u2060-\u2fff\u3001-\U0010ffff]"
+                 r"|[ \t]{1,8}[0-9A-Za-z])")
 _NAMED_OPEN_RE = re.compile(_THINK_BARE_OPEN_RE.pattern + _AFTER_A_NAME, re.IGNORECASE)
 _NAMED_CLOSE_RE = re.compile(_THINK_BARE_CLOSE_RE.pattern + _AFTER_A_NAME, re.IGNORECASE)
 
@@ -1161,23 +1162,27 @@ class _Line:
 
     def advance(self, text: str) -> None:
         if text:
-            head, brk, tail = text.rpartition("\n")
-            self.visible = bool(tail.strip()) or (self.visible and not brk)
+            _head, brk, tail = text.rpartition("\n")
+            self.visible = (bool(_DEFERRED_TURN_RE.sub("", tail).strip())
+                            or (self.visible and not brk))
             self.last = text[-1]
 
     def names_tag(self, after: str) -> Optional[bool]:
         """Whether a tag that comes next, followed by *after*, is a word of the line
         (``the <think> tag``, ``"<think>"``) and opens no block: text stands before it
         with a space, a quote or a bracket, and behind it comes neither a line break
-        nor, at once, the first word of a thought. None while *after* does not say."""
+        nor, at once, the first word of a thought, nor ``_NAME_GAP`` blanks. None while
+        *after* does not say."""
         if not self.visible or self.last not in _BEFORE_A_WORD:
             return False
+        after = after[:_NAME_GAP]
         rest = after.lstrip(" \t")
         if not rest:
-            return None
+            return None if len(after) < _NAME_GAP else False
         return rest[0] not in "\r\n<" and (len(rest) < len(after) or not rest[0].isalnum())
 
 
+_NAME_GAP = 64
 _BEFORE_A_WORD = " \t\"'`\u201c\u2018([{*_"
 
 
@@ -1247,7 +1252,7 @@ class _CallFollower:
 
 
 # Blanks and the character behind them.
-_NEXT_WORD_RE = re.compile(r"[ \t]*[\s\S]")
+_NEXT_WORD_RE = re.compile(r"[ \t]{0,%d}[\s\S]?" % _NAME_GAP)
 
 
 def split_think(text: str, exit_marker=None) -> tuple[str, str]:

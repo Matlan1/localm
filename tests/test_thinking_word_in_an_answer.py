@@ -32,6 +32,7 @@ def _streamed(text: str, cuts) -> tuple[str, str]:
     "Write <think>.",
     "In `<thinking>` and `</thinking>` the word stays.",
     "- a <reflection>, a <thought> and a <reasoning> tag",
+    "Use <thinking>     here, a <thought> \u2014 and <reasoning>\u3001 too.",
 ])
 def test_a_line_that_names_the_tag_keeps_it(text):
     assert split_think(scrub_text(text)) == (text, "")
@@ -48,6 +49,8 @@ def test_a_line_that_names_the_tag_keeps_it(text):
     ("<think> plan", "", " plan"),
     ("Text.\n  <think> plan", "Text.\n  ", " plan"),
     ("Text <think>", "Text ", ""),
+    ("Text <think>" + " " * 70 + "a", "Text ", " " * 70 + "a"),
+    ("(<think>a" + " " * 70 + "b", "(", "a" + " " * 70 + "b"),
     ("<think>a</think>One <think> mention", "One <think> mention", "a"),
 ])
 def test_thinking_in_an_answer_is_still_taken_out(text, answer, thought):
@@ -57,7 +60,7 @@ def test_thinking_in_an_answer_is_still_taken_out(text, answer, thought):
 
 def test_the_stream_gives_the_same_as_the_whole_text():
     rnd = random.Random(3)
-    words = ["<think>", "</think>", "<thinking>", "</thinking>", " ", "\n", "a", "`", "```", '"', "(", ".", "[", "<b>",
+    words = ["<think>", "</think>", "<thinking>", "</thinking>", " ", " " * 63, "\n", "<|start|>", "<|message|>", "a", "`", "```", '"', "(", ".", "[", "<b>",
              "<|channel>thought\n", "<channel|>"]
     for _ in range(4000):
         text = "".join(rnd.choice(words) for _ in range(rnd.randint(1, 10)))

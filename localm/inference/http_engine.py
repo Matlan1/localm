@@ -282,6 +282,7 @@ class HttpEngine:
             (getattr(resp, "headers", None) or {}).get(HEADER))
         self.thinking_in_force = (getattr(resp, "headers", None) or {}).get(THINKING_HEADER)
         last_piece = ""
+        thinking_open = False
         for raw in resp.iter_lines(decode_unicode=True):
             if not raw:
                 continue
@@ -339,13 +340,21 @@ class HttpEngine:
             # so a reasoning_content value can never itself contain an intact
             # "</think>" - reinjecting one here cannot confuse the client-side
             # splitter that re-parses this wrapped stream.
+            # Reasoning behind answer text is one block that begins with a line break, so no
+            # reader takes its tag for a word of the line (textnorm._Line.names_tag).
             reasoning = delta.get("reasoning_content")
-            if reasoning:
+            if reasoning and last_piece:
+                yield reasoning if thinking_open else f"<think>\n{reasoning}"
+                thinking_open = True
+            elif reasoning:
                 yield f"<think>{reasoning}</think>"
             piece = delta.get("content")
             if piece:
                 last_piece = piece
-                yield piece
+                yield f"</think>{piece}" if thinking_open else piece
+                thinking_open = False
+        if thinking_open:
+            yield "</think>"
 
 
 def remote_model_status(base_url: str, token: Optional[str] = None,

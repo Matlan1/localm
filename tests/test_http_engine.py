@@ -56,6 +56,18 @@ def _sse_reasoning(*deltas):
     return r
 
 
+def test_reasoning_behind_answer_text_is_taken_out_whole(monkeypatch):
+    from localm.textnorm import ThinkSplitter
+    monkeypatch.setattr("requests.post", lambda *a, **k: _sse_reasoning(
+        {"content": "One moment. "}, {"reasoning_content": " The user"}, {"reasoning_content": " wants"},
+        {"content": "It is 4. "}, {"reasoning_content": " Right."}))
+    splitter = ThinkSplitter()
+    parts = [splitter.feed(piece) for piece in HttpEngine("http://x/v1").chat_stream(
+        [{"role": "user", "content": "hi"}])] + [splitter.flush()]
+    assert "".join(c for c, _ in parts) == "One moment. It is 4. "
+    assert "".join(r for _, r in parts) == "\n The user wants\n Right."
+
+
 def test_chat_stream_surfaces_reasoning_content(monkeypatch):
     """The server splits <think> reasoning into its own `reasoning_content` SSE
     field; HttpEngine must re-wrap it in inline <think>...</think> markers (like
