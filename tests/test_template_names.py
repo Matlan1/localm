@@ -143,6 +143,12 @@ def test_a_template_that_cannot_be_read_uses_the_budget_too():
     assert STEPS - budget.left > 1000
 
 
+def test_a_call_costs_steps_for_every_macro_it_can_mean():
+    budget = template_names.Budget(STEPS)
+    template_names.internal_lookup("{% macro m() %}{% endmacro %}" * 200 + "{{ m() }}" * 100, budget)
+    assert STEPS - budget.left > 200 * 100 * 20
+
+
 def test_the_reading_stops_at_its_steps():
     source = "{% macro a(x) %}" + "{{ a(x~'_') }}" * 3000 + "{% endmacro %}{{ a('') }}"
     with pytest.raises(template_names.TooMuch):
@@ -181,8 +187,10 @@ def test_nothing_of_a_template_is_compiled_or_rendered(monkeypatch):
 
 @pytest.mark.parametrize("found,state", [([], "stale"), ([Finding("trailing-data", "high", "data follow")], "fresh")])
 def test_a_result_of_the_scanner_before_holds_only_with_a_finding(tmp_path, found, state):
-    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
-    (tmp_path / "model.safetensors").write_bytes((2).to_bytes(8, "little") + b"{}")
-    report = ScanReport(path=str(tmp_path), findings=found, checked=["file layout"])
-    record = {**model_scan.result_record(report, model_scan.file_stamp(tmp_path)), "scanner": template_lint.SCANNER_VERSION - 1}
-    assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, tmp_path)[0] == state
+    folder = tmp_path / "m"
+    folder.mkdir()
+    (folder / "config.json").write_text("{}", encoding="utf-8")
+    (folder / "model.safetensors").write_bytes((2).to_bytes(8, "little") + b"{}")
+    report = ScanReport(path=str(folder), findings=found, checked=["file layout"])
+    record = {**model_scan.result_record(report, model_scan.file_stamp(folder)), "scanner": template_lint.SCANNER_VERSION - 1}
+    assert model_scan.integrity_state({model_scan.INTEGRITY_KEY: record}, folder)[0] == state

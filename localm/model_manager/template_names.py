@@ -234,7 +234,7 @@ class _Reader:
                     turn = self._all(turn, more)
                     if not any(t in _PIECES for t in more - _EMPTY if _is_text(t)):
                         break
-                before = None if before is None or turn is None else self._all(before, turn, *(x for x in ends if x))
+                before = None if before is None or turn is None else self._all(before, turn, *(end for end in ends if end is not None))
             elif kind in (n.Macro, n.CallBlock, n.Block):
                 params, defaults = ([], []) if kind is n.Block else (s.args, s.defaults)
                 for param, default in zip(params[len(params) - len(defaults):], defaults, strict=True):
