@@ -634,7 +634,7 @@ def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Pat
 
 
 # What PHP and Ruby say when a package or a program of one is not there.
-_LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<gems>\S+-\d\S*?),? .*in (?:locally installed gems|any of the sources)"
+_LACKING = re.compile(r"Could not find gem '(?P<gem>[^']+)'|Could not find (?P<gems>(?>[\w.-]+))(?=[^\n]{0,200}? in (?:locally installed gems|any of the sources))"
                       r"|can't find (?:gem|executable) (?P<named>\S+)|No such file or directory -- (?P<searched>[\w-]+) \(LoadError\)|^Could not open input file: (?:\S*[/\\])?(?P<file>[\w-]+)$", re.M)
 
 
@@ -683,7 +683,7 @@ _PEST_TOTAL = re.compile(r"^[ \t]*Tests:[ \t]+((?:\d+ [a-z]+(?:, )?)+) \(\d+ ass
 def _php(text: str) -> tuple[str, str]:
     """PHPUnit, Pest and what prints like them."""
     for found in _PEST_TOTAL.findall(text):
-        counts = {word: int(n) for n, word in re.findall(r"(\d+) ([a-z]+)", found)}
+        counts = {word: int(n) for n, word in re.findall(r"(?<!\d)(\d++) ([a-z]+)", found)}
         left = sum(counts.pop(word, 0) for word in ("skipped", "todo", "todos", "incomplete", "notes"))
         if counts.get("failed"):
             return FAILED, _ALLOWED

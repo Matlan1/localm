@@ -47,7 +47,7 @@ _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Z
     r"^(?:\[\w+\] )*(?:.{0,200}(?:Non-parseable|Malformed|Non-readable) POM |error: failed to parse manifest at `"
     r"|(?:Build|Settings) file '|CMake Error at |\[ERROR\] +The project \S+ \()FILE(?![\w./\\-])",
     r"^ImportError while loading conftest 'FILE'", r"^ ?Exception during run: \w*Error\b.*\n(?: +at .*(?:node:|node_modules).*\n)* +at (?:.* \()?FILE:\d+:\d+",
-    r"^(?:.*: )?(?:--> )?FILE:\d+: (?:syntax error|.*\(SyntaxError\))", r"^(?:rake aborted!\n.*|.*in [`'].*[`']): --> FILE$", r"^FILE:\d+:in [`'].*\(\w*(?:Error|Exception)\)$",  # Ruby
+    r"^FILE:\d+: (?:syntax error|[^(\n]*\(SyntaxError\))", r"in [`'][^`'\n]*[`']: --> FILE$", r"^FILE:\d+:in [`'].*\(\w*(?:Error|Exception)\)$",  # Ruby
     r"^(?:An error occurred while loading|While loading) FILE(?:\.(?: -|$)| a `)",
     r"^(?:PHP )?(?:Parse|Fatal) error: .* in FILE(?: on line |:)\d+", r"^Message: .*\nLocation: FILE:\d+$", r"^  at FILE:\d+\n(?: +(?:\u279c +)?\d+\u2595.*\n?)",  # PHP
     r"^error: .{0,300}\bconfig.{0,300}?FILE(?![\w./\\-])", r"^npm (?:error|ERR!) code EJSONPARSE\nnpm (?:error|ERR!) path FILE$"))

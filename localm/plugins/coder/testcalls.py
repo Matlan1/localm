@@ -265,9 +265,8 @@ def _shell_text(name: str, words: list[str]) -> str:
     return ""
 
 
-# A test file of Ruby, and code for ``-e`` that loads such files.
+# A test file of Ruby.
 _RUBY_TEST = re.compile(r"(?:^|[/\\])(?:tests?|test_[^/\\]*|[^/\\]*_(?:test|spec))\.rb$", re.IGNORECASE)
-_LOADS_TESTS = re.compile(r"(?=.*\b(?:require|load)\b).*(?:test|spec)")
 
 
 def _ruby_script(words: list[str]) -> Optional[list[str]]:
@@ -278,7 +277,8 @@ def _ruby_script(words: list[str]) -> Optional[list[str]]:
         if words[at] == "-S":
             return words[at + 1:]
         if words[at] == "-e":
-            return ["ruby_test_file", *words[at + 2:]] if _LOADS_TESTS.search(" ".join(words[at + 1:at + 2])) else None
+            return ["ruby_test_file", *words[at + 2:]] if re.search(
+                r"\b(?:require|load)\b", code := " ".join(words[at + 1:at + 2])) and re.search("test|spec", code) else None
         at += 2 if words[at] in ("-I", "-r", "-C", "-E") else 1
     script = words[at + (words[at:at + 1] == ["--"]):]
     if script and _name(script[0]) == "bundled.rb":
