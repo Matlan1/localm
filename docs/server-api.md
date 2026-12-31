@@ -1805,7 +1805,8 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
 
 With `pin: false`, `model` is only preferred: another installed model may answer ([Which model answers](#which-model-answers)),
-a session that is open already keeps its model, and a key that may not switch models gets the loaded one.
+a session that is open already keeps its model, and a key that may not switch models gets the loaded one, except for a model
+another LocaLM answers with: every key that may use the coder may name that one.
 
 A `409` means the session is busy or closed, or loading the model needs your consent (`confirm_required`). To agree, send the
 request again with the field named under [Agree to a load](#agree-to-a-load).

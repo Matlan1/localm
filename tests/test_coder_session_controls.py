@@ -1463,6 +1463,48 @@ def test_switching_a_session_to_a_peer_routed_model_loads_nothing_here(
         assert backend.model_pinned is pin
 
 
+@pytest.mark.parametrize("pin", [False, True])
+def test_a_key_that_may_not_switch_models_starts_on_a_peer_routed_model(
+        tmp_path, monkeypatch, pin):
+    from localm.config import save_registry
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    save_registry({"local": {}, "shared": {}})
+    app.state.active_model = lambda: ""
+    _peer_routed(monkeypatch, "shared")
+    loads = _recording_switch(app)
+    key = _scoped(app)
+    with TestClient(app) as client:
+        asked = {"cwd": str(proj), "pin": pin}
+        r = client.post("/api/coder/sessions", headers=key, json={**asked, "model": "shared"})
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == "shared" and r.json()["model_pinned"] is pin
+        backend = app.state.coder_sessions.get(r.json()["id"]).agent.backend
+        body = backend._body([{"role": "user", "content": "x"}], stream=False)
+        assert body["model"] == "shared"
+        refused = client.post("/api/coder/sessions", headers=key,
+                              json={"cwd": str(proj), "model": "local"})
+        assert refused.status_code == 403, refused.text
+        assert loads == []
+
+
+def test_a_key_that_may_not_switch_models_moves_its_session_to_a_peer_routed_model(
+        tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    save_registry({"local": {}, "shared": {}})
+    _peer_routed(monkeypatch, "shared")
+    loads = _recording_switch(app)
+    key = _scoped(app)
+    with TestClient(app) as client:
+        sid = _start(client, key, proj)
+        r = client.post(f"/api/coder/sessions/{sid}/model", headers=key, json={"model": "shared"})
+        assert r.status_code == 200, r.text
+        assert r.json()["model"] == "shared"
+        refused = client.post(f"/api/coder/sessions/{sid}/model", headers=key, json={"model": "local"})
+        assert refused.status_code == 403, refused.text
+        assert loads == []
+
+
 def test_starting_a_session_on_a_peer_routed_model_loads_nothing_here(
         tmp_path, monkeypatch):
     from localm.config import save_registry
