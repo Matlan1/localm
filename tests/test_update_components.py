@@ -608,10 +608,12 @@ def test_an_older_exact_pin_of_the_same_build_family_is_updated(tmp_path, home, 
 def test_torch_args_asks_the_staged_tree_itself(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from localm import hwdetect
-    venv = tmp_path / "venv"
-    _dist(venv / "Lib" / "site-packages", "torch", "2.14.1+cpu", {"torch/__init__.py": b""})
-    have = hwdetect.installed_torch(venv)
-    assert uc.torch_args(root, "cuda", venv) == hwdetect.torch_pip_args("cuda", installed=have)
+    empty, cpu_build = tmp_path / "empty", tmp_path / "cpu-build"
+    empty.mkdir()
+    _dist(cpu_build / "Lib" / "site-packages", "torch", "2.14.1+cpu", {"torch/__init__.py": b""})
+    for venv in (empty, cpu_build):
+        have = hwdetect.installed_torch(venv)
+        assert uc.torch_args(root, "cuda", venv) == hwdetect.torch_pip_args("cuda", installed=have)
 
 
 # ------------------------------- the managed ComfyUI --------------------------
