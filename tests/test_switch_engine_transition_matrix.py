@@ -2291,7 +2291,7 @@ class TestTooBigEvenAfterEviction:
         a = _SizedResident("model-a")
         b = GatedEngine("model-b")
         env = _install(monkeypatch, {"model-a": a, "model-b": b}, total=_TOO_SMALL)
-        monkeypatch.setattr(hs, "_shared_vram_holds", lambda: shared)
+        monkeypatch.setattr(hs, "_shared_vram_holds", lambda *a: shared)
         monkeypatch.setattr(hs, "_peer_vram_holds", lambda: peers)
         _seat("model-a", a, active=True)
 
@@ -2305,7 +2305,7 @@ class TestTooBigEvenAfterEviction:
         b = GatedEngine("model-b")
         env = _install(monkeypatch, {"model-a": a, "model-b": b}, total=_TOO_SMALL)
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: {"native image/video worker": "idle"})
+                            lambda **k: {"native image/video worker": "idle"})
         _seat("model-a", a, active=True)
 
         res = asyncio.run(hs.switch_engine("model-b", env.factory))
@@ -2396,9 +2396,9 @@ class _SharedBox:
         monkeypatch.setattr("localm.inference.speech.reset_speech",
                             lambda force=True: self._reset("speech"))
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: dict(self.media))
+                            lambda **k: dict(self.media))
         monkeypatch.setattr("localm.vram.loaded_native_media_runtimes",
-                            lambda: list(self.media))
+                            lambda **k: list(self.media))
         monkeypatch.setattr("localm.vram.stop_idle_native_media", self._stop_idle_media)
 
         def _ask_peer(**kwargs):
@@ -2418,7 +2418,7 @@ class _SharedBox:
         self.loaded.discard(kind)
         return was
 
-    def _stop_idle_media(self):
+    def _stop_idle_media(self, **kwargs):
         from localm.vram import MEDIA_BUSY, MEDIA_STOPPED
         out = {}
         for name, state in list(self.media.items()):
@@ -2557,7 +2557,7 @@ class TestSharedModelsCountedBeforeEviction:
                                    total=_TOO_SMALL, holds={})
         _seat("model-a", a, active=True)
         monkeypatch.setattr("localm.vram.native_media_runtime_states",
-                            lambda: {"native music runtime": "idle"})
+                            lambda **k: {"native music runtime": "idle"})
 
         with caplog.at_level("INFO", logger="localm"):
             res = asyncio.run(hs.switch_engine("model-b", env.factory))

@@ -137,14 +137,16 @@ def test_build_app_gives_the_app_the_launcher_factory(registry, monkeypatch):
     from localm.inference import http_server as hs
     from localm.plugins.gui import cli as guicli
     monkeypatch.setattr(hs, "_engine_factory", hs._engine_factory)
+    monkeypatch.setattr(hs, "_factory_device", None)
 
     def make(name):
         return None
 
     plan = guicli._BindPlan(host="127.0.0.1", from_config=False)
     plan.port, plan.self_host = 8642, "127.0.0.1"
-    app = guicli._build_app(None, make, plan, api_mode=True)
+    app = guicli._build_app(None, make, plan, api_mode=True, device="cuda:1")
     assert app.state.engine_factory is make and hs._engine_factory is make
+    assert hs._factory_device == "cuda:1"
 
 
 class TestGgufDeviceCpu:

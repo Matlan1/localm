@@ -185,7 +185,7 @@ class TestSharedVramHolds:
         monkeypatch.setattr(emb, "resident_vram_hold", lambda: embedder)
         monkeypatch.setattr(reranker, "resident_vram_hold", lambda: rerank)
         monkeypatch.setattr(speech, "resident_vram_hold", lambda: speak)
-        monkeypatch.setattr(vram, "native_media_runtime_states", lambda: dict(media or {}))
+        monkeypatch.setattr(vram, "native_media_runtime_states", lambda **k: dict(media or {}))
 
     def test_nothing_loaded(self, monkeypatch):
         self._modules(monkeypatch)

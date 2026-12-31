@@ -223,6 +223,215 @@ def test_free_vram_is_polled_after_a_stop(monkeypatch):
     assert [p["before_bytes"] for p in polls] == [4 * GB]
 
 
+# --- an engine on a graphics card the job or load does not use --------------------
+
+def _cards_chosen(monkeypatch, *, engine_on, main, ids=None, unusable=(), there=(0, 1), split=None):
+    """The sd.cpp worker restricted to the card *engine_on* (a ``card_use.identity``, None for one that
+    is not restricted) while the card *main* (or the cards *split*) is chosen, on a computer with the
+    cards *there*, of which llama.cpp cannot use those in *unusable*."""
+    from localm import card_code, discover
+    from localm.media import vulkan_cards
+    cards = [{"index": i, "name": f"RTX {i}", "total": 16 * GB, "free": 15 * GB} for i in there]
+    monkeypatch.setattr(card_code, "answer", lambda engine, ask=False: {})
+    monkeypatch.setattr(discover, "media_card", lambda maker, *a, **k: discover.MediaCard(index=main))
+    monkeypatch.setattr(vulkan_cards, "environment", lambda card: {vulkan_cards.VARIABLE: "0"})
+    monkeypatch.setattr(discover, "last_gpu_reading", lambda: cards)
+    monkeypatch.setattr(discover, "last_known_gpus", lambda: cards)
+    monkeypatch.setattr(discover, "left_out_cards", lambda readings: dict.fromkeys(unusable, object()))
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": split,
+                                         "gpu_choice": {"ids": ids or {}}})
+    monkeypatch.setattr(sd_shared.runner, "lies_on", engine_on)
+    monkeypatch.setattr(sd_shared.runner, "is_alive", lambda: True)
+
+
+@pytest.mark.parametrize("engine_on, main, ids, stopped", [
+    (0, 1, None, []),
+    (1, 1, None, ["sdcpp"]),
+    (None, 1, None, ["sdcpp"]),
+    (0, None, None, ["sdcpp"]),
+    (1, 5, None, ["sdcpp"]),
+    ((0, "GPU-a"), 1, {"1": "GPU-a"}, ["sdcpp"]),
+    ((1, "GPU-a"), 1, {"1": "GPU-b"}, []),
+], ids=["on another card", "on the chosen card", "not restricted", "nothing chosen",
+        "the chosen card is not there", "the chosen card under a new number",
+        "another card under its old number"])
+def test_an_engine_on_a_card_that_is_not_chosen_is_left_running(monkeypatch, engine_on, main, ids, stopped):
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=main, ids=ids)
+    assert _release(_Job(), "music", _settings(10), _reading(3)) == stopped
+    assert rt.calls == stopped
+
+
+@pytest.mark.parametrize("job, sd_backend, card, shown, stopped", [
+    ("image", "cuda", 1, False, False),
+    ("image", "vulkan", 1, True, False),
+    ("image", "vulkan", 1, False, True),
+    ("image", "vulkan", None, True, True),
+    ("music", "cuda", 1, False, True),
+    ("music", "cuda", 1, True, False),
+], ids=["a CUDA picture job", "a Vulkan job shown its card", "a Vulkan job not shown its card",
+        "a Vulkan job with no chosen card there", "a music job not shown its card",
+        "a music job shown its card"])
+def test_a_job_that_may_take_another_card_stops_the_engines_there_too(
+        monkeypatch, job, sd_backend, card, shown, stopped):
+    from types import SimpleNamespace
+
+    from localm import discover
+    from localm.media import vulkan_cards
+    from localm.media.sdcpp import runtime
+    from localm.media.koboldcpp import server
+    rt = _Runtimes(monkeypatch, sd_loaded=job == "music", music_loaded=job == "image")
+    _cards_chosen(monkeypatch, engine_on=0, main=1)
+    monkeypatch.setattr(server, "lies_on", lambda: 0)
+    monkeypatch.setattr(runtime, "resolve", lambda choice="auto": SimpleNamespace(backend=sd_backend))
+    monkeypatch.setattr(discover, "media_card", lambda maker, *a, **k: discover.MediaCard(index=card))
+    monkeypatch.setattr(vulkan_cards, "environment", lambda c: {"V": "0"} if shown else None)
+
+    released = _release(_Job(), job, _settings(10), _reading(3))
+
+    other = "sdcpp" if job == "music" else "koboldcpp"
+    assert released == ([other] if stopped else [])
+    assert rt.calls == released
+
+
+def _stop_if_idle(monkeypatch, rt):
+    def free_if_idle():
+        rt.calls.append("sdcpp")
+        rt.sd_loaded = False
+        return True
+    monkeypatch.setattr(sd_shared, "free_if_idle", free_if_idle)
+
+
+@pytest.mark.parametrize("engine_on, stopped", [(0, []), (1, ["sdcpp"])],
+                         ids=["on another card", "on the chosen card"])
+def test_a_chat_load_stops_and_waits_only_for_an_engine_on_a_chosen_card(monkeypatch, engine_on, stopped):
+    from localm.inference import http_server as hs
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+    _stop_if_idle(monkeypatch, rt)
+    monkeypatch.setattr(vram, "_vram_free_reading", lambda: (4 * GB, True, FREE_SCOPE_DEVICE))
+    waits = []
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda read, **kw: waits.append(kw) or (True, 8 * GB))
+
+    async def switch():
+        await hs._switch_free_own_media(asyncio.get_running_loop(), "chat")
+
+    asyncio.run(switch())
+    assert (rt.calls, len(waits)) == (stopped, len(stopped))
+
+
+@pytest.mark.parametrize("engine_on, named", [(0, {}), (1, {"native image/video worker": "busy"})],
+                         ids=["on another card", "on the chosen card"])
+def test_a_busy_engine_counts_for_a_chat_load_only_on_a_chosen_card(monkeypatch, engine_on, named):
+    _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+    monkeypatch.setattr(sd_shared, "is_busy", lambda: True)
+    monkeypatch.setattr(sd_shared, "free_if_idle", lambda: None)
+
+    assert vram.native_media_runtime_states(cards={1}) == named
+    assert vram.stop_idle_native_media(cards={1}) == {k: vram.MEDIA_BUSY for k in named}
+
+
+@pytest.mark.parametrize("engine_on, named", [(0, []), (1, ["native image/video worker"])],
+                         ids=["on another card", "on the chosen card"])
+def test_only_an_engine_on_a_chosen_card_is_taken_for_memory_beside_a_load(monkeypatch, engine_on, named):
+    from localm.inference.backends.llamacpp import _disturbed, _sizing
+    _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=1)
+
+    assert {n for n in _disturbed.own_beside() if "image/video" in n} == {f"the {n}" for n in named}
+    hint = _sizing.VramSizingMixin._vram_holder_hint(type("B", (_sizing.VramSizingMixin,), {})())
+    assert ("image/video worker is holding it" in hint) == bool(named)
+
+
+@pytest.mark.parametrize("model, device, main, unusable, there, engine_on, stopped", [
+    ("chat", "cuda:1", 0, (), (0, 1), 1, True),
+    ("chat", "cuda:1", 0, (), (0, 1), 0, False),
+    ("chat.gguf", "cuda:1", 0, (), (0, 1), 1, False),
+    ("chat.gguf", "cpu", 0, (), (0, 1), 0, False),
+    ("chat.gguf", None, 0, (0,), (0, 1), 1, True),
+    ("chat.gguf", None, 0, (0,), (0, 1, 2), 2, True),
+    ("chat.gguf", None, 5, (), (0, 1), 1, True),
+], ids=["on the named card", "not on the named card", "a GGUF takes no card name", "a load on the CPU",
+        "the chosen card cannot be used", "the load is spread over the other cards",
+        "the chosen card is not there"])
+def test_a_chat_load_stops_an_engine_on_a_card_it_goes_on(
+        monkeypatch, model, device, main, unusable, there, engine_on, stopped):
+    from localm.inference import http_server as hs
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=main, unusable=unusable, there=there)
+    _stop_if_idle(monkeypatch, rt)
+    monkeypatch.setattr(vram, "_vram_free_reading", lambda: (4 * GB, True, FREE_SCOPE_DEVICE))
+    monkeypatch.setattr(vram, "wait_for_vram_release", lambda read, **kw: (True, 8 * GB))
+    monkeypatch.setattr(hs, "_model_file", lambda name: model)
+    monkeypatch.setattr(hs, "_factory_device", None)
+    hs.set_engine_factory(hs._engine_factory, device=device)
+
+    async def switch():
+        await hs._switch_free_own_media(asyncio.get_running_loop(), "chat")
+
+    asyncio.run(switch())
+    assert rt.calls == (["sdcpp"] if stopped else [])
+
+
+def test_a_resident_model_is_judged_by_the_card_its_engine_names(monkeypatch):
+    from types import SimpleNamespace
+
+    from localm.inference import http_server as hs
+    _cards_chosen(monkeypatch, engine_on=None, main=0)
+    monkeypatch.setattr(hs, "_model_file", lambda name: "chat")
+    monkeypatch.setattr(hs, "_factory_device", None)
+    monkeypatch.setitem(hs._engines, "chat", SimpleNamespace(_backend_args={"device": "cuda:1"}))
+
+    assert hs._load_cards("chat") == {1}
+    assert hs._load_cards("another") == {0}
+
+
+@pytest.mark.parametrize("main, split, there, numbers", [
+    (1, None, (0, 1), {1}),
+    (0, [0, 1], (0, 1), {0, 1}),
+    (0, [0, 5], (0, 1), None),
+    (1, None, (), None),
+    (None, None, (0, 1), None),
+], ids=["one card", "a split", "a card of the split is not there", "no reading", "nothing chosen"])
+def test_the_cards_of_a_job_are_named_only_when_all_of_them_are_there(monkeypatch, main, split, there, numbers):
+    from localm import discover
+    _cards_chosen(monkeypatch, engine_on=None, main=main, split=split, there=there)
+
+    assert discover.job_card_numbers() == numbers
+    assert discover.load_card_numbers() == numbers
+
+
+@pytest.mark.parametrize("own_numbering", ["_native_gpu_index_space_is_opaque", "_driver_numbered"],
+                         ids=["the runtime", "the Linux drivers"])
+def test_no_card_is_named_where_the_cards_are_numbered_another_way(monkeypatch, own_numbering):
+    from localm import discover
+    _cards_chosen(monkeypatch, engine_on=None, main=1)
+    monkeypatch.setattr(discover, own_numbering, lambda *a: True)
+
+    assert discover.job_card_numbers() is None
+    assert discover.load_card_numbers() is None
+
+
+def test_a_named_card_is_not_matched_where_the_runtime_numbers_the_cards_itself(monkeypatch):
+    from localm import discover
+    _cards_chosen(monkeypatch, engine_on=None, main=0)
+    monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: True)
+
+    assert discover.load_card_numbers("cuda:1", gguf=False) is None
+
+
+def test_unloading_everything_stops_an_engine_on_any_card(monkeypatch):
+    rt = _Runtimes(monkeypatch, sd_loaded=True)
+    _cards_chosen(monkeypatch, engine_on=0, main=1)
+    _stop_if_idle(monkeypatch, rt)
+
+    assert vram.stop_idle_native_media() == {"native image/video worker": vram.MEDIA_STOPPED}
+    assert vram.native_media_runtime_states() == {}
+
+
 # --- loaded_native_media_runtimes (what this instance tells its peers) ------------
 
 def test_loaded_runtimes_are_named_for_the_peer_status(monkeypatch):
