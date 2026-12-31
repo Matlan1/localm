@@ -2062,18 +2062,18 @@
   "yarn test": [".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".svelte", ".ts", ".tsx", ".vue"]
  },
  "order": {
-  "c": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "python"],
-  "cpp": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "python"],
-  "csharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "python", "cmake", "meson", "make"],
-  "fsharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "python", "cmake", "meson", "make"],
-  "go": ["go", "cargo", "js", "deno", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"],
-  "java": ["maven", "gradle", "cargo", "go", "js", "deno", "dotnet", "python", "cmake", "meson", "make"],
-  "javascript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"],
-  "kotlin": ["gradle", "maven", "cargo", "go", "js", "deno", "dotnet", "python", "cmake", "meson", "make"],
-  "none": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"],
-  "python": ["python", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "cmake", "meson", "make"],
-  "rust": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"],
-  "typescript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"]
+  "c": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python"],
+  "cpp": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python"],
+  "csharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "fsharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "go": ["go", "cargo", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "java": ["maven", "gradle", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "javascript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "kotlin": ["gradle", "maven", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "none": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "python": ["python", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "cmake", "meson", "make"],
+  "rust": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"],
+  "typescript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make"]
  },
  "module_files": {
   "cmake": ["CMakeLists.txt"],

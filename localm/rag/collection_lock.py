@@ -29,8 +29,8 @@ it is, which is harmless because that successor IS alive. The record itself is
 written exactly once, at acquisition, and never rewritten.
 
 The lock file is ``<data dir>/rag/<name>.lock``, a SIBLING of the collection
-directory rather than a file inside it: ``delete_collection``'s rmtree would
-destroy an inside lock while it was held, and a stray file in the collection
+directory rather than a file inside it: ``delete_collection`` moves the folder away and would
+take an inside lock with it while it was held, and a stray file in the collection
 directory reads as collection data. ``check_collection_name`` forbids ``.``
 in a collection name, so ``<name>.lock`` can never collide with a
 collection directory, and ``collection_names()`` only lists directories that

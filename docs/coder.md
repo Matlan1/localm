@@ -311,7 +311,7 @@ says that the check fails.
 On the page, the last line of a task says what the tests say:
 
 - `Task finished · tests pass · changed: calc.py`
-- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed,
+- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle, .NET, RSpec and PHPUnit do not print which tests passed,
   and with CTest and Meson no test that passed may be named for the file.
 - `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
   After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
@@ -364,8 +364,13 @@ next.
 
 ### Which tests it finds
 
-LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test`
+LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, Pest, PHPUnit, the `test` script of Composer, RSpec,
+minitest and test-unit (also under Rails and rake), pytest, CMake, Meson, and a Makefile with a `test`
 or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+
+In a PHP project the tests run with the Pest or PHPUnit that Composer installed there. In a Ruby project they run with the gems of the
+`Gemfile`, and `Gemfile.lock` is put back afterwards if Bundler rewrote it. In a Laravel project with cached settings the run does not
+use the cache, so the tests keep to the test settings instead of your real database.
 
 A task without a check command first runs the tests of the files it changed: those named after a file or using it, in Go those of its
 folder. These runs download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
@@ -850,7 +855,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 
 After a run with failures the agent can run just these: `run_tests` with `tests="failed"`, or `tests` with the names of tests, one per
 line, as a run prints them. It works with pytest, unittest, cargo, Go, Maven, Gradle, .NET, CTest, Meson, Jest, Vitest, Mocha, node,
-Deno and Bun, not with make.
+Deno, Bun, Pest, PHPUnit, RSpec, minitest and test-unit, not with make or the `test` script of Composer.
 
 A name that matches no test is reported and does not count as passed. A green run of some tests does not
 replace the run of all of them: the agent still owes that before it is done.

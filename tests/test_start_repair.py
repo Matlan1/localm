@@ -16,6 +16,8 @@ from tests._thread_sleep import own_thread_only
 
 ROOT = Path(__file__).resolve().parents[1]
 
+COMMAND_AGAIN = start_repair._command_again
+
 FILES = {
     "VERSION": "1.0\n",
     "pyproject.toml": "[project]\nname = 'localm'\n",
@@ -48,6 +50,7 @@ def _clean(monkeypatch):
     monkeypatch.setattr(start_repair, "_listening", False)
     monkeypatch.setattr(start_repair, "_said", "")
     monkeypatch.setattr(start_repair, "_rolled_back", False)
+    monkeypatch.setattr(start_repair, "_given", None)
     for name in (start_repair.TRIED_ENV, start_repair.SAID_ENV, "LOCALM_CONSOLE_HIDDEN",
                  "LOCALM_RESTART_IN_PROGRESS", "LOCALM_START_AFTER_ROLLBACK"):
         monkeypatch.delenv(name, raising=False)
@@ -360,6 +363,45 @@ def test_a_failed_start_runs_the_spare_and_then_the_command_again(install, faili
     assert task["root"] == str(install) and task["server"] and not task["asking"]
     assert path.split(os.pathsep)[0] == str(start_repair.spare_dir(install))
     assert failing["again"][0][start_repair.TRIED_ENV] == "fixed"
+
+
+@pytest.mark.parametrize("armed", [False, True])
+@pytest.mark.parametrize("again", ["repair", "rollback"])
+def test_the_command_that_runs_again_gets_what_this_start_was_given(
+        install, failing, monkeypatch, again, armed):
+    from localm import restart_record
+    from localm.plugins.gui import cli
+    told = json.dumps({"model": "alpha", "loaded": True})
+    monkeypatch.setenv("LOCALM_RESTART_MODEL", told)
+    monkeypatch.setenv("LOCALM_RESTART_IN_PROGRESS", "browser")
+    monkeypatch.setenv("LOCALM_HOME", "as it was given")
+    monkeypatch.setattr(start_repair, "_command_again", COMMAND_AGAIN)
+    ran = []
+    run = start_repair.subprocess.call
+    monkeypatch.setattr(start_repair.subprocess, "call",
+                        lambda argv, env: ran.append(env) or run(argv, env) if start_repair._TASK_ENV in env
+                        else ran.append(env) or 0)
+    monkeypatch.setattr(start_repair.os, "execve", lambda path, argv, env: ran.append(env))
+    monkeypatch.setenv(restart_record.ENV, "the record")
+    monkeypatch.setattr(start_repair.signal, "pthread_sigmask", lambda *a: None, raising=False)
+    start_repair.take_marker()
+    if armed:
+        restart_record.done()
+    monkeypatch.setenv("LOCALM_HOME", "as it is now")
+    assert cli._model_before_restart()["model"] == "alpha"
+    assert cli._should_auto_open_browser(False) is False
+    assert "LOCALM_RESTART_MODEL" not in os.environ
+    with pytest.raises(failing["Ended"]):
+        if again == "repair":
+            start_repair.handle(ImportError("x", name="localm.netpolicy"))
+        else:
+            start_repair.run_again(start_repair.ROLLED_BACK_ENV)
+    assert ran[-1]["LOCALM_RESTART_MODEL"] == told
+    assert ran[-1]["LOCALM_RESTART_IN_PROGRESS"] == "browser"
+    assert ran[-1]["LOCALM_HOME"] == "as it is now"
+    assert ran[-1].get(restart_record.ENV) == (None if armed else "the record")
+    assert ran[-1].get(start_repair.TRIED_ENV) == ("fixed" if again == "repair" else None)
+    assert "LOCALM_RESTART_MODEL" not in os.environ
 
 
 def test_the_second_failure_only_asks_and_the_third_does_nothing(failing, monkeypatch):

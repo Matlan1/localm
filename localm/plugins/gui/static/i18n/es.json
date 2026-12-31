@@ -1680,6 +1680,7 @@
   "knowledge.leftOut.chooseAgain.button": "Elegir archivo",
   "knowledge.leftOut.chooseAgain.other": "Ese archivo no es {name}. No se añadió nada.",
   "knowledge.leftOut.chooseAgain.title": "Elige {name} otra vez",
+  "knowledge.leftOut.otherDocument": "Este no es el archivo del que procede «{name}». No se ha añadido nada.",
   "knowledge.leftOut.inside": "{name} ({count} dentro)",
   "knowledge.leftOut.line.one": "Se dejó fuera {count} archivo que parece una clave, contraseña o certificado: {names}",
   "knowledge.leftOut.line.other": "Se dejaron fuera {count} archivos que parecen claves, contraseñas o certificados: {names}",

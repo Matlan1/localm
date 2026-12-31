@@ -382,10 +382,11 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 is_folder = entry.is_dir(follow_symlinks=False)
                 if is_folder and found.hidden is not None and found.hidden(Path(entry.path)):
                     continue
-                if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
+                enters = _enters(entry.name) and not (is_folder and languages.holds_packages(entry.path))
+                if not enters and (is_folder or entry.name.startswith(".")):
                     found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
                     found.tracked += git.below(found.passed[-1]) if git else []
-                if is_folder and not _enters(entry.name):
+                if is_folder and not enters:
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):
                     seen.append((f"{folder}/{entry.name}" if folder else entry.name, is_folder, patterns))

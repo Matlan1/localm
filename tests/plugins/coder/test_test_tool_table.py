@@ -185,13 +185,14 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
     assert named == {tool.name for tool in languages.TEST_TOOLS}
     started = {tool.name for tool in languages.STARTED}
     assert {name for lang in languages.KNOWN for name in lang.test_tools} == started
-    assert {tool.name for tool in languages.STARTED if not tool.by_name} == {"make"}
+    assert {tool.name for tool in languages.STARTED if not tool.by_name} == {"make", "composer"}
 
 
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
+    "php_ruby.py PLANS": "test tool to the function that plans its run",
     "langdetect.py package_manager": "names a packageManager field may give",
     "orders.py _NAMED": "test tools a person names when they say whether to run the tests",
     "schedules.py _COMMAND": "how a command line looks",
@@ -223,6 +224,7 @@ _OTHER_LISTS = {
     "testrunners.py _PLANS": "test tool to the function that plans its run",
     "tools/shell.py _BUILD_RUNNERS": "name the model gives to the test tool",
     "tools/shell.py _run_tests": "name the model gives to the test tool",
+    "tools/shell.py shown": "how Cargo, Go, npm and Python show in a project",
 }
 
 

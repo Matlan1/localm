@@ -1680,6 +1680,7 @@
   "knowledge.leftOut.chooseAgain.button": "Choisir le fichier",
   "knowledge.leftOut.chooseAgain.other": "Ce fichier n'est pas {name}. Rien n'a été ajouté.",
   "knowledge.leftOut.chooseAgain.title": "Choisir à nouveau {name}",
+  "knowledge.leftOut.otherDocument": "Ce n'est pas le fichier dont provient « {name} ». Rien n'a été ajouté.",
   "knowledge.leftOut.inside": "{name} ({count} à l'intérieur)",
   "knowledge.leftOut.line.one": "{count} fichier qui ressemble à une clé, un mot de passe ou un certificat a été laissé de côté : {names}",
   "knowledge.leftOut.line.other": "{count} fichiers qui ressemblent à des clés, des mots de passe ou des certificats ont été laissés de côté : {names}",

@@ -173,6 +173,9 @@ class RagUploadRequest(BaseModel):
     same_name: Literal["replace", "keep"] | None = None
     # The ``seen`` of that 409: "replace" is asked again when these documents changed since.
     seen: str | None = None
+    # The uploaded document (as the details name it) the one file is meant for, whatever its name.
+    # Owner only. A file another document was made from is refused (409, "other_document").
+    into: str | None = None
 
 
 class EmbeddingModelRequest(BaseModel):
@@ -1273,7 +1276,7 @@ async def rag_access(name: str, req: RagAccessRequest, request: Request):
 
 @_add_router.delete("/api/rag/collections/{name}")
 async def rag_delete(name: str, request: Request):
-    from localm.rag import NotYours, check_collection_name, delete_collection
+    from localm.rag import InUse, NotYours, check_collection_name, delete_collection
     from localm.rag.store import collection_dir
     try:
         checked_name = check_collection_name(name)
@@ -1286,13 +1289,20 @@ async def rag_delete(name: str, request: Request):
     await _require_write(name, request)
     try:
         who = _caller(request)
-        if not await _write_off_loop(lambda: delete_collection(name, **who), request):
+        left: dict = {}
+        if not await _write_off_loop(lambda: delete_collection(
+                name, **who, on_left=lambda: left.update(
+                    note=f"Not all files could be deleted: {name}")), request):
             raise HTTPException(404, f"No such collection: {name}")
     except NotYours as e:
         raise HTTPException(403, str(e)) from e
+    except InUse as e:
+        raise HTTPException(409, str(e)) from e
+    except OSError as e:
+        raise HTTPException(409, f"Delete failed: {e.strerror or e}") from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    return {"status": "deleted", "name": name}
+    return {"status": "deleted", "name": name, **left}
 
 
 def _same_name_question(conflicts: dict, req) -> Optional[dict]:
@@ -1524,6 +1534,10 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     if req.key_files and not owner:
         raise HTTPException(403, "Only the owner can send key_files. The files of this "
                                  "upload go in whole without it.")
+    if req.into and not owner:
+        raise HTTPException(403, "Only the owner can send into.")
+    if req.into and (len(req.files) != 1 or not req.into.startswith("upload:")):
+        raise HTTPException(400, "Send one file with into, and in it the name of an uploaded document.")
     # base64 is ~4/3 of the decoded size, so the string length bounds the decoded
     # size without decoding first. validate=True keeps that ratio exact.
     _B64_PER_FILE = 40_000_000      # ~30 MB decoded
@@ -1541,8 +1555,14 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         except Exception as exc:
             raise HTTPException(400, f"content_b64 is not valid base64: {item.filename}") from exc
         uploads.append({"filename": item.filename, "data": data})
-    conflicts = await asyncio.get_running_loop().run_in_executor(
-        get_plugin_executor(), lambda: coll.upload_conflicts(uploads, **who))
+    elsewhere, conflicts = await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), lambda: (
+        bool(req.into) and coll.belongs_to_another(uploads[0]["data"], req.into),
+        coll.upload_conflicts(uploads, **who, into=req.into)))
+    if elsewhere:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=409, content={"reason": "other_document", "detail": (
+            f"This is not the file \"{str(req.into).removeprefix('upload:')}\" was made from, but that of another "
+            "document of this collection. Nothing was added.")})
     question = _same_name_question(conflicts, req)
     if question is not None:
         from fastapi.responses import JSONResponse
@@ -1575,7 +1595,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job, coll)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 owner=owner, key_files=req.key_files, on_progress=_job_progress(job, coll),
-                may_replace=conflicts if req.same_name == "replace" else {}, **who)
+                may_replace=conflicts if req.same_name == "replace" else {}, into=req.into, **who)
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.

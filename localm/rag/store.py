@@ -41,6 +41,8 @@ import json
 import logging
 import os  # noqa: F401
 import re
+import secrets
+import shutil
 import time
 import weakref
 from pathlib import Path
@@ -201,11 +203,30 @@ def _own_name(name: str, base: Optional[Path] = None) -> str:
     return name
 
 
+# How the name of a folder below rag/ begins that was a collection until it was deleted: no
+# name a collection can have.
+_DELETED = ".deleted-"
+
+
+class InUse(PermissionError):
+    """A collection could not be deleted because a file of it is being read; it is there whole."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Nothing deleted, the file is in use: {name}")
+
+
+def _remove_deleted(base: Path) -> None:
+    """Remove what deleted collections left on the disk, as far as it goes now."""
+    for folder in base.glob(f"{_DELETED}*"):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def collection_names(base: Optional[Path] = None) -> list[str]:
     base = base or rag_dir()
     if not base.is_dir():
         return []
-    here = list(base.iterdir())
+    _remove_deleted(base)
+    here = [p for p in base.iterdir() if not p.name.startswith(_DELETED)]
     open_ = {p.name for p in here if p.is_dir() and (p / "meta.json").is_file()}
     twice = {n for n in open_ if _lies_closed(n, base)}
     # Read after ``twice``, so a collection that is moved meanwhile is in one of the sets.
@@ -283,9 +304,14 @@ def set_access(name: str, keys: Optional[Mapping[str, str]], base: Optional[Path
 
 def delete_collection(name: str, base: Optional[Path] = None,
                       on_wait: Optional[Callable[[str], None]] = None, *,
-                      sender: Optional[str] = None, limited: bool = False) -> bool:
+                      sender: Optional[str] = None, limited: bool = False,
+                      on_left: Optional[Callable[[], None]] = None) -> bool:
     """Delete a collection, waiting for any in-flight write to finish first.
-    Returns False when there is none.
+    Returns False when there is none. It goes whole or not at all: raises ``InUse`` when a file
+    of it stays in use, and ``OSError`` for any other refusal of the disk.
+
+    *on_left* is called when it is deleted and files of it are still on the disk; the next
+    delete or list of the collections tries again to remove them.
 
     *sender*: the key that asks, None for the owner. What that key is not shown
     (``Collection.hidden_from``) stays, and the collection with it. *limited*: it may
@@ -295,7 +321,6 @@ def delete_collection(name: str, base: Optional[Path] = None,
     Deleting takes the same locks a write does. Raises ``CollectionLockedError``
     if another process's run does not finish in time, rather than deleting
     underneath it."""
-    import shutil
     base = base or rag_dir()
     name = _own_name(name, base)
     if not (collection_dir(name, base) / "meta.json").is_file():
@@ -320,9 +345,26 @@ def delete_collection(name: str, base: Optional[Path] = None,
                     raise OnlyReads
                 if coll.keep_hidden(sender, limited):
                     return True
+            if path.is_symlink() or path.is_junction():
+                raise OSError("it is a link to another folder")
+            gone = base / f"{_DELETED}{secrets.token_hex(8)}"
             with _files_changing(path):
-                shutil.rmtree(path)
+                try:
+                    retry_refused(lambda: os.rename(path, gone))
+                except PermissionError as e:
+                    if os.name == "nt":
+                        raise InUse(name) from e
+                    raise
             Collection(name, base, load=False)._settle()
+            for _ in range(10):
+                _remove_deleted(base)
+                if not gone.exists():
+                    break
+                time.sleep(0.1)
+            else:
+                _log.warning("RAG collection %r is deleted; files of it are still in %s", name, gone)
+                if on_left:
+                    on_left()
     finally:
         local.release()
     return True
@@ -786,7 +828,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     model_name: Optional[str] = None,
                     owner: bool = True, key_files: bool = False,
                     sender: Optional[str] = None, limited: bool = False,
-                    may_replace: Optional[dict] = None) -> dict:
+                    may_replace: Optional[dict] = None, into: Optional[str] = None) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -821,6 +863,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         one of these that has changed since, goes in under a name with a number, also the
         second of two files of one name in *uploads*. None: every one may be.
 
+        *into*: the document that the one file in *uploads* is another reading of, whatever
+        the name of that file is; without it, or when it is not there any more, its name decides.
+        ``belongs_to_another`` says beforehand whether the file is that of another document.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -839,7 +885,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
                     prepared=prepared, owner=owner, key_files=key_files, sender=sender,
-                    limited=limited, may_replace=may_replace)
+                    limited=limited, may_replace=may_replace, into=into)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

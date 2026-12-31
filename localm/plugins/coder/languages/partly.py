@@ -15,30 +15,6 @@ def _none_in(endings: tuple, *uses: str) -> dict:
     return left_out(endings, "counted", "file", *uses)
 
 
-PHP = Language(
-    name="php", shown="PHP", endings=(".php",), started_by={"php": ".php"}, not_in=_none_in((".php",)), partly=True,
-    grammar="php",
-    lexer=Lexer(line_comments=("//", "#"), squote="string", bail=re.compile(r"\?>|<<<")),
-    outline=(("class", rf"^(\s*)(?:(?:abstract|final)\s+)?(?:class|interface|trait|enum)\s+({IDENT})"),
-             ("function", rf"^(\s*)(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?({IDENT})")),
-    test_tools=("pest", "phpunit", "composer"), without=_EMPTY,
-)
-
-_RUBY_FILES = (".rb", ".rake", ".gemspec")
-# Files of Ruby that set something up, by their names.
-_RUBY_NAMES = ("Rakefile", "Gemfile", "Guardfile", "Capfile", "Vagrantfile", "Podfile", "Fastfile", "Brewfile", "Berksfile",
-               "Thorfile", "Dangerfile", "Puppetfile")
-RUBY = Language(
-    name="ruby", shown="Ruby", endings=_RUBY_FILES, partly=True,
-    names=dict.fromkeys(_RUBY_NAMES, ".rake"), started_by={"ruby": ".rb", "jruby": ".rb"},
-    not_in={**_none_in(_RUBY_FILES, "cut_off"),
-            **dict.fromkeys(("text", "reminded"), (".rake", ".gemspec"))},
-    grammar="ruby",
-    outline=(("class", rf"^(\s*)(?:class|module)\s+({IDENT}(?:::{IDENT})*)"),
-             ("function", rf"^(\s*)def\s+(?:self\.)?({IDENT}[?!=]?)")),
-    test_tools=("rspec", "minitest"), without={**_EMPTY, "lexer": _NOT_YET},
-)
-
 SWIFT = Language(
     name="swift", shown="Swift", endings=(".swift",), partly=True,
     not_in=_none_in((".swift",), "reminded"),
@@ -75,4 +51,4 @@ SHELL = Language(
              "lexer": "the cut-off check has a scanner of its own for shell"},
 )
 
-LANGUAGES = (PHP, RUBY, SWIFT, SCALA, LUA, SHELL)
+LANGUAGES = (SWIFT, SCALA, LUA, SHELL)

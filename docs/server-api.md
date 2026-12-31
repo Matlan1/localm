@@ -1562,10 +1562,10 @@ create, upload, add, remove and delete, of its own only. These routes exist whil
 | `GET /collections` | Lists the collections |
 | `POST /collections` | Makes an empty one: `{"name"}` |
 | `GET /collections/{name}` | One collection with its documents in `docs` |
-| `DELETE /collections/{name}` | Deletes it and its index |
+| `DELETE /collections/{name}` | Deletes it and its index. 409 and nothing is deleted while a file of it is in use (Windows). `note` when some files could not be removed from the disk yet; LocaLM tries again with the next list or delete. |
 | `PUT /collections/{name}/access` | Sets who may use it: `who` is `all`, `owner` or `keys`. With `keys`, the field `keys` has the id of each [key](#keys-for-programs-and-people) with `read` or `write`, such as `{"ID": "read"}`. Owner only. With `before`, the `access` you last saw, it answers 409 with `reason: "changed_elsewhere"` and changes nothing when that has changed since. |
 | `POST /collections/{name}/add` | Adds files and folders of this computer. Runs as a job. |
-| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. |
+| `POST /collections/{name}/upload` | Adds files you send. Runs as a job. If a document with another text has the name of one of them, it answers 409 with `reason: "same_name"`, `names` and `seen`, and adds nothing. Send it again with `same_name`: `replace` deletes the earlier text, `keep` saves the new file as `name (2).txt`. With `seen` it asks again if such a document changed meanwhile. For the owner, `into` names the document that the one file is meant for, such as `upload:bundle (2).zip`; a file that another document was made from is refused with 409 and `reason: "other_document"`. |
 | `POST /collections/{name}/query` | Searches it |
 | `POST /collections/{name}/remove-doc` | Removes one document: `{"path"}` |
 | `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, `drives`, the drives of these paths that are not there, and `unsure`, the folders that did not answer |

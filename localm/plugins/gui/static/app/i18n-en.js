@@ -1775,6 +1775,7 @@ export const I18N_EN = {
   "knowledge.leftOut.chooseAgain.button": "Choose file",
   "knowledge.leftOut.chooseAgain.other": "That is not {name}. Nothing was added.",
   "knowledge.leftOut.chooseAgain.title": "Choose {name} again",
+  "knowledge.leftOut.otherDocument": "This is not the file \"{name}\" was made from. Nothing was added.",
   "knowledge.leftOut.inside": "{name} ({count} inside)",
   "knowledge.leftOut.line.one": "{count} file that looks like a key, password or certificate was left out: {names}",
   "knowledge.leftOut.line.other": "{count} files that look like keys, passwords or certificates were left out: {names}",
