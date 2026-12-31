@@ -158,6 +158,7 @@ test("the Save button says that it saves only while it saves, not while the page
       { embedding_model: "new-model" },
     ]);
     let save = null;
+    let done = null;
     const during = [];
     const looks = () => [save.textContent, save.disabled];
     const { window: win } = loadAppWithPages({ fetchImpl: (url, opts = {}) => {
@@ -172,11 +173,17 @@ test("the Save button says that it saves only while it saves, not while the page
     save = input.closest(".settings-section").querySelector(".settings-section-save");
     const before = looks();
     assert.equal(before[1], false);
-    save.click();
+    const all = answer === "Cancel" ? null : win.saveDirtySettings();
+    if (all) all.then((saved) => { done = saved; });
+    save.click();    // without effect when the save of everything has begun
     for (let i = 0; i < 20 && win.document.getElementById("modal").style.display === "none"; i++) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(during, [["Saving...", true]], "while the first request runs");
     assert.match(win.document.getElementById("modal").textContent, /may invalidate/);
-    assert.deepEqual(looks(), before, "while the page asks");
+    assert.deepEqual(looks(), [before[0], true], "while the page asks");
+    save.click();
+    await new Promise((r) => setTimeout(r, 750));
+    assert.equal(patchCalls(calls).length, 1, "a second save does not start while the page asks");
+    assert.equal(done, null, "and whoever saves everything waits for the answer");
     [...win.document.querySelectorAll("#modal button")].find((b) => b.textContent.includes(answer)).click();
     await new Promise((r) => setTimeout(r, 20));
     if (answer === "Cancel") {
@@ -185,6 +192,8 @@ test("the Save button says that it saves only while it saves, not while the page
     } else {
       assert.deepEqual(during[1], ["Saving...", true], "from the yes on");
       assert.equal(confirmedBody(calls).embedding_model, "new-model");
+      assert.equal(patchCalls(calls).length, 2);
+      assert.equal(await all, true, "all is saved after the yes");
     }
   }
 });
