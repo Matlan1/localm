@@ -965,7 +965,7 @@ def rag_rm(collection, yes):
     from localm.console import SafeConsole as Console
     from rich.markup import escape
 
-    from ..rag import delete_collection
+    from ..rag import InUse, delete_collection
     console = Console()
     if not yes:
         click.confirm(f"Delete collection '{collection}'? Original files are "
@@ -976,11 +976,16 @@ def rag_rm(collection, yes):
             # what it is waiting for.
             if delete_collection(
                     collection,
-                    on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]")):
+                    on_wait=lambda t: console.print(f"  [dim]{escape(t)}[/dim]"),
+                    on_left=lambda: console.print(
+                        f"[yellow]Not all files could be deleted: {escape(collection)}[/yellow]")):
                 console.print(f"[green]Deleted '{escape(collection)}'.[/green]")
             else:
                 console.print(f"[red]No such collection:[/red] {escape(collection)}")
                 sys.exit(1)
-        except ValueError as e:
+        except (ValueError, InUse) as e:
             console.print(f"[red]{escape(str(e))}[/red]")
+            sys.exit(1)
+        except OSError as e:
+            console.print(f"[red]Delete failed: {escape(e.strerror or str(e))}[/red]")
             sys.exit(1)

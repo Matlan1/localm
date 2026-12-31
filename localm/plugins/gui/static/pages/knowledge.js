@@ -191,11 +191,12 @@ export async function refreshKnowledgePage() {
           }
           if (r.ok) {
             if (leftOutShown[0] === c.name) paintLeftOutLine("", []);
-            toast(t("knowledge.deleted", { name: c.name }));
+            const { note } = await r.json().catch(() => ({}));
+            toast(note ? pageText(note) : t("knowledge.deleted", { name: c.name }), !!note);
             refreshKnowledgePage();
           }
           // Show the server's reason.
-          else toast((await r.json().catch(() => ({}))).detail
+          else toast(pageText((await r.json().catch(() => ({}))).detail)
                      || t("knowledge.deleteFailedMsg", { message: r.statusText || r.status }), true);
         });
     };

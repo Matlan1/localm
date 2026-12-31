@@ -334,6 +334,100 @@ def test_a_delete_that_fails_leaves_it_closed(kb, monkeypatch):
     assert [kb.found(who, "marmalade") for who in RIGHTS] == [404, 1, 404]
 
 
+def _texts():
+    """Every file below rag/ that holds the text of the collection "kb"."""
+    return [p for p in rag_dir().rglob("*") if p.is_file() and b"marmalade" in p.read_bytes()]
+
+
+def _delete_in_the_terminal(name="kb"):
+    from localm.cli.rag import rag_group
+    r = CliRunner().invoke(rag_group, ["rm", name, "-y"])
+    return r.exit_code, " ".join(r.output.split())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="an open file does not stop a delete here")
+@pytest.mark.parametrize("name", ["meta.json", "chunks.jsonl"])
+@pytest.mark.parametrize("who", ["all", "owner"])
+def test_a_delete_while_a_file_is_read_leaves_all_of_it(kb, who, name):
+    kb.access(who)
+    folder = store.collection_dir("kb")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    with open(folder / name, "rb"):
+        r = kb.ask("owner", "DELETE", "/kb")
+        assert (r.status_code, r.json()["detail"]) == (409, "Nothing deleted, the file is in use: kb")
+        assert _delete_in_the_terminal() == (1, "Nothing deleted, the file is in use: kb")
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+        assert kb.found("owner", "marmalade") == 1
+    assert kb.ask("owner", "DELETE", "/kb").json() == {"status": "deleted", "name": "kb"}
+    assert kb.names("owner") == [] and not _texts() and not list(rag_dir().glob(".deleted-*"))
+
+
+def test_a_delete_the_disk_refuses_is_said_without_the_folder(kb, monkeypatch):
+    def refused(*a, **k):
+        raise OSError(30, "Read-only file system", str(rag_dir() / "kb"))
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "rename", refused)
+        r = kb.ask("owner", "DELETE", "/kb")
+        assert (r.status_code, r.json()["detail"]) == (409, "Delete failed: Read-only file system")
+        assert _delete_in_the_terminal() == (1, "Delete failed: Read-only file system")
+    assert kb.found("owner", "marmalade") == 1
+
+
+@pytest.mark.parametrize("who", ["all", "owner"])
+def test_what_a_delete_leaves_is_said_and_removed_later(kb, who, monkeypatch):
+    kb.access(who)
+    kb.ask("owner", "POST", name="other")
+    kb.ask("owner", "POST", name="third")
+    with monkeypatch.context() as m:
+        m.setattr("shutil.rmtree", lambda *a, **k: None)
+        assert kb.ask("owner", "DELETE", "/kb").json() == {
+            "status": "deleted", "name": "kb", "note": "Not all files could be deleted: kb"}
+        assert kb.names("owner") == ["other", "third"] and kb.found("owner", "marmalade") == 404
+        assert _texts() and only_keys("kb") is None
+        assert _delete_in_the_terminal("other") == (
+            0, "Not all files could be deleted: other Deleted 'other'.")
+    assert kb.ask("owner", "DELETE", "/third").json() == {"status": "deleted", "name": "third"}
+    assert not _texts() and not list(rag_dir().glob(".deleted-*"))
+
+
+def test_a_delete_does_not_name_what_an_earlier_one_left(kb, monkeypatch):
+    import shutil
+    remove, earlier = shutil.rmtree, rag_dir() / ".deleted-0"
+    earlier.mkdir()
+    monkeypatch.setattr("shutil.rmtree", lambda p, *a, **k: None if Path(p) == earlier else remove(p, *a, **k))
+    assert kb.ask("owner", "DELETE", "/kb").json() == {"status": "deleted", "name": "kb"}
+
+
+@pytest.mark.parametrize("who", ["all", "owner"])
+def test_a_delete_that_is_ended_in_the_middle_is_finished_with_the_next_look(kb, who, monkeypatch):
+    rename = os.rename
+
+    def ended(a, b):
+        rename(a, b)
+        raise KeyboardInterrupt
+    kb.access(who)
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "rename", ended)
+        with pytest.raises(KeyboardInterrupt):
+            store.delete_collection("kb")
+    assert _texts() and kb.names("owner") == [] and not _texts()
+    assert not [p.name for p in rag_dir().iterdir() if p.name.startswith((".deleted-", "kb.keys"))]
+    assert kb.ask("owner", "POST", name="kb").status_code == 200 and only_keys("kb") is None
+
+
+def test_a_collection_that_is_a_link_is_not_deleted(kb, tmp_path):
+    folder, target = rag_dir() / "kb", tmp_path / "elsewhere"
+    os.rename(folder, target)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(folder))
+    else:
+        os.symlink(target, folder, target_is_directory=True)
+    r = kb.ask("owner", "DELETE", "/kb")
+    assert (r.status_code, r.json()["detail"]) == (409, "Delete failed: it is a link to another folder")
+    assert (target / "meta.json").is_file() and kb.found("owner", "marmalade") == 1
+
+
 def test_a_list_without_a_collection_is_gone_with_the_next_look(kb):
     kb.access("owner")
     left = (rag_dir() / "kb.keys").read_text(encoding="utf-8")
