@@ -2108,13 +2108,13 @@ def _patch_refusal(rel, reason: str, patched: str) -> str:
             f"{reason}. " + _refusal_advice(reason, patched, "patch"))
 
 
-def broken_result(name: str, path: str, before: Optional[str], after: str) -> Optional[str]:
-    """The error a ``write_file`` or ``patch_file`` call (*name*) answers with when the text *after* it would leave in
-    *path*, *before* (None for a new file) until now, is refused, else None. Reads and writes nothing."""
+def broken_result(name: str, path: str, p: Path, before: Optional[str], after: str) -> Optional[str]:
+    """The error a ``write_file`` or ``patch_file`` call (*name*) for *path*, the file *p*, answers with when the text
+    *after* it would leave, *before* (None for a new file) until now, is refused, else None. Reads and writes nothing."""
     if name == "patch_file":
-        broken = _broken_by_edit(Path(path), before or "", after)
+        broken = _broken_by_edit(p, before or "", after)
         return _patch_refusal(path, broken, after) if broken else None
-    broken = _refusal_reason(Path(path), before, after, whole=True)
+    broken = _refusal_reason(p, before, after, whole=True)
     return _write_refusal(path, before is not None, broken, after) if broken else None
 
 
