@@ -1328,10 +1328,10 @@ def _operand_ok(tok: str, current: str, root: str, root_real: str) -> bool:
     if norm is None or not _inside(norm, root) or _secret_kind(norm):
         return False
     path = tok if _canon(tok) is not None else os.path.join(current, tok)
-    from .data_guard import far_share, near_glob
+    from .data_guard import near_glob
     try:
-        # A path that leads to another computer is not looked at: the person is asked about the command.
-        if far_share(path, root, ask=False) is not None or _dotdot_after_link(path, root):
+        # A path that leads to another computer is not looked at (_dotdot_after_link): the person is asked about the command.
+        if _dotdot_after_link(path, root):
             return False
         hits, far = [path], set()
         if any(ch in tok for ch in "*?"):

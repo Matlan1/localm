@@ -447,14 +447,23 @@ def far_note(names: Iterable[str]) -> str:
             f"{YES_IS_GIVEN}.]")
 
 
+# The most parts a pattern of near_glob may have.
+_MAX_GLOB_PARTS = 100
+
+
 def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False) -> list[str]:
     """The paths *pattern* matches below the folder *base*, a relative pattern with ``*``, ``?``, ``[...]``
     and ``**``, looking into no link of the project at *root* that :func:`far_share` refuses; each such link
     is added to *refused*. As ``glob.glob(..., recursive=True)`` matches; with *like_pathlib* as
     ``Path.glob`` does: names starting with a dot count and ``**`` enters no symlinked folder."""
     if os.path.isabs(pattern):
+        if like_pathlib:
+            raise NotImplementedError("Non-relative patterns are unsupported")
         parts = list(Path(pattern).parts)
         base, pattern = parts[0], os.sep.join(parts[1:])
+    parts = re.split(r"[\\/]", str(pattern))
+    if len(parts) > _MAX_GLOB_PARTS:
+        raise RecursionError(f"a pattern of more than {_MAX_GLOB_PARTS} parts is not walked")
     found: list[str] = []
 
     def note(path: str) -> None:
@@ -514,7 +523,7 @@ def near_glob(base, pattern: str, root, refused: set, like_pathlib: bool = False
     if far_share(base, root) is not None:
         note(str(base))
     elif os.path.isdir(base):
-        step(str(base), [part for part in re.split(r"[\\/]", str(pattern))])
+        step(str(base), parts)
     return found
 
 

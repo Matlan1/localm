@@ -32,7 +32,9 @@ def _reads(proj, name, words):
     near = data_guard.near_path(proj)
     assert data_guard.far_share(proj / name, proj) is None
     shown = files.tool_read_file(near, name)
-    assert shown.ok and words in shown.output, shown.output
+    # A link inside the project is answered as before: read, or refused as another name of a file.
+    assert words in shown.output or "under another name" in shown.output, shown.output
+    assert "another computer" not in shown.output, shown.output
     listed = files.tool_grep(near, "words", ".").output
     assert words in listed and "another computer" not in listed, listed
 

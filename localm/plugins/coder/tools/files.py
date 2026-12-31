@@ -2319,17 +2319,18 @@ def tool_tree(
         if depth > max_depth or total >= max_files:
             return
         try:
-            entries = sorted(dirpath.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+            listed = [e for e in dirpath.iterdir() if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
+            # Before anything asks an entry what it is: that follows a link.
+            gone = [e for e in listed if not _in_data(_allowed, cwd, e) and _data_guard.is_far_link(e, cwd)]
+            far.extend(e.relative_to(root).as_posix() for e in gone)
+            entries = sorted((e for e in listed if e not in gone), key=lambda e: (e.is_file(), e.name.lower()))
         except PermissionError:
             return
-        entries = [e for e in entries if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
         kept = []
         for e in entries:
             if _in_data(_allowed, cwd, e):
                 continue
-            if _data_guard.is_far_link(e, cwd):
-                far.append(e.relative_to(root).as_posix())
-            elif not _inside(e):
+            if not _inside(e):
                 escaped.append(e.name)
             elif _outside(_allowed, cwd, e, e.is_dir()):
                 left_out += 1

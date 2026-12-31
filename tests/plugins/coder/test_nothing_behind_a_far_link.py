@@ -18,7 +18,7 @@ from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import hooks_cli, repl
 from localm.plugins.coder.sessions import CoderSession
 from localm.plugins.coder.toolchains import session_context
-from localm.plugins.coder.tools import files
+from localm.plugins.coder.tools import files as tool_files
 from localm.plugins.coder.verify import detect_verify_command
 
 from tests.plugins.coder.test_links_to_another_computer import _Quiet, _link, far  # noqa: F401
@@ -410,11 +410,11 @@ def test_the_look_at_a_command_reaches_nothing_behind_a_refused_link(traced, com
 def test_a_listing_and_a_search_say_what_they_left_out(traced):
     proj, _trace = traced
 
-    listed = files.tool_list_dir(data_guard.near_path(proj), "pkg").output
-    found = files.tool_search_files(data_guard.near_path(proj), "**/*.py").output
-    refused = files.tool_read_file(data_guard.near_path(proj), "src/a.py")
+    listed = tool_files.tool_list_dir(data_guard.near_path(proj), "pkg").output
+    found = tool_files.tool_search_files(data_guard.near_path(proj), "**/*.py").output
+    refused = tool_files.tool_read_file(data_guard.near_path(proj), "src/a.py")
 
-    assert "pkg" not in found.split("[Left out")[0] and "src" in found.split("[Left out")[1]
+    assert "main.py" not in found.split("[Left out")[0] and "conftest.py" in found.split("[Left out")[1]
     assert "package.json" in listed.split("[Left out")[1]
     assert data_guard.YES_IS_GIVEN in listed and data_guard.YES_IS_GIVEN in found
     assert not refused.ok and "another computer" in refused.output and data_guard.YES_IS_GIVEN in refused.output
@@ -455,7 +455,7 @@ def test_a_link_the_question_did_not_name_is_asked_about_when_a_tool_meets_it(tm
     _run(agent, "read it again", [_call("read_file", path="a/b/deep.txt")])
 
     assert [(question.first, question.include) for question in asked] == [("a/b/deep.txt", False)]
-    assert ("from the other computer" in str(agent._history)) is answer
+    assert ("from the other computer" in str(agent._messages)) is answer
 
 
 def test_the_tracer_sees_a_read_through_a_link(traced):
