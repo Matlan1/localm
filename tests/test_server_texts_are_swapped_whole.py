@@ -9,7 +9,8 @@ from tests.test_server_texts_have_a_remedy import REMEDIES, pattern
 
 #: Entries that end a sentence of the server, or are a command another text puts in.
 ENDS = {"remedy.removeOther", "remedy.serverStopped", "remedy.stopJob", "remedy.ownBuild", "remedy.sendReport",
-        "remedy.projectorOfOther", "remedy.downloadBrowser", "said.orSha", "said.nameTaken"}
+        "remedy.projectorOfOther", "remedy.downloadBrowser", "said.orSha", "said.nameTaken",
+        "said.comfyYourself"}
 #: The entries that stand for a whole sentence.
 WHOLE = {f"remedy.{name}" for name in (
     "keyLetters emptyKeyFile downloadBrowser noReportSaved sendReport interruptedList manageHere noGrammar grammarOff isReranker "
