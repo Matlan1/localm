@@ -9,7 +9,7 @@ import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
-import { NOT_ASKED, mayDo, pageText } from "./remedies.js";
+import { NOT_ASKED, mayDo, mayRead, pageText } from "./remedies.js";
 import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
 import { loadStartNotes } from "./start-notes.js";
 
@@ -1592,6 +1592,8 @@ export const unpinnedModel = () => modelCache.limited ? "" : selectedModel();
 export async function refreshModels() {
   const generation = _activeGeneration;
   try {
+    // Without the right to the list, any answer still shows that the server is there.
+    if (!mayRead("/api/models")) await fetch("/whoami", { cache: "no-store" });
     const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
     if (r.status === 401) {
       // No working key (e.g. a network bind, where the loopback key is never

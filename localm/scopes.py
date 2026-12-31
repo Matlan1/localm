@@ -128,6 +128,13 @@ def unknown_scope_refusal(scope_list, installed=()) -> str | None:
             "scopes and those of installed plugins.")
 
 
+def core_reads(granted) -> dict:
+    """What a caller may open of the page's own tabs, ``granted(scope)`` saying what it
+    holds: ``{"chat", "models", "plugins", "settings"}``."""
+    return {"chat": granted(CHAT), "models": granted(MODELS_READ),
+            "plugins": granted(PLUGINS_READ), "settings": granted(CONFIG_READ)}
+
+
 def grants(held: set[str], required: str) -> bool:
     """Does a key holding *held* scopes satisfy *required*? ADMIN implies every
     scope; a wider scope includes the smaller ones of the same plugin
