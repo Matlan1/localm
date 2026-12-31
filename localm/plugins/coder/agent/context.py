@@ -1345,6 +1345,7 @@ class _ContextMixin:
         Returns True if compaction happened, False if there was nothing to compact.
         After a compaction the system prompt is rebuilt with the current project map.
         """
+        self.follow_loaded_model()
         changed = self._compact_history()
         if changed:
             self._forget_language_notes()

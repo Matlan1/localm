@@ -1487,6 +1487,73 @@ def test_a_key_that_may_not_switch_models_starts_on_a_peer_routed_model(
         assert loads == []
 
 
+def _asks_for(session):
+    """The model the session's next request names, and whether it is a pin."""
+    body = session.agent.backend._body([{"role": "user", "content": "x"}], stream=False)
+    return body["model"], body.get("pin_model", True)
+
+
+@pytest.mark.parametrize("asked", [{}, {"model": "m"}, {"model": "m", "pin": False}])
+def test_a_session_of_a_key_that_may_not_switch_follows_the_loaded_model(
+        tmp_path, monkeypatch, asked):
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    active = {"name": "m"}
+    app.state.active_model = lambda: active["name"]
+    key = _scoped(app)
+    with TestClient(app) as client:
+        sid = _start(client, key, proj, **asked)
+        session = app.state.coder_sessions.get(sid)
+        assert _asks_for(session) == ("m", False)
+        active["name"] = "other"
+        assert _asks_for(session) == ("other", False)
+        shown = client.get("/api/coder/sessions", headers=key).json()["sessions"][0]
+        assert shown["model"] == "other" and shown["model_pinned"] is False
+        session.agent.follow_loaded_model()
+        assert session.model == session.agent._model_name == "other"
+        said = [e for e in session.history if e.get("code") == "model_changed"]
+        assert [e["model"] for e in said] == ["other"]
+        session.agent.follow_loaded_model()
+        assert len([e for e in session.history if e.get("code") == "model_changed"]) == 1
+
+
+def test_after_an_unload_such_a_session_asks_for_the_last_model_in_use(tmp_path, monkeypatch):
+    from localm.inference import http_server as hs
+    app, proj, _headers = _owner(tmp_path, monkeypatch)
+    active = {"name": "m"}
+    app.state.active_model = lambda: active["name"]
+    key = _scoped(app)
+    with TestClient(app) as client:
+        session = app.state.coder_sessions.get(_start(client, key, proj))
+        active["name"] = ""
+        monkeypatch.setattr(hs, "_active_model_name", None)
+        monkeypatch.setattr(hs, "_last_active_model_name", "other")
+        assert _asks_for(session)[0] == "other"
+        monkeypatch.setattr(hs, "_last_active_model_name", None)
+        monkeypatch.setattr(hs, "_default_model_name", None)
+        assert _asks_for(session)[0] == "m"
+
+
+def test_the_owners_session_and_one_on_a_peers_model_keep_their_model(tmp_path, monkeypatch):
+    from localm.config import save_registry
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    save_registry({"m": {}, "other": {}, "shared": {}})
+    active = {"name": "m"}
+    app.state.active_model = lambda: active["name"]
+    _peer_routed(monkeypatch, "shared")
+    key = _scoped(app)
+    with TestClient(app) as client:
+        mine = app.state.coder_sessions.get(_start(client, owner, proj))
+        peers = app.state.coder_sessions.get(_start(client, key, proj, model="shared"))
+        active["name"] = "other"
+        assert _asks_for(mine)[0] == "m"
+        assert _asks_for(peers)[0] == "shared"
+        r = client.post(f"/api/coder/sessions/{peers.id}/model", headers=key,
+                        json={"model": "other"})
+        assert r.status_code == 200 and r.json()["model_pinned"] is False
+        active["name"] = "m"
+        assert _asks_for(peers)[0] == "m"
+
+
 def test_a_session_on_the_active_model_that_a_peer_answers_with_loads_nothing(
         tmp_path, monkeypatch):
     app, proj, owner = _owner(tmp_path, monkeypatch)

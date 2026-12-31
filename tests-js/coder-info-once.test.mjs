@@ -235,3 +235,26 @@ test("a line with an unknown code and one of an older run are shown as they are"
   window.handleCoderEvent(s, { type: "info", text: "lint: mypy did not check a.py: no answer" });
   assert.deepEqual(infoLines(s), ["lint: something newer", "lint: mypy did not check a.py: no answer"]);
 });
+
+test("a session that took over another model says so and shows its name", async () => {
+  const { window } = loadApp();
+  const de = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf-8"));
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => de, text: async () => "" });
+  await runScript(window, `window.__c = { coder, applyLanguage };`);
+  await window.__c.applyLanguage("de");
+  const s = session(window);
+  s.info.model = "a";
+  window.__c.coder.activeId = "s1";
+  const badge = window.document.getElementById("coder-model");
+  const changed = (model) => window.handleCoderEvent(s, { type: "info", code: "model_changed", model, text: `Model switched to ${model}` });
+  changed("b");
+  assert.equal(s.info.model, "b");
+  assert.equal(badge.textContent, "b");
+  changed("a");
+  changed("b");
+  const line = (model) => de["coder.controls.modelSwitched"].replace("{model}", model);
+  assert.deepEqual(infoLines(s), [line("b"), line("a"), line("b")]);
+  s.replaying = true;
+  changed("c");
+  assert.equal(s.info.model, "b", "a line of an earlier time does not change the model shown");
+});

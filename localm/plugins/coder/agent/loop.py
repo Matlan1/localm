@@ -1654,6 +1654,7 @@ class _LoopMixin:
                         self._add_user(compose("[background job]\n", note))
                         self._emit("info", text="background job note delivered")
 
+                self.follow_loaded_model()
                 self._turns += 1
                 prev_turn_tokens = self._last_turn_tokens
                 self._last_turn_tokens = 0   # reset counter for this turn

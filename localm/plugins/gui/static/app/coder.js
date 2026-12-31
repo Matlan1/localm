@@ -1702,6 +1702,12 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.given", { file: ev.file })));
       } else if (ev.code === "notes_info") {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
+      } else if (ev.code === "model_changed") {
+        feedAppend(s, el("div", "feed-info", t("coder.controls.modelSwitched", { model: ev.model })));
+        if (!s.replaying) {
+          s.info.model = ev.model;
+          if (s.info.id === coder.activeId) _renderModelBar(s.info, ev.model);
+        }
       } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
       } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());

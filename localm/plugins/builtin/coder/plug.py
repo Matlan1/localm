@@ -742,6 +742,21 @@ def _needs_engine_switch(model: str, active: str | None) -> bool:
     return model != active and not _answered_by_peer(model)
 
 
+def _keep_to_loaded_model(backend, model: str, active_model) -> bool:
+    """Bind *backend*, of a session whose key may not switch models, to what the server has.
+    *model* answered by another LocaLM stays the session's, and nothing is loaded here for
+    it. Otherwise every request asks for the model in use (*active_model*, or the one an
+    unnamed request gets), and True is returned."""
+    from localm.inference.http_server import _resolve_unnamed_model_name
+    peer = _answered_by_peer(model)
+    backend.loads_models = not peer
+    backend.model_source = None if peer else (
+        lambda: active_model() or _resolve_unnamed_model_name())
+    if not peer:
+        backend.model_pinned = False
+    return not peer
+
+
 async def _ensure_model_loaded(request: Request, model: str, *,
                                force: bool = False, keep_others: bool = False,
                                ram_ok: bool = False) -> None:
@@ -1209,11 +1224,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         notes.append(pin_note)
     if hasattr(backend, "session_mode"):
         backend.session_mode = parse_mode(session_mode).value
-    # A session whose key may not switch models and whose model another LocaLM answers
-    # with keeps this server from loading that model once the other LocaLM is gone.
-    if (restricted and backend_info.get("backend") == "local"
-            and _answered_by_peer(req.model or active_model())):
-        backend.loads_models = False
+    follows = (restricted and backend_info.get("backend") == "local"
+               and _keep_to_loaded_model(backend, req.model or active_model(), active_model))
     if req.native_tools and not backend.supports_native_tools:
         notes.append(
             "native_tools was not applied: this session talks to localm's own "
@@ -1230,7 +1242,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         _cap_note = await loop.run_in_executor(
             get_plugin_executor(),
             lambda: _tool_capability_note(backend_info.get("model") or "",
-                                          pinned=bool(req.model) and req.pin))
+                                          pinned=bool(req.model) and req.pin and not follows))
         if _cap_note:
             notes.append(_cap_note)
 
@@ -1704,9 +1716,10 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
 
-    _set_session_model(session, req.model, pinned=req.pin)
-    if is_local:
-        session.agent.backend.loads_models = not (restricted and _answered_by_peer(req.model))
+    follows = is_local and restricted and not _answered_by_peer(req.model)
+    _set_session_model(session, req.model, pinned=req.pin and not follows)
+    if is_local and restricted:
+        _keep_to_loaded_model(session.agent.backend, req.model, active_model)
     return _for_caller(request, session.info(), "cwd")
 
 

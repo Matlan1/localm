@@ -481,6 +481,19 @@ class _SessionMixin:
         self._audit.notice(
             "model_switch", f"switched model {old_model} -> {model} at turn {self.turns}")
 
+    def follow_loaded_model(self) -> None:
+        """Take over the model the server has in use now (``set_model``), when the
+        backend follows it (``model_source``) and it is another one than this agent's.
+        ``on_model_followed`` is then called with its name."""
+        source = getattr(self.backend, "model_source", None)
+        name = source() if callable(source) else None
+        if not isinstance(name, str) or not name or name == self._model_name:
+            return
+        self.set_model(name)
+        told = getattr(self, "on_model_followed", None)
+        if told is not None:
+            told(name)
+
     @in_payers_environment
     def set_cwd(self, cwd: Path) -> None:
         """Point this session at another project directory (the REPL's /cd, and
