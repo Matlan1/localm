@@ -23,7 +23,7 @@ def info(monkeypatch, tmp_path):
 
     def run(**values):
         monkeypatch.setattr(modelscli, "HOME_DIR", tmp_path)
-        monkeypatch.setattr(modelscli, "load_config",
+        monkeypatch.setattr(config, "load_config",
                             lambda: {**config.DEFAULT_CONFIG, **values})
         res = CliRunner().invoke(main, ["info"])
         assert res.exit_code == 0, res.output

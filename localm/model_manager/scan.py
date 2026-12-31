@@ -4,7 +4,8 @@
 from pathlib import Path
 from typing import Optional, NamedTuple
 
-from localm.config import load_config, load_registry
+from localm import config as localm_config
+from localm.config import load_registry
 from localm.model_manager.registry import (
     _register_with_dedup, _entry_path, _MEDIA_KIND_TYPES,
 )
@@ -83,7 +84,7 @@ def get_comfy_workdir() -> Optional[str]:
     target = resolve_comfy_target()
     if target.managed:
         return target.workdir
-    cfg = load_config()
+    cfg = localm_config.load_config()
     # Check plugin-specific config overrides
     for p in ("image", "music", "video"):
         workdir = cfg.get("plugins", {}).get(p, {}).get("comfy", {}).get("workdir")
@@ -173,7 +174,7 @@ def get_comfy_api_url() -> str:
     (:func:`sanitize_comfy_url`)."""
     from localm.media.comfy_client import default_api_url, sanitize_comfy_url
     from localm.media.managed_comfy import managed_comfy_active
-    cfg = load_config()
+    cfg = localm_config.load_config()
     # Same "own means own" rule as get_comfy_workdir() above: a per-plugin/
     # global api_url override is only consulted when NOT routed to the
     # managed instance - default_api_url() alone already resolves the managed

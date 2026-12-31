@@ -483,7 +483,7 @@ def test_the_engine_passes_them_on_and_adds_none():
     backend = _backend()
     backend.sampler_refusal.return_value = "why"
     engine, values = _engine(backend), _values(dry_multiplier=0.8)
-    with patch("localm.inference.engine.load_config", return_value=_CFG):
+    with patch("localm.config.load_config", return_value=_CFG):
         for given, sent in ((values, values), ({}, None), (None, None)):
             list(engine.chat_stream([{"role": "user", "content": "hi"}], samplers=given))
             assert backend.chat_stream.call_args.kwargs.get("samplers") == sent

@@ -33,7 +33,7 @@ from .. import model_ids
 from .. import models_folder
 from ..config import REGISTRY_FILE
 from ..config import ConfigUnreadable
-from ..config import load_config
+from .. import config as localm_config
 from ..config import update_config
 from ..debuglog import logger
 from . import placing
@@ -2662,7 +2662,7 @@ def _migrate_model_references(old_name: str, new_name: str) -> list[str]:
     notes: list[str] = []
 
     try:
-        changed = model_ids.config_keys_naming(load_config(), new_name)
+        changed = model_ids.config_keys_naming(localm_config.load_config(), new_name)
         if changed:
             notes.append("Updated the settings that named it: " + ", ".join(changed))
     except Exception as e:
@@ -3068,7 +3068,7 @@ def _gguf_model_stem(path: Path) -> str:
 def _import_max_depth() -> int:
     """The ``import_max_depth`` setting as an int >= 1; the default (3) when the
     stored value is not a number."""
-    raw = load_config().get("import_max_depth", 3)
+    raw = localm_config.load_config().get("import_max_depth", 3)
     try:
         return max(1, int(raw))
     except (TypeError, ValueError):
@@ -3182,7 +3182,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
     no-network reconciliation above.
     """
     if prune is None:
-        prune = bool(load_config().get("autoprune_missing_models", False))
+        prune = bool(localm_config.load_config().get("autoprune_missing_models", False))
     prune = prune and not models_folder.not_connected(_data_folder())
 
     _mm.ensure_dirs()

@@ -67,9 +67,9 @@ def test_a_terminal_run_inherits_the_configured_system_prompt(
     captured = []
     _stub_engine(monkeypatch, captured)
 
-    import localm.cli.chat as chat_mod
-    real = chat_mod.load_config
-    monkeypatch.setattr(chat_mod, "load_config",
+    from localm import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config",
                         lambda: {**real(), "chat_system_prompt": "  Be terse.  "})
 
     from localm.cli.chat import run
@@ -90,9 +90,9 @@ def test_an_explicit_system_flag_overrides_the_setting(
     captured = []
     _stub_engine(monkeypatch, captured)
 
-    import localm.cli.chat as chat_mod
-    real = chat_mod.load_config
-    monkeypatch.setattr(chat_mod, "load_config",
+    from localm import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config",
                         lambda: {**real(), "chat_system_prompt": "from settings"})
 
     from localm.cli.chat import run
@@ -111,9 +111,9 @@ def test_an_empty_setting_still_means_no_system_prompt(
     captured = []
     _stub_engine(monkeypatch, captured)
 
-    import localm.cli.chat as chat_mod
-    real = chat_mod.load_config
-    monkeypatch.setattr(chat_mod, "load_config",
+    from localm import config
+    real = config.load_config
+    monkeypatch.setattr(config, "load_config",
                         lambda: {**real(), "chat_system_prompt": "   "})
 
     from localm.cli.chat import run

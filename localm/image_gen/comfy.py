@@ -98,11 +98,6 @@ from localm.media.comfy_client import (
 from localm.media import comfy_client as _comfy_client
 from localm.media import comfy_inputs as ci
 
-# load_config is referenced by some tests as a module attribute (a soft,
-# raising=False patch); the real resolution still happens via localm.config
-# inside ensure_comfy. Re-export it here so that attribute exists.
-from localm.config import load_config  # noqa: F401
-
 # Re-export the shared ComfyUI helpers as part of this module's surface, so they
 # are reachable and patchable as localm.image_gen.comfy.<name>.
 __all__ = [
@@ -125,7 +120,7 @@ __all__ = [
     "sanitize_comfy_url_checked",
     "set_seed_on", "set_seed_on_all",
     "SUBMIT_ERROR", "SUBMIT_HTTP_ERROR", "SUBMIT_NO_ID", "SUBMIT_OK",
-    "SUBMIT_URL_ERROR", "load_config", "workflow_model_slots",
+    "SUBMIT_URL_ERROR", "workflow_model_slots",
 ]
 
 

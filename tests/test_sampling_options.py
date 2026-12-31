@@ -244,7 +244,7 @@ def _backend():
     return backend
 
 
-@patch("localm.inference.engine.load_config", return_value=_CFG)
+@patch("localm.config.load_config", return_value=_CFG)
 def test_engine_passes_only_the_options_that_were_set(_cfg):
     backend = _backend()
     engine = _engine(backend)

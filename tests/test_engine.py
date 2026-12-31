@@ -106,7 +106,7 @@ class TestEngineAutoReload(unittest.TestCase):
         engine._backend = _make_mock_backend(loaded=loaded)
         return engine
 
-    @patch("localm.inference.engine.load_config", return_value={
+    @patch("localm.config.load_config", return_value={
         "max_tokens": 512, "temperature": 0.7, "top_p": 0.9,
         "top_k": 40, "repeat_penalty": 1.1,
     })
@@ -116,7 +116,7 @@ class TestEngineAutoReload(unittest.TestCase):
         engine._backend.load.assert_called_once()
         self.assertEqual(tokens, ["hello"])
 
-    @patch("localm.inference.engine.load_config", return_value={
+    @patch("localm.config.load_config", return_value={
         "max_tokens": 512, "temperature": 0.7, "top_p": 0.9,
         "top_k": 40, "repeat_penalty": 1.1,
     })
@@ -125,7 +125,7 @@ class TestEngineAutoReload(unittest.TestCase):
         list(engine.chat_stream([{"role": "user", "content": "hi"}]))
         engine._backend.load.assert_not_called()
 
-    @patch("localm.inference.engine.load_config", return_value={
+    @patch("localm.config.load_config", return_value={
         "max_tokens": 512, "temperature": 0.7, "top_p": 0.9,
         "top_k": 40, "repeat_penalty": 1.1,
     })
@@ -148,7 +148,7 @@ class TestEngineContextManager(unittest.TestCase):
         engine._backend = _make_mock_backend(loaded=False)
         return engine
 
-    @patch("localm.inference.engine.load_config", return_value={
+    @patch("localm.config.load_config", return_value={
         "max_tokens": 512, "temperature": 0.7, "top_p": 0.9,
         "top_k": 40, "repeat_penalty": 1.1,
     })

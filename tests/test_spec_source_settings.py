@@ -48,7 +48,7 @@ def test_create_backend_resolves_the_source(cfg_source, cfg_mtp, mtp_override,
     cfg = dict(DEFAULT_CONFIG)
     cfg["spec_source"] = cfg_source
     cfg["mtp_enabled"] = cfg_mtp
-    with patch.object(engine_mod, "load_config", return_value=cfg), \
+    with patch("localm.config.load_config", return_value=cfg), \
          patch("localm.inference.backends.gguf.GgufBackend", _FakeBackend):
         engine_mod.create_backend("model.gguf", mtp_enabled=mtp_override,
                                   spec_source=source_override)

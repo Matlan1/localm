@@ -326,7 +326,7 @@ def test_the_engine_passes_only_a_false_value_to_the_backend(given, sent):
     engine._backend = backend
     cfg = {"max_tokens": 5, "temperature": 0.7, "top_p": 0.9, "top_k": 40,
            "repeat_penalty": 1.1}
-    with patch("localm.inference.engine.load_config", return_value=cfg):
+    with patch("localm.config.load_config", return_value=cfg):
         list(engine.chat_stream([{"role": "user", "content": "hi"}], **given))
     kw = backend.chat_stream.call_args.kwargs
     assert ("cache_prompt" in kw) is sent
