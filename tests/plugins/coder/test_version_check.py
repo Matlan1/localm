@@ -424,6 +424,13 @@ def test_a_header_that_a_macro_names_is_read_whatever_its_size(tmp_path):
     assert versioncheck._shares_reached(['#define H "big.h"\n#include H\n'], tmp_path, [], tmp_path, True)
 
 
+def test_a_share_in_a_literal_beside_a_macro_include_is_not_taken_for_one(tmp_path):
+    source = "#define FIRST(a,b) <a>\n" + "".join(
+        f"#include FIRST(absent.h,{text})\n" for text in ("L'\\\\h\\s'", "u8' \\\\h\\s'", '" \\\\h\\s"', "1'000' \\\\h\\s'"))
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()
+
+
 def test_an_unclosed_literal_is_read_once():
     line = '#define X "' + '\\"' * 40_000 + "\n"
     began = time.perf_counter()
@@ -458,6 +465,9 @@ def test_a_header_a_macro_names_whose_content_cannot_be_told_stops_the_check(tmp
     "#define $H \"near.h\"\n#include $H\n",
     "#define STR(x) #x\n#include STR(noext)\n",
     "#define SECOND(a,b) <b>\n#include SECOND(1'0, \\\\host\\share\\x.h)\n",
+    *(f"#define SECOND(a,b) <b>\n#include SECOND({first},{second})\n"
+      for first in ("' '", "L' '", "u' '", "U' '", "u8' '", "x' '", "1e+3' '", "')'", "L')'", "'('", "L'\\''", '")"')
+      for second in ("\\\\host\\share\\x.h", "near.h")),
 ])
 def test_more_shapes_of_a_macro_include_are_followed(tmp_path, source):
     for name in ("near.h", "noext"):

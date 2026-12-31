@@ -379,10 +379,11 @@ _FILE_NAME = re.compile(r'"([^"]*+)"|<([^<>]*+)>')
 # Two slashes, a host and a share, quoted or in angle brackets.
 _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
 # Two backslashes, a host and a share with no quote before them, as a macro's argument or
-# value can hold them; looked for outside string and character literals (_LITERAL).
+# value can hold them; looked for outside string and character literals (_without_literals).
 _BARE_SHARE = re.compile(r'(?<![\\/:\w])(?:\\\\|\\/|/\\)[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
-# A string or character literal; one that is not closed reaches to the end of the line.
-_LITERAL = re.compile(r""""(?:\\.|[^"\\])*+"?|(?<![\w])'(?:\\.|[^'\\])*+'?""")
+# A number, whose quotes only part its digits, or a string or character literal; one that is
+# not closed reaches to the end of the line.
+_LITERAL = re.compile(r"""(?P<number>(?<![\w.])\.?\d(?:[eEpP][+-]|'?[\w.])*+)|"(?:\\.|[^"\\])*+"?|'(?:\\.|[^'\\])*+'?""")
 # An argument or a bare value is taken for a file with an extension or a folder (_file_like).
 _EXTENSION = re.compile(r"\.[A-Za-z][\w+]{0,7}$")
 _NO_FILE_CHARACTER = re.compile(r"""[\s"'<>|?*]""")
@@ -431,11 +432,16 @@ def _file_like(text: str) -> bool:
     return any(mark in text[:-1] for mark in "/\\") or bool(_EXTENSION.search(text))
 
 
+def _without_literals(text: str) -> str:
+    """*text*, one line, with a blank in place of each string and character literal."""
+    return _LITERAL.sub(lambda found: found.group("number") or " ", text)
+
+
 def _handed_on(text: str) -> set[str]:
     """The file names that *text*, an include line or the value of a macro, can hand
     to an include: each name quoted or in angle brackets and each argument of a call."""
     found = {quoted or angled for quoted, angled in _FILE_NAME.findall(text)}
-    for group in re.findall(r"\(([^()]*)\)", text):
+    for group in re.findall(r"\(([^()]*)\)", _without_literals(text)):
         found.update(one for one in (part.strip() for part in group.split(",")) if one and not _NO_FILE_CHARACTER.search(one))
     return found
 
@@ -470,7 +476,7 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
         word, rest = directive.group(1), directive.group(2).strip()
         here = {share_of(named) for named in _NAMES_SHARE.findall(rest)}
         if word == "define" or word in _INCLUDE_WORDS:
-            here |= {share_of(named) for named in _BARE_SHARE.findall(_LITERAL.sub(" ", rest))}
+            here |= {share_of(named) for named in _BARE_SHARE.findall(_without_literals(rest))}
         shares |= here
         if word == "define" and (defined := _DEFINE.match(rest)):
             name, value = defined.group(1), defined.group(2).strip()
@@ -478,7 +484,7 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], dict[
             files.update(_handed_on(value))
             if _file_like(value):
                 files.add(value)
-            idents.update(_IDENTIFIER.findall(_LITERAL.sub(" ", value)))
+            idents.update(_IDENTIFIER.findall(_without_literals(value)))
         if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
             by_macro = by_macro or (set(), set())
             by_macro[0].update(_IDENTIFIER.findall(rest))
