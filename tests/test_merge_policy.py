@@ -32,17 +32,18 @@ _SCRIPT = REPO_ROOT / "scripts" / "merge_policy.py"
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 GREEN_UNLABELLED = {"python-pr-gate-plan": "success", "python-pr-gate-shard": "success",
-                    "lint": "success",
+                    "lint": "success", "window-tests": "skipped",
                     "gui-tests": "skipped", "test": "skipped", "proxy-tests": "skipped",
                     "voice-stack": "skipped", "optional-stacks": "skipped", "real-update": "skipped",
                     "mutation-scope": "success", "mutation-test": "skipped"}
 GREEN_LABELLED = {"python-pr-gate-plan": "skipped", "python-pr-gate-shard": "skipped",
-                  "lint": "success",
+                  "lint": "success", "window-tests": "success",
                   "gui-tests": "success", "test": "success", "proxy-tests": "skipped",
                   "voice-stack": "skipped", "optional-stacks": "success", "real-update": "skipped",
                   "mutation-scope": "success", "mutation-test": "skipped"}
 #: What mutation-scope decided about a change that needs lint alone.
-SCOPE = {"lint": {"ubuntu-latest": "run"},
+SCOPE = {"python-pr-gate-plan": {"ubuntu-latest": "run"}, "lint": {"ubuntu-latest": "run"},
+         "window-tests": {"ubuntu-latest": "not needed"},
          "gui-tests": {"windows-latest": "not needed", "ubuntu-latest": "green at " + "a" * 40},
          "proxy-tests": {"ubuntu-latest": "not needed"}, "voice-stack": {"ubuntu-latest": "not needed"},
          "optional-stacks": {"ubuntu-latest": "not needed"}, "native-decode": {"windows-latest": "run"},
@@ -304,7 +305,7 @@ def test_an_unlabelled_pr_passes_with_gui_tests_skipped_or_green(mp, gui):
     assert v.ok, v.reasons
 
 
-SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
+SCOPED = ("lint", "window-tests", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
 
 
 @pytest.mark.parametrize("job", SCOPED)
@@ -349,6 +350,20 @@ def test_the_unlabelled_arm_fails_when_the_gate_was_skipped_rather_than_passing_
     v = _decide(mp, False, {**GREEN_UNLABELLED, gate: "skipped"}, {})
     assert not v.ok
     assert v.reasons == [f"{gate}: skipped ({why})"]
+
+
+@pytest.mark.parametrize("answers,passes", [
+    ({"ubuntu-latest": "not needed"}, True), ({"ubuntu-latest": "run"}, False), ({}, False), (None, False),
+    ({"ubuntu-latest": "green at " + "b" * 40}, False), ({"windows-latest": "not needed"}, False)])
+def test_no_plan_is_right_only_when_nothing_reads_the_change(mp, answers, passes):
+    results = {**GREEN_UNLABELLED, "python-pr-gate-plan": "skipped", "python-pr-gate-shard": "skipped", "lint": "skipped"}
+    scope = {**SCOPE, "lint": {"ubuntu-latest": "not needed"}, "python-pr-gate-plan": answers}
+    v = _decide(mp, False, results, {}, scope=scope, gate=None)
+    assert v.ok is passes, v.reasons
+    assert passes or v.reasons == ["python-pr-gate-plan: skipped (must be success on an unlabelled PR)"]
+    assert _decide(mp, False, {**results, "python-pr-gate-plan": "failure"}, {}, scope=scope, gate=None).reasons == [
+        "python-pr-gate-plan: failure"]
+    assert not _decide(mp, False, {**results, "mutation-scope": "failure"}, {}, scope={}, gate=None).ok
 
 
 def test_no_shard_is_right_only_under_the_label_or_a_plan_without_a_test(mp):
@@ -463,7 +478,7 @@ def _run(args, env_extra=None):
                               env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env_extra or {})})
 
 
-_SCOPE_ARGS = ["--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
+_SCOPE_ARGS = ["--result", "window-tests=skipped", "--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
                "--result", "optional-stacks=skipped", "--result", "real-update=skipped", "--scope", json.dumps(SCOPE)]
 _GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate-plan=success",
                           "--result", "python-pr-gate-shard=skipped",
@@ -568,7 +583,7 @@ def test_main_writes_the_summary_to_the_step_summary_file(tmp_path):
 def test_main_refuses_a_result_for_a_job_the_policy_does_not_know():
     proc = _run(["--full-ci", "false", "--result", "abi-check=success"])
     assert proc.returncode == 2
-    assert ("python-pr-gate-plan, python-pr-gate-shard, lint, gui-tests, proxy-tests, voice-stack, "
+    assert ("python-pr-gate-plan, python-pr-gate-shard, lint, window-tests, gui-tests, proxy-tests, voice-stack, "
             "optional-stacks, real-update, test, mutation-scope, mutation-test") in proc.stderr
 
 
@@ -774,7 +789,7 @@ def test_the_merge_policy_job_cannot_be_skipped_green():
     assert _merge_policy_names(job["name"]) == ("merge-policy", "merge-policy (pull_request runs only)")
     assert sorted(job["needs"]) == ["gui-tests", "lint", "mutation-scope", "mutation-test", "optional-stacks",
                                     "proxy-tests", "python-pr-gate-plan", "python-pr-gate-shard", "real-update", "test",
-                                    "voice-stack"]
+                                    "voice-stack", "window-tests"]
     cond = _norm(job["if"])
     assert "!cancelled()" in cond or "always()" in cond, (
         "without a status function success() is implied and a failed or skipped needed job "
@@ -784,7 +799,10 @@ def test_the_merge_policy_job_cannot_be_skipped_green():
     assert "strategy" not in job
     for step in job["steps"]:
         assert not step.get("continue-on-error"), f"{step.get('name')} must be able to fail the job"
-        assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
+        if step.get("name") in ("Install uv (for the requirements export)", "Install the verification tooling"):
+            assert step["if"] == "needs.python-pr-gate-shard.result != 'skipped'", "pytest is for the shard results"
+        else:
+            assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
 
 
 def test_the_merge_policy_job_feeds_the_script_every_needed_result_and_the_label(mp):

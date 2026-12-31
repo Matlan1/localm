@@ -36,7 +36,7 @@ docopt, proxy_tools).
 Regenerate from the repository root (to move a pin, edit its version in the command; delete `mutmut-constraints.txt` and `editable-constraints.txt` afterwards). `--upgrade` makes `uv` ignore the versions already in the output file, so the dependencies below the named roots move to what a fresh regeneration gives; without it the output file keeps its old versions and the check below still reports drift:
 
 ```bash
-printf 'torch==2.13.0+cpu\ntorchvision==0.28.0+cpu\n' | uv pip compile - --no-config --no-emit-package setuptools --generate-hashes --emit-index-url \
+printf 'torch==2.13.0+cpu\ntorchvision==0.28.0+cpu\n' | uv pip compile - --no-config --upgrade --no-emit-package setuptools --generate-hashes --emit-index-url \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
   --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
   --index-strategy unsafe-best-match -o .github/requirements/torch-cpu.txt

@@ -439,3 +439,39 @@ def test_comfy_output_dir_is_owner_only_on_the_generic_config_route(env, tmp_pat
     media = client.post("/v1/media/config/image", json={"output_dir": other},
                         headers={"Authorization": f"Bearer {writer}"})
     assert media.status_code == 403, media.text
+
+
+def test_a_key_that_is_not_the_owners_gets_only_described_plugin_settings(env):
+    """A key added by hand inside a media or speech block, which no settings field
+    describes, is not handed to a config:read key; the owner still gets it."""
+    from localm import auth, scopes
+    from localm.config import update_config
+
+    auth.set_api_key("owner-secret-media-790")
+    reader = auth.create_key("reader", [scopes.CONFIG_READ])["key"]
+    stored = {
+        "image": {"native": {"control_net": "D:/hand/control.safetensors", "steps": "9"},
+                  "comfy": {"hand_key": "D:/hand/comfy.bin", "delete_outputs": True},
+                  "hand_top": "D:/hand/top.bin", "workflow": "mine",
+                  "use_config_from": "video"},
+        "video": {"native": {"hand_path": "D:/hand/video.bin"}},
+        "music": {"hand_path": "D:/hand/music.bin", "backend": "native"},
+        "tts": {"hand_path": "D:/hand/tts.bin", "voice": "af_heart"},
+    }
+    update_config(lambda c: c.__setitem__("plugins", stored))
+    client = TestClient(create_app(None))
+
+    owner = client.get("/v1/config", headers={"Authorization": "Bearer owner-secret-media-790"})
+    scoped = client.get("/v1/config", headers={"Authorization": f"Bearer {reader}"})
+    assert owner.status_code == 200 and scoped.status_code == 200, scoped.text
+
+    assert owner.json()["plugins"] == stored
+    assert scoped.json()["plugins"] == {
+        "image": {"native": {"steps": "9"}, "comfy": {"delete_outputs": True},
+                  "workflow": "mine", "use_config_from": "video"},
+        "video": {"native": {}},
+        "music": {"backend": "native"},
+        "tts": {"voice": "af_heart"},
+    }
+    schema = client.get("/v1/config/schema", headers={"Authorization": f"Bearer {reader}"})
+    assert "D:/hand" not in schema.text, "the schema route hands out the same block"

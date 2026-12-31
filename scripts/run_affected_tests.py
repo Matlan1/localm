@@ -84,6 +84,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import affected_tests  # noqa: E402
 import ci_runner_files  # noqa: E402
+import judging_tests  # noqa: E402
 import tests_since  # noqa: E402
 from save_whole import save_text  # noqa: E402
 
@@ -165,7 +166,7 @@ def _reading_tests(source: str) -> tuple[set[str], set[str]]:
 def scans_of(reasons: dict[str, str], repo: Path) -> dict[str, dict]:
     """``{path: {"tests": names, "linux_only": bool}}`` of the test files only a
     scan of the checkout selects, or that a change of internal tools selects:
-    *tests* are the ones that can read it (empty when every test of the file can,
+    *tests* are the ones judging_tests.py names, else the ones that can read it (empty when every test of the file can,
     or none is found, or more than a scan selects it: the whole file runs), and a
     file of affected_tests._TEXT_SCANS or of such a change needs Linux only. A
     file that would run whole on every platform is left out."""
@@ -177,7 +178,8 @@ def scans_of(reasons: dict[str, str], repo: Path) -> dict[str, dict]:
                 scans[path] = {"tests": [], "linux_only": True}
             continue
         reading, every = _reading_tests((repo / path).read_text(encoding="utf-8", errors="replace"))
-        tests = sorted(reading) if reading != every else []
+        judges = judging_tests.JUDGES.get(path)
+        tests = list(judges) if judges else sorted(reading) if reading != every else []
         linux_only = tool or path in affected_tests._TEXT_SCANS
         if tests or linux_only:
             scans[path] = {"tests": tests, "linux_only": linux_only}

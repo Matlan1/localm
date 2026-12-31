@@ -453,6 +453,13 @@ def reading_tests(source: str) -> tuple[set[str], set[str]]:
     return {u.qualname for u in reading if u.is_test}, every
 
 
+def walking_tests(source: str) -> set[str]:
+    """The tests of a test file with a walk over the checkout in their own body."""
+    lines = [line for line, _kind in tree_walks(source)]
+    return {u.qualname for u in _units(ast.parse(source)) if u.is_test
+            and any(u.first <= line <= (u.node.end_lineno or 0) for line in lines)}
+
+
 _SYSTEM_ATTRIBUTES = {
     "read_bytes", "symlink_to", "is_symlink", "samefile", "chmod", "getencoding", "getpreferredencoding",
     "check_output", "Popen", "lstat"}
@@ -467,7 +474,7 @@ _PLAIN_HELPERS = {"tests._one_scan", "tests._tree_walks"}
 def system_signs(source: str, tests: set[str]) -> set[str]:
     """What in *tests*, and in the functions and names of the file they reach,
     can make the result differ from one system to another: the system's name, a
-    started process, bytes and line ends, text without a stated encoding, file
+    started process but git, whose lists of the tracked files are the same everywhere, bytes and line ends, text without a stated encoding, file
     rights, links, path separators, a folder listing kept in its order, a call
     into localm, and a helper of tests/ or scripts/."""
     tree = ast.parse(source)
@@ -489,9 +496,11 @@ def system_signs(source: str, tests: set[str]) -> set[str]:
             break
         reached += more
     signs: set[str] = set()
+    git = {id(n) for u in reached for part in u.nodes for call in ast.walk(part) if _starts_git(call) for n in ast.walk(call)}
     for node in (n for u in reached for part in u.nodes for n in ast.walk(part)):
         if isinstance(node, ast.Name) and node.id in ("subprocess", "platform"):
-            signs.add(node.id)
+            if id(node) not in git:
+                signs.add(node.id)
         elif isinstance(node, ast.Name) and node.id in helpers:
             signs.add(f"the helper {node.id}")
         elif isinstance(node, ast.Constant) and node.value == "\\":
@@ -522,6 +531,14 @@ def system_signs(source: str, tests: set[str]) -> set[str]:
         if isinstance(node, ast.ListComp) and any(_is_listing(g.iter) for g in node.generators):
             signs.add("the order of a folder listing")
     return signs
+
+
+def _starts_git(node: ast.AST) -> bool:
+    """A call subprocess.run(["git", ...]) that lists tracked files or searches them."""
+    return (isinstance(node, ast.Call) and ast.unparse(node.func) in ("subprocess.run", "subprocess.check_output")
+            and bool(node.args) and isinstance(node.args[0], ast.List)
+            and [e.value for e in node.args[0].elts[:1] if isinstance(e, ast.Constant)] == ["git"]
+            and any(isinstance(e, ast.Constant) and e.value in ("ls-files", "grep") for e in node.args[0].elts))
 
 
 def _is_listing(node: ast.AST) -> bool:

@@ -4,7 +4,8 @@ Persistent document collections ("knowledge bases").
 
 Layout - one directory per collection under ``<data dir>/rag/``, or under
 ``<data dir>/rag/closed.d/`` when only some keys, or only the owner, may use it.
-``<data dir>/rag/<name>.keys`` names these keys (``only_keys``). In the directory:
+``<data dir>/rag/<name>.keys`` names these keys and what each may do (``only_keys``).
+In the directory:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
@@ -43,7 +44,7 @@ import re
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from localm.jsonl import split_jsonl  # noqa: F401
 from localm.pathsafe import is_unc_or_device_path
@@ -73,7 +74,7 @@ from ._store.indexing import (  # noqa: F401
 from ._store.introspect import _CollectionIntrospection
 from ._store.shown import namer, shared_names
 from ._store.leftout import (_BY, _MADE_BY, _OPENED, KeyRun, NameTaken,
-                             NotThere, NotYours, _below,
+                             NotThere, NotYours, OnlyReads, _below,
                              _CollectionLeftOut, maybe_archive, opened_block)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
@@ -129,10 +130,16 @@ def _keys_file(name: str, base: Optional[Path]) -> Path:
     return (base or rag_dir()) / f"{name}.keys"
 
 
-def only_keys(name: str, base: Optional[Path] = None) -> Optional[list]:
-    """The keys (``principal_id``) that may use the collection *name* (its own name) besides
-    the owner; None: every key with Knowledge. Empty when the file that says so cannot be
-    read, or is missing for a collection in ``_CLOSED_DIR``."""
+READ, WRITE = "read", "write"
+
+
+def only_keys(name: str, base: Optional[Path] = None) -> Optional[dict]:
+    """``{key: READ or WRITE}``: the keys (``principal_id``) that may use the collection *name*
+    (its own name) besides the owner, and whether each may only read it or change it as well;
+    None: every key with Knowledge. Empty when the file that says so cannot be
+    read, or is missing for a collection in ``_CLOSED_DIR``. In the file a key that may write
+    stands as its id, one that may only read as ``[id, "read"]``; READ holds for one that
+    stands there as both, and an entry of any other form is left out."""
     path = _keys_file(name, base)
     try:
         keys = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8")))
@@ -142,7 +149,10 @@ def only_keys(name: str, base: Optional[Path] = None) -> Optional[list]:
         keys = []
     if keys is None:
         return None
-    return [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+    entries = keys if isinstance(keys, list) else []
+    return {**{k: WRITE for k in entries if isinstance(k, str)},
+            **{k[0]: READ for k in entries
+               if isinstance(k, list) and len(k) == 2 and isinstance(k[0], str) and k[1] == READ}}
 
 
 def may_use(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
@@ -150,6 +160,13 @@ def may_use(name: str, sender: Optional[str], base: Optional[Path] = None) -> bo
     name); None, the owner, may use all."""
     keys = None if sender is None else only_keys(name, base)
     return keys is None or sender in keys
+
+
+def may_write(name: str, sender: Optional[str], base: Optional[Path] = None) -> bool:
+    """Whether the key *sender* is among those that may change the collection *name* (its own
+    name) as far as its own right goes; None, the owner, may change all."""
+    keys = None if sender is None else only_keys(name, base)
+    return keys is None or keys.get(sender) == WRITE
 
 
 def _lies_closed(name: str, base: Optional[Path]) -> bool:
@@ -245,10 +262,11 @@ def _name_on_disk(folder: Path) -> str:
                  if p.name.casefold() == folder.name.casefold() and p.samefile(folder)), folder.name)
 
 
-def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = None) -> None:
-    """Let the owner and only *keys* (``principal_id``) use the collection *name*; with None
+def set_access(name: str, keys: Optional[Mapping[str, str]], base: Optional[Path] = None) -> None:
+    """Let the owner and only *keys* use the collection *name*, each (``principal_id``) as
+    READ or WRITE says; with None
     every key with Knowledge. It holds when this returns, for every process, also while a run
-    is on; a run of a key that may not use it any more ends at its next step.
+    is on; a run of a key that may not write to it any more ends at its next step.
 
     The folder is moved to where it belongs now, or by the run that holds it when that ends.
     Raises ``NotThere``, and ``OSError`` when the choice cannot be saved: then the one before
@@ -256,7 +274,8 @@ def set_access(name: str, keys: Optional[Iterable[str]], base: Optional[Path] = 
     coll = Collection(name, base, load=False)
     if not coll.exists():
         raise NotThere(name)
-    text = json.dumps(None if keys is None else sorted(set(keys)))
+    text = json.dumps(None if keys is None else [
+        key if may == WRITE else [key, READ] for key, may in sorted(keys.items())])
     name = _name_on_disk(coll.dir)
     retry_refused(lambda: _storekit_atomic_write(_keys_file(name, base), text))
     _settle(name, coll._base)
@@ -271,7 +290,7 @@ def delete_collection(name: str, base: Optional[Path] = None,
     *sender*: the key that asks, None for the owner. What that key is not shown
     (``Collection.hidden_from``) stays, and the collection with it. *limited*: it may
     delete only a collection it made in which all it is shown is its own; raises
-    ``NotYours`` for any other.
+    ``NotYours`` for any other. Raises ``OnlyReads`` for a key that may only read it.
 
     Deleting takes the same locks a write does. Raises ``CollectionLockedError``
     if another process's run does not finish in time, rather than deleting
@@ -297,6 +316,8 @@ def delete_collection(name: str, base: Optional[Path] = None,
                 coll = Collection(name, base, cache=False)
                 if not coll.is_shown_to(sender):
                     return False
+                if not may_write(name, sender, base):
+                    raise OnlyReads
                 if coll.keep_hidden(sender, limited):
                     return True
             with _files_changing(path):
@@ -479,7 +500,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
         Once held, where the collection lies is looked up again, a save an earlier
         writer left pending is finished, and ``NotThere`` is raised when the key ``for_key``
-        may not use the collection any more. At the end its folder is moved to where it
+        may not use the collection any more, ``OnlyReads`` when it may only read it. At the end its folder is moved to where it
         belongs (``_settle``).
         """
         with collection_write_lock(
@@ -489,6 +510,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             finish_save(self.dir)
             if not may_use(self.name, self.for_key, self._base):
                 raise NotThere(self.name)
+            if not may_write(self.name, self.for_key, self._base):
+                raise OnlyReads
             try:
                 yield
             finally:
@@ -517,16 +540,16 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def create(self, sender: Optional[str] = None) -> Collection:
         """Create the collection if it does not exist yet, for the key *sender* (None:
         the owner). One that exists and is not shown to that key is opened to it, or
-        ``NameTaken`` raised when only other keys may use it.
+        ``NameTaken`` raised when that key may not write to it.
 
         Takes the write lock and re-checks existence inside it. The fast path
         (already exists) takes no lock at all."""
-        if not may_use(self.name, sender, self._base):
+        if not may_write(self.name, sender, self._base):
             raise NameTaken
         if self.exists() and self.is_shown_to(sender):
             return self
         with _collection_lock(self.name), self._write_lock("a create"):
-            if not may_use(self.name, sender, self._base):
+            if not may_write(self.name, sender, self._base):
                 raise NameTaken
             if self.exists():
                 self._load(use_cache=False)

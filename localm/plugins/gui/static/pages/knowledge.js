@@ -32,8 +32,12 @@ const RAG_EXTS = [
 /*  Knowledge page                                                   */
 /* ================================================================ */
 
-/** Whether this key may change *what*, a collection or a document of the server's answer. */
-const mayChange = (what) => caps.knowledge === "all" || (caps.knowledge === "add" && what.own === true);
+/** Whether this key may change everything in the collection *coll* of the server's answer. */
+const mayChangeAll = (coll) => caps.knowledge === "all" && coll.may_write !== false;
+/** Whether it may add to it. */
+const mayAdd = (coll) => ["all", "add"].includes(caps.knowledge) && coll.may_write !== false;
+/** Whether it may change *what* in it, one of its documents or *coll* itself. */
+const mayChange = (what, coll) => mayChangeAll(coll) || (mayAdd(coll) && what.own === true);
 
 export async function refreshKnowledgePage() {
   const all = caps.knowledge === "all", adds = all || caps.knowledge === "add";
@@ -74,22 +78,23 @@ export async function refreshKnowledgePage() {
   const tbody = el("tbody");
   for (const c of collections) {
     const tr = el("tr");
+    const adding = mayAdd(c), changing = mayChangeAll(c);
     // Flag a collection that retrieves lexically only: it holds chunks but no
     // vectors while the embedding model is ready, or its stored vectors were
     // built under a different model. dim_mismatch is null when the server
     // cannot tell, so it only ever adds the badge.
     const staleVectors = c.dim_mismatch === true;
-    const needsReembed = all && ((c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors);
+    const needsReembed = changing && ((c.n_chunks > 0 && !c.has_vectors && embedReady) || staleVectors);
 
     // Drag-and-drop upload directly onto the collection row
-    if (adds) tr.addEventListener("dragover", (e) => {
+    if (adding) tr.addEventListener("dragover", (e) => {
       e.preventDefault();
       tr.classList.add("drag-over");
     });
     tr.addEventListener("dragleave", () => {
       tr.classList.remove("drag-over");
     });
-    if (adds) tr.addEventListener("drop", async (e) => {
+    if (adding) tr.addEventListener("drop", async (e) => {
       e.preventDefault();
       tr.classList.remove("drag-over");
       const files = Array.from(e.dataTransfer.files || []);
@@ -134,13 +139,13 @@ export async function refreshKnowledgePage() {
       badge.title = (c.chunks_bad_lines > 0
         ? t("knowledge.corrupt.counted", { count: c.chunks_bad_lines })
         : t("knowledge.corrupt.generic"))
-        + (all ? " " + t("knowledge.corrupt.clickRepair") : "");
+        + (changing ? " " + t("knowledge.corrupt.clickRepair") : "");
       retrievalTd.appendChild(badge);
     }
     tr.appendChild(retrievalTd);
     const actions = el("td", "actions-cell");
 
-    if (c.corrupt && all) {
+    if (c.corrupt && changing) {
       const repair = el("button", "corrupt-fix", t("knowledge.repairButton"));
       repair.title = t("knowledge.repairButton.title");
       repair.onclick = () => kbRepairCollection(c.name);
@@ -149,12 +154,12 @@ export async function refreshKnowledgePage() {
 
     const add = el("button", "secondary", t("knowledge.addDocs"));
     add.onclick = () => kbAddDocs(c.name);
-    if (adds) actions.appendChild(add);
+    if (adding) actions.appendChild(add);
 
     const reembed = el("button", needsReembed ? "warn" : "secondary", t("knowledge.reembedButton"));
     reembed.title = t("knowledge.reembedButton.title");
     reembed.onclick = () => kbReembedCollection(c.name);
-    if (all) actions.appendChild(reembed);
+    if (changing) actions.appendChild(reembed);
 
     const search = el("button", "secondary", t("knowledge.searchButton"));
     search.onclick = () => kbSearchModal(c.name);
@@ -188,7 +193,7 @@ export async function refreshKnowledgePage() {
                      || t("knowledge.deleteFailedMsg", { message: r.statusText || r.status }), true);
         });
     };
-    if (mayChange(c)) actions.appendChild(del);
+    if (mayChange(c, c)) actions.appendChild(del);
     tr.appendChild(actions);
     tbody.appendChild(tr);
   }
@@ -1243,8 +1248,9 @@ let removingGone = false;
 
 /** Fills *box* with what *name* holds that is no longer on this computer: a line to fold out for each
  *  drive that is not there, each folder and for single files, with a button that removes exactly that list. */
-/** *own*: the documents of the collection this key may remove. */
-async function paintGone(box, name, own) {
+/** *own*: the documents of the collection this key may remove, *all*: whether it may remove
+ *  the folders too. */
+async function paintGone(box, name, own, all) {
   const url = `/api/rag/collections/${encodeURIComponent(name)}/`;
   const ask = async (what, body) => {
     const r = await fetch(url + what, { method: body ? "POST" : "GET", headers: authHeaders(), body: body && JSON.stringify(body) });
@@ -1253,11 +1259,11 @@ async function paintGone(box, name, own) {
     return data;
   };
   const line = (said, docs, folders) => {
-    const away = caps.knowledge === "all" ? docs : docs.filter((path) => own.has(path));
+    const away = docs.filter((path) => all || own.has(path));
     const row = el("div", "kb-folder");
     row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))));
     box.appendChild(row);
-    if (!away.length && caps.knowledge !== "all") return;
+    if (!away.length && !all) return;
     docs = away;
     const label = docs.length ? tn("knowledge.gone.remove", docs.length) : t("knowledge.gone.removeFolder");
     const remove = el("button", "btn-secondary btn-small", label);
@@ -1293,16 +1299,20 @@ async function paintGone(box, name, own) {
 }
 
 /** Fills *box* with who may use the collection *name*, *access* of the server's answer. Each
- *  change is sent at once, and the box shows what the server has afterwards. */
+ *  change is sent at once with what the box showed, which the server refuses when that has
+ *  changed elsewhere, and the box shows what the server has afterwards. */
 function paintAccess(box, name, access, pick = access.who) {
-  const send = async (who, keys = []) => {
-    for (const field of box.querySelectorAll("input")) field.disabled = true;
+  const send = async (who, keys = {}) => {
+    for (const field of box.querySelectorAll("input, select")) field.disabled = true;
     let now;
     try {
       const r = await fetch(`/api/rag/collections/${encodeURIComponent(name)}/access`,
-        { method: "PUT", headers: authHeaders(), body: JSON.stringify({ who, keys }) });
+        { method: "PUT", headers: authHeaders(), body: JSON.stringify({ who, keys, before: access }) });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
+      if (!r.ok) {
+        throw new Error(data.reason === "changed_elsewhere" ? t("knowledge.access.elsewhere")
+          : data.detail || r.statusText || r.status);
+      }
       now = data.access;
       refreshKnowledgePage();
     } catch (e) {
@@ -1320,18 +1330,29 @@ function paintAccess(box, name, access, pick = access.who) {
     row.append(field, " ", label);
     return row;
   };
-  const ticked = () => access.keys.filter((k) => k.may).map((k) => k.id);
+  const others = (id) => Object.fromEntries(access.keys.filter((k) => k.may && k.id !== id).map((k) => [k.id, k.may]));
   box.className = "kb-left";
   box.replaceChildren(el("b", "", t("knowledge.access.title")),
     line("radio", t("knowledge.access.all"), pick === "all", () => send("all")),
     line("radio", t("knowledge.access.owner"), pick === "owner", () => send("owner")),
-    line("radio", t("knowledge.access.keys"), pick === "keys", () => send("keys", ticked())));
+    line("radio", t("knowledge.access.keys"), pick === "keys", () => send("keys", others())));
   if (pick === "keys") {
     const list = box.appendChild(el("div", "kb-access-keys"));
     for (const k of access.keys) {
-      list.appendChild(line("checkbox", k.name, ticked().includes(k.id), (e) =>
-        send("keys", e.target.checked ? [...ticked(), k.id] : ticked().filter((id) => id !== k.id))));
+      const searches = k.right === "rag:search", row = list.appendChild(el("div", "kb-access-key"));
+      const give = (may) => send("keys", may ? { ...others(k.id), [k.id]: may } : others(k.id));
+      row.appendChild(line("checkbox", k.name, !!k.may, (e) => give(e.target.checked && (searches ? "read" : "write"))));
+      if (!k.may) continue;
+      if (k.right && !searches) {
+        const choice = row.appendChild(el("select"));
+        choice.setAttribute("aria-label", t("knowledge.access.choice", { name: k.name }));
+        for (const may of ["read", "write"]) choice.add(new Option(t(`knowledge.access.${may}`), may, false, k.may === may));
+        choice.onchange = () => give(choice.value);
+      }
+      const note = searches ? "searches" : !k.right ? "noRight" : k.right === "rag:add" && k.may === "write" ? "adds" : "";
+      if (note) row.appendChild(el("span", "", t(`knowledge.access.${note}`)));
     }
+    box.appendChild(el("div", "sub", t("knowledge.access.writeMeans")));
   }
   if (pick !== "all") box.appendChild(el("div", "sub", t("knowledge.access.others")));
 }
@@ -1365,7 +1386,7 @@ export async function kbInfoModal(name) {
       const repair = el("button", "btn-secondary btn-danger", t("knowledge.info.repairButton"));
       repair.style.marginTop = "4px";
       repair.onclick = () => kbRepairCollection(name);
-      if (caps.knowledge === "all") body.appendChild(repair);
+      if (mayChangeAll(data)) body.appendChild(repair);
     }
     // The server sets this when vectors are corrupt, stale or mismatched.
     if (data.vector_degrade_reason) {
@@ -1375,7 +1396,7 @@ export async function kbInfoModal(name) {
     }
     // Stored vectors were built under a different embedding model than the
     // active one, the same signal as the table's "re-embed needed" badge.
-    if (data.dim_mismatch === true) {
+    if (data.dim_mismatch === true && mayChangeAll(data)) {
       body.appendChild(warnLine(t("knowledge.info.dimMismatch"), "var(--yellow)"));
     }
     // A re-sync flags documents whose source file has vanished rather than
@@ -1384,7 +1405,8 @@ export async function kbInfoModal(name) {
       body.appendChild(warnLine(tn("knowledge.info.missingDocs", data.n_missing), "var(--yellow)"));
     }
     if (data.n_missing || data.n_roots) {
-      paintGone(body.appendChild(el("div")), name, new Set(data.docs.filter(mayChange).map((d) => d.path)));
+      paintGone(body.appendChild(el("div")), name,
+        new Set(data.docs.filter((d) => mayChange(d, data)).map((d) => d.path)), mayChangeAll(data));
     }
     paintLeftOut(body, name, data);
     if (data.access) paintAccess(body.appendChild(el("div")), name, data.access);
@@ -1398,7 +1420,7 @@ export async function kbInfoModal(name) {
         tag.style.color = "var(--yellow)";
         notes.push(tag);
       }
-      body.appendChild(kbFileRow(d.path, null, notes, mayChange(d) ? t("knowledge.removeButton") : null, async () => {
+      body.appendChild(kbFileRow(d.path, null, notes, mayChange(d, data) ? t("knowledge.removeButton") : null, async () => {
         let rr;
         try {
           rr = await fetch(
@@ -1421,7 +1443,7 @@ export async function kbInfoModal(name) {
     }
     if (!data.docs.length) {
       body.appendChild(emptyState("file", t("knowledge.info.empty.title"),
-        t("knowledge.info.empty.hint")));
+        mayAdd(data) && t("knowledge.info.empty.hint")));
     }
   });
 }

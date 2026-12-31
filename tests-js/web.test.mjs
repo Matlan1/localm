@@ -1709,3 +1709,29 @@ test("noWebEvidence is neither sent to the model nor lost in a compaction archiv
   });
   assert.doesNotMatch(JSON.stringify(completions[0].body), /noWebEvidence|no web evidence/);
 });
+
+// ── long runs of white space in a reply ─────────────────────────────────────
+
+test("parseWebCalls and stripWebCallText stay quick on a long run of tabs", async () => {
+  const { window } = await loadApp({ path: "/?view=chat" });
+  const tabs = "\t".repeat(100000);
+  for (const reply of ["```" + tabs + "x", "<tool_call>" + "\t".repeat(8000) + "x"]) {
+    const started = Date.now();
+    assert.equal(window.parseWebCalls(reply).length, 0);
+    window.stripWebCallText(reply);
+    assert.ok(Date.now() - started < 3000, `${reply.slice(0, 12)} took ${Date.now() - started} ms`);
+  }
+});
+
+test("parseWebCalls reads a wrapped call with a name prefix and white space around it", async () => {
+  const { window } = await loadApp({ path: "/?view=chat" });
+  const reply = '<|tool_call>  call:web_search  {"query": "a"}  <tool_call|>' +
+    '[tool_call]\n{"name": "fetch_url", "args": {"url": "https://example.com/"}}\n[/tool_call]';
+  // Plain data: the page's objects come from another realm.
+  assert.deepEqual(JSON.parse(JSON.stringify(window.parseWebCalls(reply))), [
+    { name: "web_search", args: { query: "a" } },
+    { name: "fetch_url", args: { url: "https://example.com/" } },
+  ]);
+  assert.equal(window.stripWebCallText("before\n``` json \n" +
+    '{"name": "web_search", "args": {"query": "a"}}\n```\nafter'), "before\n\nafter");
+});

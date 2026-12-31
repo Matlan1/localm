@@ -245,6 +245,17 @@ class TestTranscriptIdentity:
         assert "second question" in text2 and "first question" not in text2
 
 
+class TestTranscriptWriteFailure:
+    def test_a_transcript_that_cannot_be_written_is_warned_about(self, tmp_path):
+        with patch("localm.audit._SESSIONS_DIR", tmp_path):
+            transcript = MarkdownTranscript(label="server")
+        transcript.path.mkdir()                    # the file cannot be opened
+        with patch("localm.audit.logger.warning") as warned:
+            transcript.exchange("question", "answer")
+        assert warned.call_count == 1
+        assert "this exchange is not in the transcript" in warned.call_args.args[0]
+
+
 # ------------------------------------------------------------------ #
 #  Back-compat shim                                                   #
 # ------------------------------------------------------------------ #
