@@ -320,6 +320,11 @@ def when_text(when: dict) -> str:
     return _jobs("scheduler").time_text(when)
 
 
+def rights_text(may: dict) -> str:
+    """What a job may do (``rights`` of the Jobs plugin, or :func:`facts`) as a sentence."""
+    return _jobs("rights").rights_text(may)
+
+
 def _paid_by(job) -> Optional[str]:
     """The company whose model reviews *job*'s changes for money, or None."""
     from localm.config import load_config

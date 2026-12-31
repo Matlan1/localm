@@ -156,7 +156,7 @@ def _ask_next_time(folder: str) -> None:
 
 
 def _print_schedule(job: dict) -> None:
-    from ..schedules import _jobs, when_text
+    from ..schedules import rights_text, when_text
     folder = " ".join((job["folder"] + (f" ({job['scope']})" if job["scope"] else "")).splitlines())
     console.print(f"\n[bold]New scheduled job: {safe_markup(visible(job['name']))}[/bold]\n"
                   f"  {safe_markup(when_text(job['when']))}\n  Task:")
@@ -166,7 +166,7 @@ def _print_schedule(job: dict) -> None:
     lines = [f"Folder: {safe_markup(visible(folder))}"]
     if not job["stored"]:
         lines.append("This is a private session: the job is saved only if you turn it on.")
-    lines.append(_jobs("rights").rights_text(job)
+    lines.append(rights_text(job)
                  + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
     if job["needs_programs"]:
         lines.append("This task needs to run a program, but the job may not run any. It would not finish.")
