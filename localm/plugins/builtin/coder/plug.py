@@ -72,8 +72,10 @@ read ``<data dir>/sessions/*.jsonl`` directly and work without the GUI.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -116,6 +118,9 @@ class CreateSessionRequest(BaseModel):
     max_turns: int | None = Field(None, ge=0)
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
+    # What *model* is to the session, as in SetModelRequest. False: a session that is
+    # joined keeps its model, and a key that may not switch models gets the active one.
+    pin: bool = True
     # Proceed with a model switch that answered 409 confirm_required (a busy
     # model in the way, or a load that would fall back to CPU offload).
     force: bool = False
@@ -223,6 +228,11 @@ class EpisodeTargetRequest(BaseModel):
     is one someone can be walked into.
     """
     cwd: str
+
+
+class ConsolidateRequest(EpisodeTargetRequest):
+    """*model* merges the lessons; None or "" for the active one."""
+    model: str | None = None
 
 
 class CheckpointTargetRequest(BaseModel):
@@ -1089,7 +1099,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
             await run_in_threadpool(_refuse_owner_spending, request, existing)
             wanted = req.resume_checkpoint_id
             if wanted is None or wanted == existing.checkpoint_id:
-                if req.model and req.model != existing.model:
+                if req.model and req.pin and req.model != existing.model:
                     if existing.busy:
                         raise HTTPException(409, "Session is busy; cannot switch models mid-task")
                     is_local = not (existing.backend_info and existing.backend_info.get("backend") != "local")
@@ -1115,6 +1125,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
     # A per-session model switch changes the one shared engine for EVERYONE, so a
     # scoped key must not trigger it (DoS / interfering with the owner's session).
+    if restricted and not req.pin and req.model != active_model():
+        req = req.model_copy(update={"model": None})
     if req.model and req.model != active_model():
         if restricted:
             raise HTTPException(
@@ -1169,7 +1181,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                  model_name=req.model or active_model(),
                                  restricted=restricted,
                                  session_mode=session_mode,
-                                 model_pinned=bool(req.model),
+                                 model_pinned=bool(req.model) and req.pin,
                                  instance_token=getattr(
                                      request.app.state, "instance_token", None)))
     # The request is wired to the backend for real; whether the backend sends it
@@ -1200,7 +1212,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         _cap_note = await loop.run_in_executor(
             get_plugin_executor(),
             lambda: _tool_capability_note(backend_info.get("model") or "",
-                                          pinned=bool(req.model)))
+                                          pinned=bool(req.model) and req.pin))
         if _cap_note:
             notes.append(_cap_note)
 
@@ -2030,6 +2042,20 @@ async def coder_history_entries(name: str, request: Request):
     return {"path": str(path), "entries": entries}
 
 
+def _with_zone(row: dict) -> dict:
+    """*row* of ``list_checkpoints`` or ``checkpoint_info`` with its saved time, and
+    the one of its ``alternative``, in the form that names the time zone: a browser
+    reads a time without one as its own. A time that cannot be read stays as it is."""
+    row = dict(row)
+    stamp = row.get("interrupted_at")
+    if isinstance(stamp, str):
+        with contextlib.suppress(ValueError, OSError, OverflowError):
+            row["interrupted_at"] = datetime.fromisoformat(stamp).astimezone().isoformat()
+    if row.get("alternative"):
+        row["alternative"] = _with_zone(row["alternative"])
+    return row
+
+
 @_safe_router.get("/api/coder/resumable")
 async def coder_resumable(request: Request, cwd: str = ""):
     """Is there a saved conversation to resume for *cwd*?
@@ -2064,7 +2090,7 @@ async def coder_resumable(request: Request, cwd: str = ""):
         return {"resumable": False}
     if info.get("unreadable"):
         return {"resumable": False, "unreadable": True}
-    return {"resumable": True, "cwd": str(p.resolve()), **info}
+    return {"resumable": True, "cwd": str(p.resolve()), **_with_zone(info)}
 
 
 # A permanent statement, not an empty-state message. The list below is
@@ -2088,7 +2114,7 @@ def _dormant_for(path_str: str) -> list:
     """
     from localm.plugins.coder.agent.checkpoint import list_checkpoints
     try:
-        return list_checkpoints(Path(path_str))
+        return [_with_zone(row) for row in list_checkpoints(Path(path_str))]
     except Exception:
         # One unreadable project must not blank the whole listing; the rest of
         # the response is still true and useful.
@@ -2581,7 +2607,7 @@ async def coder_episodes_clear(request: Request, req: EpisodeTargetRequest):
 
 
 @_owner_router.post("/api/coder/episodes/consolidate", dependencies=[_owner_only(403, "Owner only")])
-async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest):
+async def coder_episodes_consolidate(request: Request, req: ConsolidateRequest):
     """Ask the model to merge related lessons into one: ``--consolidate-episodes``.
 
     OPT-IN and manual only, never automatic - a local model rewriting stored
@@ -2613,7 +2639,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
         from localm.audit import effective_mode
         backend = HTTPBackend(
             self_url,
-            model=active_model(),
+            model=req.model or active_model(),
             api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,
         )

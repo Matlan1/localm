@@ -791,12 +791,15 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
     input, so a merge it gets wrong is reversible via restore(). Raises OSError, with
     the log unchanged, when a file could not be read or written.
 
-    Returns a report ({groups, merged, replaced, skipped, archived}) so
-    the caller can tell the user what happened. A group whose merge comes back
-    unusable, or that lost a lesson meanwhile, is LEFT ALONE, never dropped."""
+    Returns a report ({groups, merged, replaced, skipped, unanswered, reason,
+    archived}) so the caller can tell the user what happened. A group whose merge
+    comes back unusable, or that lost a lesson meanwhile, is LEFT ALONE, never
+    dropped (``skipped``). ``unanswered`` counts those of them the model call failed
+    for, and ``reason`` is the last such failure, else ""."""
     from localm.debuglog import logger
     eps = store.all()
-    out = {"groups": 0, "merged": 0, "replaced": 0, "skipped": 0, "archived": 0}
+    out: dict = {"groups": 0, "merged": 0, "replaced": 0, "skipped": 0,
+                 "unanswered": 0, "reason": "", "archived": 0}
     if len(eps) < 2:
         return out
     groups = [g for g in _relate_groups(eps) if len(g) > 1][:max_groups]
@@ -811,6 +814,8 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
             raw = complete(_build_consolidate_prompt(members)) or ""
         except Exception as e:
             out["skipped"] += 1
+            out["unanswered"] += 1
+            out["reason"] = str(e) or type(e).__name__
             logger.warning("episodic consolidation: model call failed (%s); "
                            "%d lesson(s) left untouched", e, len(members))
             continue

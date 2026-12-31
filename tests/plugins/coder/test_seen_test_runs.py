@@ -5,6 +5,7 @@ without failing the task."""
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.testcalls import (
-    is_test_command, may_run_tests, never_started, runner_call, runs_tests, verdict)
+    is_test_command, may_run_tests, never_started, not_begun, runner_call, runs_tests, verdict)
 from localm.plugins.coder.testrunners import TEST_IDLE_TIMEOUT_S
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -193,6 +194,54 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
         ok=False, returncode=code, stdout="", stderr=output))
     result = shell.tool_run_shell(tmp_path, command)
     assert not result.ok and read_test_run("run_shell", command, result) is None
+
+
+@pytest.mark.parametrize("option", [
+    ["-k", "start.*wait"], ["-m", "a b"], ["-k", "a(b=1)"], ["-o", "xx"], ["-c", "nowhere.ini"],
+    ["--rootdir", "nowhere"], ["--confcutdir", "nowhere"], ["--strict-markers", "-m", "nomark"]])
+def test_an_option_pytest_cannot_use_is_no_red_run(tmp_path, option):
+    """What the installed pytest really prints for it, with a test that passes and one that does not."""
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\ndef test_b(): assert 0\n", encoding="utf-8")
+    command = "pytest " + " ".join(f'"{word}"' for word in option)
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *option],
+                         cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
+    text, call = ran.stdout + ran.stderr, runner_call(command)
+    assert ran.returncode == 4 and never_started(call, "4", text), text
+    assert not_begun(call, text) == "the test command could not run as written"
+
+
+def test_an_option_in_the_settings_that_pytest_cannot_use_stays_red(tmp_path):
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --maxfail=many\n", encoding="utf-8")
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider"],
+                         cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
+    text = ran.stdout + ran.stderr
+    assert ran.returncode == 4 and not never_started(runner_call("pytest"), "4", text), text
+
+
+def test_a_settings_file_pytest_cannot_read_stays_red():
+    assert not never_started(runner_call("pytest"), "4", "ERROR: a/pytest.ini:1: no section header defined")
+    assert not never_started(runner_call("pytest"), "4", 'ERROR: Error importing plugin "x": No module named \'x\'')
+
+
+@pytest.mark.parametrize("extra, words", [
+    ('-k "a or b" -v', ["-k", "a or b", "-v"]), ("-m 'not slow'", ["-m", "not slow"]), ("-k a", ["-k", "a"]),
+    ('-k="a or b"', ["-k=a or b"]), ("-k it's", ["-k", "it's"]), (r"-k a\.b", ["-k", r"a\.b"])])
+def test_a_filter_of_several_words_reaches_the_tests_whole(tmp_path, monkeypatch, extra, words):
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    started = []
+    monkeypatch.setattr(shell, "run_subprocess", lambda cmd, *a, **k: started.append(cmd) or SubprocessResult(
+        ok=True, returncode=0, stdout="1 passed in 0.10s", stderr=""))
+    assert shell.tool_run_tests(tmp_path, runner="pytest", extra_args=extra).ok
+    assert started[-1][-len(words):] == words
+
+
+@pytest.mark.parametrize("extra", ['"../x"', '-x "../x"', "'../x y/test_a.py'", '-p="../x"', '"-p ../x"',
+                                   '-k "a or -c" ../x', "-o cache_dir=../x", "--config=a ../x"])
+def test_a_quoted_path_outside_the_project_is_refused(tmp_path, monkeypatch, extra):
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: pytest.fail("started"))
+    (tmp_path / "in").mkdir()
+    assert not shell.tool_run_tests(tmp_path / "in", runner="pytest", extra_args=extra).ok
 
 
 def _only_python_is_installed(monkeypatch):

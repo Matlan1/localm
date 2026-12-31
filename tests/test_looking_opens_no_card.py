@@ -301,7 +301,7 @@ def test_the_terminal_lists_a_card_that_was_not_opened(listing, monkeypatch):
     from click.testing import CliRunner
 
     from localm.cli.models import gpus_cmd
-    monkeypatch.setattr("localm.cli.models.load_config", lambda: {"gpu_split_indices": [2]}, raising=False)
+    monkeypatch.setattr("localm.config.load_config", lambda: {"gpu_split_indices": [2]})
     said = CliRunner().invoke(gpus_cmd).output
     assert [" ".join(line.split()) for line in said.splitlines() if "RTX" in line] == [
         "0 RTX 0 16.0 GB total", "1 RTX 1 16.0 GB total", "2 RTX 2 1.0 GB free / 16.0 GB total (split)"]

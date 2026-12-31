@@ -327,9 +327,12 @@ def _cut_off(text):
     return answer.strip() == "" and "17 times" in reasoning
 
 
-@pytest.mark.parametrize("picture", [False, True])
+@pytest.mark.parametrize("picture, held", [
+    (False, {}), (True, {}), (True, {"grammar": 'root ::= "x"', "grammar_lazy": False}),
+    (True, {"grammar": "root ::= [^!]*", "grammar_lazy": False}),
+    (True, {"grammar": 'root ::= "x"', "grammar_lazy": True})])
 @pytest.mark.parametrize("thinking, end", [(True, OPEN), (False, CLOSED), (None, "")])
-def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
+def test_gguf_text_and_picture(monkeypatch, picture, held, thinking, end):
     llm, encoded = _llama_with_template(monkeypatch, CHATML, ASKED)
     if not picture:
         llm.create_chat_completion(HI, stream=True, thinking=thinking)
@@ -351,11 +354,14 @@ def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
     llm._loaded_tokenizer = llm._draft_source = MagicMock()
     llm._prefill_progress_to = lambda on_status: contextlib.nullcontext()
     llm._messages_with_markers = lambda messages, *a, **k: (messages, ["picture"])
+    llm._grammar_takes = lambda grammar, text: grammar == "root ::= [^!]*" and text == "</think>"
     box: list = []
     with pytest.raises(Seen):
         list(llm._generate_image(HI, max_new_tokens=9, temperature=0.0, top_k=1, top_p=1.0,
-                                 repeat_penalty=1.0, thinking=thinking, opener_box=box))
-    assert encoded == [CHATML + end] and box == [reply_opener_of(CHATML + end)]
+                                 repeat_penalty=1.0, thinking=thinking, opener_box=box, **held))
+    assert encoded == [CHATML + end]
+    fixed = held == {"grammar": 'root ::= "x"', "grammar_lazy": False}
+    assert box == ["" if fixed else reply_opener_of(CHATML + end)]
 
 
 def test_a_gguf_reply_cut_off_in_the_block_is_thinking(monkeypatch):
@@ -364,6 +370,21 @@ def test_a_gguf_reply_cut_off_in_the_block_is_thinking(monkeypatch):
     text = "".join(c["choices"][0]["delta"].get("content", "")
                    for c in llm.create_chat_completion(HI, stream=True, thinking=True))
     assert _cut_off(text)
+
+
+@pytest.mark.parametrize("held, answer", [
+    ({}, ""), ({"grammar": 'root ::= "x"'}, "x"), ({"grammar": "root ::= [^!]*"}, ""),
+    ({"grammar": 'root ::= "x"', "grammar_lazy": True, "grammar_triggers": ["(y)"]}, "")])
+def test_a_gguf_reply_a_grammar_holds_is_no_thinking(monkeypatch, held, answer):
+    """The prompt opens the block by itself; only a grammar from the first token that does
+    not let the reply close it keeps the reply out of it."""
+    llm, encoded = _llama_with_template(monkeypatch, CHATML + OPEN, UNLESS)
+    llm._tokenizer.token_to_piece_bytes = lambda token: b"x"
+    llm._generate = lambda tokens, **kw: iter([7])
+    llm._grammar_takes = lambda grammar, text: grammar == "root ::= [^!]*" and text == "</think>"
+    text = llm.create_chat_completion(HI, **held)["choices"][0]["message"]["content"]
+    assert encoded == [CHATML + OPEN]
+    assert split_think(text) == ((answer, "") if answer else ("", "x"))
 
 
 def _hf(monkeypatch, template, pieces, thinking, **more):
@@ -409,10 +430,49 @@ def test_hugging_face_takes_it_from_the_template(monkeypatch, template, thinking
         assert _cut_off(text)
 
 
-def test_a_hugging_face_reply_a_grammar_holds_is_no_thinking(monkeypatch):
+@pytest.mark.parametrize("closes", [False, True])
+def test_a_hugging_face_reply_a_grammar_holds_is_no_thinking(monkeypatch, closes):
     monkeypatch.setattr("localm.inference.backends._hf_worker._grammar_processor", lambda *a: None)
+    monkeypatch.setattr("localm.inference.backends._hf_worker._grammar_takes",
+                        lambda processors, text: closes and text == "</think>")
     seen, text = _hf(monkeypatch, UNLESS, ['{"a": 1}'], None, grammar='root ::= "x"')
-    assert seen["prompt"].endswith(OPEN) and text == '{"a": 1}'
+    assert seen["prompt"].endswith(OPEN) and text == ("<think>" if closes else "") + '{"a": 1}'
+
+
+STARTS = [('root ::= "yes" | "no"', False), ("root ::= [^!]*", True), ('root ::= "</t" [a-z]* ">"', True),
+          ('root ::= "<think>" [^<]* "</think>" "yes"', False)]
+
+
+@pytest.mark.parametrize("grammar, starts", STARTS)
+def test_xgrammar_says_whether_a_reply_may_start_with_the_closing_tag(grammar, starts):
+    xgr = pytest.importorskip("xgrammar")
+    from localm.inference.backends._hf_worker import (
+        _grammar_takes, _SafeGrammarProcessor, _XgrammarProcessor)
+    compiled = xgr.GrammarCompiler(xgr.TokenizerInfo(["a", "</think>", "<eos>"])).compile_grammar(grammar)
+    held = _SafeGrammarProcessor(_XgrammarProcessor(compiled))
+    assert _grammar_takes([held], "</think>") is starts
+
+
+@pytest.mark.parametrize("parses, allowed, takes", [
+    (True, [1, 2], True), (True, [1], False), (True, [], False), (False, [1, 2], False)])
+def test_llama_cpp_says_whether_a_reply_may_start_with_a_text(monkeypatch, parses, allowed, takes):
+    from localm.inference.backends.llamacpp import llama as L
+    accepted, freed = [], []
+
+    def apply(sampler, arr):
+        one = arr._obj.data[0]
+        if one.id not in allowed:
+            arr._obj.data[0].logit = float("-inf")
+    monkeypatch.setattr(L.api, "llama_sampler_init_grammar", lambda *a: "held" if parses else None)
+    monkeypatch.setattr(L.api, "llama_sampler_apply", apply)
+    monkeypatch.setattr(L.api, "llama_sampler_accept", lambda sampler, token: accepted.append(token))
+    monkeypatch.setattr(L.api, "llama_sampler_free", freed.append)
+    llm = object.__new__(L.LlamaCpp)
+    tokenizer = MagicMock()
+    tokenizer.encode = lambda text, add_bos: [1, 2]
+    llm._loaded_tokenizer = lambda: tokenizer
+    assert llm._grammar_takes("root ::= x", "</think>") is takes
+    assert accepted == allowed[:2] * parses and freed == ["held"] * parses
 
 
 def test_hugging_face_with_a_picture():

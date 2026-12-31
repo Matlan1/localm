@@ -1225,6 +1225,7 @@ def test_consolidate_leaves_a_group_alone_when_the_merge_is_unusable(home, tmp_p
                           lesson="cap the backoff at 30s", ts=2000.0))
     rep = consolidate(store, complete=lambda p: "hmm, I am not sure")
     assert rep["groups"] == 1 and rep["merged"] == 0 and rep["skipped"] == 1
+    assert rep["unanswered"] == 0 and rep["reason"] == ""
     assert {e.id for e in store.all()} == {a.id, b.id}       # untouched
     assert store.forgotten() == []
 
@@ -1239,7 +1240,28 @@ def test_consolidate_survives_a_model_error(home, tmp_path):
 
     rep = consolidate(store, complete=boom)
     assert rep["skipped"] == 1 and rep["merged"] == 0
+    assert rep["unanswered"] == 1 and rep["reason"] == "model down"
     assert len(store.all()) == 2
+
+
+@pytest.mark.parametrize("answer, said", [
+    ("model down", "1 group(s) left untouched (the model did not answer: model down)."),
+    (None, "1 group(s) left untouched (no usable merge).")])
+def test_the_terminal_says_why_a_group_was_left(home, tmp_path, capsys, answer, said):
+    from localm.plugins.coder.cli._main import _run_episode_consolidation
+    store = EpisodeStore(tmp_path)
+    store.add(Episode(task="add retry logic to the http client", lesson="backoff"))
+    store.add(Episode(task="add retry logic to the http uploader", lesson="cap it"))
+
+    class Backend:
+        def chat(self, messages, **kw):
+            if answer:
+                raise RuntimeError(answer)
+            return "hmm, I am not sure"
+
+    _run_episode_consolidation(tmp_path, Backend())
+    out = capsys.readouterr().out
+    assert said in out and out.count("left untouched") == 1
 
 
 def test_consolidate_is_never_automatic(home, tmp_path):

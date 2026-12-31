@@ -11,7 +11,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 function makeFetch(calls, routes = {}) {
   return async (url, opts = {}) => {
@@ -189,6 +189,7 @@ test("consolidate reports the skipped groups rather than only the good news", as
     }),
   });
   win.toast = (m) => toasts.push(String(m));
+  runScript(win, `modelCache.active = "loaded";`);
   win.document.getElementById("setup-cwd").value = "/tmp/project";
   await win.openEpisodesModal("live");
   [...win.document.querySelectorAll("#modal-body button")]

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi import HTTPException
 
-from localm import discover
+from localm import config, discover
 from localm.inference import engine as engine_mod
 from localm.inference import http_server as hs
 from localm.inference.backends.gguf import GgufBackend
@@ -94,7 +94,7 @@ def box(monkeypatch, tmp_path):
     monkeypatch.setattr(discover, "_runtime_device_registry", lambda: None)
     monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes",
                         staticmethod(lambda: (None, None)))
-    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    monkeypatch.setattr("localm.config.load_config", lambda: dict(config.DEFAULT_CONFIG))
     registry = {"m": {"path": str(path), "source": "local"},
                 "victim": {"path": str(path), "source": "local"}}
     monkeypatch.setattr("localm.config.load_registry", lambda: registry)

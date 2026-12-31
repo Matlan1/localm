@@ -61,6 +61,20 @@ test("every name cell in the app pairs its <td> with a .cell-line wrapper", () =
   }
 });
 
+test("beside a long name the icon and the tick box keep their size and no tag gets narrower than its text", () => {
+  const inLine = rules(CSS).filter((r) => r.sel.includes(".name-cell .cell-line >"));
+  const others = inLine.find((r) => r.sel.endsWith("> :not(.name)"));
+  assert.match(others.body, /min-width\s*:\s*min-content/);
+  const fixed = inLine.find((r) => r.sel.endsWith("> :is(.ic, input)"));
+  assert.match(fixed.body, /flex\s*:\s*0 0 auto/);
+  assert.ok(inLine.indexOf(fixed) > inLine.indexOf(others), "the later of two equally strong rules wins");
+});
+
+test("beside a column that takes the free width a name keeps a least width, except in cards", () => {
+  assert.match(CSS, /\.data-table tr:has\(> \.grow-cell\) > \.name-cell:not\(\.shrink-cell\) \{ min-width: 180px; \}/);
+  assert.match(CSS, /\.fit-stacked \.data-table tr > \.name-cell:not\(\.shrink-cell\) \{ min-width: 0; \}/);
+});
+
 test("in the full and compact row a row's action controls stay on one line", () => {
   const bodies = rules(CSS).filter((r) => /\.actions-cell\s*$/.test(r.sel)).map((r) => r.body);
   assert.ok(bodies.length > 0, "there is an .actions-cell rule");

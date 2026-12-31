@@ -10,7 +10,7 @@ import click
 from rich.panel import Panel
 
 from .. import card_fit, discover
-from ..config import load_config
+from .. import config as localm_config
 from ..model_manager.registry import get_operator_model_info
 from ..console import show_url
 from ..debuglog import native_console_paused
@@ -764,7 +764,7 @@ def run(model, prompt, system, max_tokens, temperature, sampler_specs, thinking,
     if _terminal():
         router._confirm = router.ask
 
-    cfg = load_config()
+    cfg = localm_config.load_config()
     # settings_schema calls chat_system_prompt 'the system prompt every new chat
     # starts with', with a chat's own System field overriding it. --system is that
     # override here, so a run without one inherits the setting. Without this the
@@ -1289,7 +1289,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         # ctx_auto), not the static config n_ctx_max, which both over-compacts a
         # small-window model and under-protects a large one. Fall back to the
         # config only when the engine cannot report a capacity (not loaded).
-        configured = load_config().get("n_ctx_max", 16384)
+        configured = localm_config.load_config().get("n_ctx_max", 16384)
         limit = _capacity_now(engine) or (configured if isinstance(configured, int) else 0)
         if router.min_context and not router.in_process:
             # Attached, a turn routed for context is sent whole, with
