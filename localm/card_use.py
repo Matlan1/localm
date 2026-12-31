@@ -54,15 +54,12 @@ def identity(number: int, cfg: dict | None = None) -> object:
     return (number, ids[str(number)]) if ids.get(str(number)) else number
 
 
-def is_chosen(card: object) -> bool:
-    """Whether *card*, an :func:`identity`, is one of the chosen cards (gpu_split_indices, else
-    main_gpu_index), True when none is chosen. A card of which both have an id is told by it, so
-    one whose number changed stays the same card."""
+def is_among(card: object, numbers) -> bool:
+    """Whether *card*, an :func:`identity`, is one of the cards with *numbers* as the settings know
+    them now. A card of which both have an id is told by it, so one whose number changed stays the
+    same card."""
     from localm.config import load_config
     cfg = load_config()
-    numbers = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
-    if numbers == [None]:
-        return True
     return any(_same_card(card, identity(n, cfg)) for n in numbers if n is not None)
 
 

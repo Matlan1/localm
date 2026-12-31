@@ -324,6 +324,8 @@ def _default_engine_factory(name: str) -> Engine:
     )
 
 _engine_factory = _default_engine_factory
+# The --device of the engines _engine_factory builds, None without one.
+_factory_device: Optional[str] = None
 
 
 def _start_file_of(name: str) -> Optional[Engine]:
@@ -356,14 +358,16 @@ def _build_engine(name: str, factory) -> Engine:
     return factory(name) if start is None else start.anew()
 
 
-def set_engine_factory(factory) -> None:
+def set_engine_factory(factory, *, device: Optional[str] = None) -> None:
     """Make *factory* (``name -> Engine``) build every engine this server loads
     from now on, request-time loads included. The launcher installs its own
     before the first request so the command-line --ctx, --gpu-layers, --mmproj
     and --device apply to a model loaded later over the API too; until then the
-    default factory carries none of them."""
-    global _engine_factory
+    default factory carries none of them. *device* is the --device *factory*
+    builds its engines with."""
+    global _engine_factory, _factory_device
     _engine_factory = factory
+    _factory_device = device
 
 
 def _model_file_size(name: str) -> Optional[int]:
@@ -2210,16 +2214,28 @@ async def _switch_evict_embedder(loop, probe: switch_admission.VramProbe,
     return True
 
 
+def _load_cards(name: str) -> Optional[frozenset]:
+    """The numbers of the graphics cards a load of chat model *name* is to go on
+    (``discover.load_card_numbers``, with the --device of its engine), None when
+    that is not known. Reads the registry: not for the event loop."""
+    from localm.discover import load_card_numbers
+    from localm.inference.engine import _is_gguf
+    args = getattr(_engines.get(name), "_backend_args", None)
+    device = args.get("device") if isinstance(args, dict) else _factory_device
+    return load_card_numbers(device, gguf=_is_gguf(str(_model_file(name))))
+
+
 async def _stop_idle_media_for(loop, name: str) -> tuple[bool, list]:
     """Stop this process's native media runtimes that no job is using and that
-    may lie on a chosen graphics card (``localm.vram.stop_idle_native_media``)
+    may lie on a card the load goes on (``localm.vram.stop_idle_native_media``)
     for chat model *name*, logging each stop at INFO. Returns ``(stopped_any, busy)``, *busy* being the
     runtimes left running because a job is using them."""
     from localm import vram as _vram
     from localm.debuglog import logger as _dbg
 
+    cards = await loop.run_in_executor(None, _load_cards, name)
     outcomes = await loop.run_in_executor(
-        None, functools.partial(_vram.stop_idle_native_media, on_chosen_cards=True))
+        None, functools.partial(_vram.stop_idle_native_media, cards=cards))
     stopped = False
     busy = []
     for kind, outcome in outcomes.items():
@@ -2235,7 +2251,7 @@ async def _stop_idle_media_for(loop, name: str) -> tuple[bool, list]:
 async def _switch_free_own_media(loop, name: str) -> None:
     """Before chat model *name* is sized and loaded: stop every native media
     runtime this process holds loaded that no job is using and that may lie on
-    a chosen graphics card (``_stop_idle_media_for``), then wait for the VRAM
+    a card the load goes on (``_stop_idle_media_for``), then wait for the VRAM
     release when a fresh, device-wide free reading was taken before the stop.
     A runtime that is running a job is left running (``_switch_wait_for_busy_media`` handles it
     when the load does not fit). Never raises for a runtime that cannot be
@@ -2244,8 +2260,9 @@ async def _switch_free_own_media(loop, name: str) -> None:
     from localm.debuglog import logger as _dbg
     from localm.discover import FREE_SCOPE_DEVICE
 
+    cards = await loop.run_in_executor(None, _load_cards, name)
     loaded = await loop.run_in_executor(
-        None, functools.partial(_vram.loaded_native_media_runtimes, on_chosen_cards=True))
+        None, functools.partial(_vram.loaded_native_media_runtimes, cards=cards))
     if not loaded:
         return
     before, fresh, scope = await loop.run_in_executor(None, _vram._vram_free_reading)
@@ -2284,8 +2301,9 @@ async def _switch_wait_for_busy_media(loop, budget: switch_admission.LoadBudget,
     step = switch_admission.EvictionStep
     if attempt.media_attempted:
         return None
+    cards = await loop.run_in_executor(None, _load_cards, budget.name)
     if not await loop.run_in_executor(
-            None, functools.partial(_vram.loaded_native_media_runtimes, on_chosen_cards=True)):
+            None, functools.partial(_vram.loaded_native_media_runtimes, cards=cards)):
         return None
     attempt.media_attempted = True
     stopped, busy = await _stop_idle_media_for(loop, budget.name)
@@ -2404,7 +2422,7 @@ async def _switch_unload_policy_step(loop, probe: switch_admission.VramProbe,
               if n in _engines]
     for_number = _unloaded_for_the_number(budget)
     busy = [n for n in models if getattr(_engines[n], "active_requests", 0) != 0]
-    shared = await loop.run_in_executor(None, _shared_vram_holds)
+    shared = await loop.run_in_executor(None, _shared_vram_holds, budget.name)
     peers = await loop.run_in_executor(None, _peer_model_names)
     if not (models or for_number or shared.holds or shared.unknown or peers):
         return _KEEP_FREEING
@@ -2848,10 +2866,11 @@ class SharedVramHolds(NamedTuple):
     busy_media: tuple = ()
 
 
-def _shared_vram_holds() -> SharedVramHolds:
+def _shared_vram_holds(name: Optional[str] = None) -> SharedVramHolds:
     """The ``SharedVramHolds`` of the shared embedder, reranker and speech
     model (each module's ``resident_vram_hold``) and of this process's native
-    media runtimes (``vram.native_media_runtime_states``). Takes their locks;
+    media runtimes (``vram.native_media_runtime_states``), with the chat model
+    *name* only those that may lie on a card its load goes on. Takes their locks;
     must not run on the event loop thread."""
     from localm import vram as _vram
     holds, unknown = [], []
@@ -2861,8 +2880,9 @@ def _shared_vram_holds() -> SharedVramHolds:
         else:
             holds.append(resident.hold)
     busy = []
-    for name, state in _vram.native_media_runtime_states(on_chosen_cards=True).items():
-        (busy if state == "busy" else unknown).append(name)
+    cards = None if name is None else _load_cards(name)
+    for runtime, state in _vram.native_media_runtime_states(cards=cards).items():
+        (busy if state == "busy" else unknown).append(runtime)
     return SharedVramHolds(tuple(holds), tuple(unknown), tuple(busy))
 
 
@@ -2941,7 +2961,7 @@ async def _switch_confirm_before_eviction(loop, probe: switch_admission.VramProb
         return _cannot("the VRAM reading cannot be used for an estimate")
     if after >= budget.plan_bytes:
         return None
-    shared = await loop.run_in_executor(None, _shared_vram_holds)
+    shared = await loop.run_in_executor(None, _shared_vram_holds, budget.name)
     if shared.unknown:
         return _cannot(f"no VRAM figure for the {' and the '.join(shared.unknown)}")
     peers = await loop.run_in_executor(None, _peer_vram_holds)

@@ -1360,7 +1360,7 @@ def _unloaded_engine(engine_for, before: dict | None, registry, own, mmproj):
         return None
 
 
-def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
+def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool, device: str | None = None):
     """Create the server app around *engine* (None: model-less) and, unless
     api_mode, mount the web GUI on it, pointed at this server's own /v1.
 
@@ -1369,7 +1369,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     from localm.inference import http_server as hs
     from .web import attach_gui
     auth.sendable_api_key()     # says at the start that programs cannot use a key
-    hs.set_engine_factory(make_engine)
+    hs.set_engine_factory(make_engine, device=device)
     app = hs.create_app(engine, api_landing=api_mode)
     app.state.engine_factory = make_engine
 
@@ -2002,7 +2002,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
             api_mode=api_mode)
         _apply_context_reserve(engine, context_reserve)
     unloaded = _unloaded_engine(engine_for, before, registry, own, mmproj)
-    app = _build_app(engine or unloaded, make_engine, plan, api_mode=api_mode)
+    app = _build_app(engine or unloaded, make_engine, plan, api_mode=api_mode, device=device)
     if unloaded is not None:
         from localm.inference.http_server import set_active_model_aside
         set_active_model_aside()

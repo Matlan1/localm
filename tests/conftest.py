@@ -1051,6 +1051,7 @@ def _reset_http_server_state():
     hs._active_model_name = None
     hs._last_active_model_name = None
     hs._engine_factory = hs._default_engine_factory
+    hs._factory_device = None
 
 
 @pytest.fixture(autouse=True)

@@ -6673,10 +6673,44 @@ def in_torch_numbers(cfg: dict, gpus: list) -> dict:
                 main_gpu_index=number(cfg.get("main_gpu_index")))
 
 
-def card_is_chosen(card: object) -> bool:
-    """``card_use.is_chosen``: whether *card*, a ``card_use.identity``, is one of the chosen cards."""
+def card_is_among(card: object, numbers) -> bool:
+    """``card_use.is_among``: whether *card*, a ``card_use.identity``, is one of those with *numbers*."""
     from localm import card_use
-    return card_use.is_chosen(card)
+    return card_use.is_among(card, numbers)
+
+
+def _numbers_there(cfg: dict) -> Optional[frozenset]:
+    """The card numbers *cfg* chooses (gpu_split_indices, else main_gpu_index) that the last reading
+    lists (all of them without a reading), None when nothing is chosen or none of them is listed."""
+    numbers = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
+    if numbers == [None]:
+        return None
+    listed = {g.get("index") for g in last_known_gpus()}
+    return frozenset(n for n in numbers if not listed or n in listed) or None
+
+
+def job_card_numbers() -> Optional[frozenset]:
+    """The numbers of the cards a media job started now uses, None when that is not known, so any
+    card may be used: nothing chosen, or none of the chosen cards listed. Never probes."""
+    from localm.config import load_config
+    return _numbers_there(load_config())
+
+
+def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Optional[frozenset]:
+    """The numbers of the cards a chat load with the ``--device`` *device* is to go on: the one
+    "cuda:N" names (not for a GGUF, which does not take it), none for a load on the CPU, else those
+    :func:`llama_settings` plans a GGUF load with, or those chosen. None when that is not known, so
+    any card may be used. Never probes."""
+    text = str(device or "").strip().lower()
+    if text == "cpu":
+        return frozenset()
+    if not gguf and text.startswith("cuda:"):
+        # The N of "cuda:N" is PyTorch's number, the settings' only where the runtime has no own numbering.
+        if not text[5:].isdigit() or _native_gpu_index_space_is_opaque():
+            return None
+        return frozenset({int(text[5:])})
+    from localm.config import load_config
+    return _numbers_there(llama_settings() if gguf else load_config())
 
 
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:

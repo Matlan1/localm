@@ -2291,7 +2291,7 @@ class TestTooBigEvenAfterEviction:
         a = _SizedResident("model-a")
         b = GatedEngine("model-b")
         env = _install(monkeypatch, {"model-a": a, "model-b": b}, total=_TOO_SMALL)
-        monkeypatch.setattr(hs, "_shared_vram_holds", lambda: shared)
+        monkeypatch.setattr(hs, "_shared_vram_holds", lambda *a: shared)
         monkeypatch.setattr(hs, "_peer_vram_holds", lambda: peers)
         _seat("model-a", a, active=True)
 

@@ -901,13 +901,15 @@ def _runtime_ops(key: str) -> _RuntimeOps:
                        server.lies_on)
 
 
-def _may_lie_on_a_chosen_card(key: str) -> bool:
-    """Whether the native runtime *key* may lie on a graphics card a job or load started now uses:
-    False only when it is restricted to a card that is not chosen (``card_use.is_chosen``).
-    Never raises."""
+def _may_lie_on(key: str, cards: Optional[Collection]) -> bool:
+    """Whether the native runtime *key* may lie on one of the graphics cards *cards* (their numbers,
+    those a job or load uses; None for any): False only when it is restricted to a card that is none
+    of them. Never raises."""
+    if cards is None:
+        return True
     try:
         card = _runtime_ops(key).card()
-        return card is None or _discover().card_is_chosen(card)
+        return card is None or _discover().card_is_among(card, cards)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("media: could not tell which card the %s is on (%s)", _NATIVE_RUNTIME_NAME[key], e)
@@ -928,13 +930,13 @@ def _native_runtime_free(key: str,
     return _runtime_ops(key).free(cancel_check)
 
 
-def loaded_native_media_runtimes(*, on_chosen_cards: bool = False) -> list:
+def loaded_native_media_runtimes(*, cards: Optional[Collection] = None) -> list:
     """Display names of the native media runtimes this process holds loaded,
-    with *on_chosen_cards* only those that may lie on a chosen graphics card.
+    with *cards* (:func:`_may_lie_on`) only those that may lie on one of them.
     Never raises."""
     names = []
     for key, name in _NATIVE_RUNTIME_NAME.items():
-        if on_chosen_cards and not _may_lie_on_a_chosen_card(key):
+        if not _may_lie_on(key, cards):
             continue
         try:
             if _native_runtime_loaded(key):
@@ -949,15 +951,15 @@ def _native_runtime_busy(key: str) -> bool:
     return _runtime_ops(key).busy()
 
 
-def native_media_runtime_states(*, on_chosen_cards: bool = False) -> dict:
+def native_media_runtime_states(*, cards: Optional[Collection] = None) -> dict:
     """``{display name: "busy" | "idle" | "unknown"}`` for each native media
     runtime this process holds loaded: "busy" while a job holds it, "unknown"
-    when reading whether it is loaded or busy raised. With *on_chosen_cards*
-    only those that may lie on a chosen graphics card. Stops and waits for
+    when reading whether it is loaded or busy raised. With *cards*
+    (:func:`_may_lie_on`) only those that may lie on one of them. Stops and waits for
     nothing. Never raises."""
     states = {}
     for key, name in _NATIVE_RUNTIME_NAME.items():
-        if on_chosen_cards and not _may_lie_on_a_chosen_card(key):
+        if not _may_lie_on(key, cards):
             continue
         try:
             if _native_runtime_loaded(key):
@@ -978,7 +980,7 @@ MEDIA_BUSY = "busy"
 MEDIA_STOP_FAILED = "failed"
 
 
-def stop_idle_native_media(*, on_chosen_cards: bool = False) -> dict:
+def stop_idle_native_media(*, cards: Optional[Collection] = None) -> dict:
     """Stop every native media runtime this process holds loaded that no job is
     using, without waiting for a job to end. Returns ``{display name: outcome}``
     for each runtime that was loaded, the outcome being ``MEDIA_STOPPED``,
@@ -986,12 +988,12 @@ def stop_idle_native_media(*, on_chosen_cards: bool = False) -> dict:
     (the stop raised, or the process kept running; logged at WARNING). Empty
     when none is loaded. Never raises. Takes each runtime's job lock without
     blocking; a stop itself can take several seconds (the worker is asked to
-    exit, then killed). With *on_chosen_cards* a runtime that lies on a graphics
-    card that is not chosen is left alone and not in the answer."""
+    exit, then killed). With *cards* (:func:`_may_lie_on`) a runtime that lies on a
+    graphics card that is none of them is left alone and not in the answer."""
     from localm.debuglog import logger
     outcomes = {}
     for key, name in _NATIVE_RUNTIME_NAME.items():
-        if on_chosen_cards and not _may_lie_on_a_chosen_card(key):
+        if not _may_lie_on(key, cards):
             continue
         try:
             if not _native_runtime_loaded(key):
@@ -1047,21 +1049,22 @@ def release_other_native_media(
     one. When *job* is cancelled during that wait (or before it) the remaining
     runtimes are left alone and the call returns at once; the caller must check
     ``job.cancel_requested``. After a stop, waits for free VRAM to rise so the next load does not race
-    the driver's release. A runtime known to lie on a graphics card that is not chosen is left
-    running: its memory is on none of the job's cards. *read_reading* / *read_free* are injectable
-    for tests."""
+    the driver's release. A runtime restricted to a graphics card the job does not use
+    (``discover.job_card_numbers``) is left running: its memory is on none of the job's cards.
+    *read_reading* / *read_free* are injectable for tests."""
     if settings.get("backend") != "native":
         return ReleaseResult()
     need = settings.get("vram_estimate_bytes")
     if not isinstance(need, int) or isinstance(need, bool) or need <= 0:
         return ReleaseResult()
     own = _own_native_runtime(media_label, settings)
+    cards = _discover().job_card_numbers()
     others = []
     for key in _NATIVE_RUNTIME_NAME:
         if key == own:
             continue
         try:
-            if _native_runtime_loaded(key) and _may_lie_on_a_chosen_card(key):
+            if _native_runtime_loaded(key) and _may_lie_on(key, cards):
                 others.append(key)
         except Exception as e:
             from localm.debuglog import logger
