@@ -273,10 +273,11 @@ def test_a_map_that_is_full_still_counts_a_file_by_its_name(tmp_path):
 
 
 def test_what_the_search_says_of_a_script_is_what_it_says_of_the_file_with_an_ending(tmp_path):
-    texts = {"user": "class UserCard; end\n", "uses": "has_many :user_cards\n", "sends": "def total; end\nx.send(name)\n"}
+    texts = {"user": "class UserCard; end\n", "uses": "has_many :user_cards\n", "sends": "def total; end\nx.send(name)\n",
+             "account": "class Account; end\n", "owner": "belongs_to :account\n"}
     _written(tmp_path / "with", {f"{name}.rb": text for name, text in texts.items()})
     _written(tmp_path / "without", {name: "#!/usr/bin/env ruby\n" + text for name, text in texts.items()})
-    for symbol in ("UserCard", "total"):
+    for symbol in ("UserCard", "total", "Account"):
         said = [tool_find_references(tmp_path / folder, symbol).output for folder in ("with", "without")]
         plain = [re.sub(r"\.rb\b", "", one).replace(":2", ":1") for one in said]
         assert [line for line in plain[0].splitlines() if "it is also" in line or "it may be called" in line] == [
