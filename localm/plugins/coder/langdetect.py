@@ -49,6 +49,11 @@ _MANIFESTS, _MANIFEST_SUFFIXES = languages.build_files()
 # project of its own when a project file sits above it.
 _AUX_MANIFESTS = languages.helping_files()
 _PART_WITH = languages.part_with()
+# The languages no project file names, with the number of files from which they count beside another language.
+_BESIDE = {lang.name: lang.beside for lang in languages.KNOWN if lang.beside}
+# A line of a PowerShell script or module manifest that names the oldest version it takes.
+_PS_VERSION = re.compile(r"(?im)^[ \t]*(?:#requires\b[^\n]*?[ \t]-version[ \t]+|PowerShellVersion[ \t]*=[ \t]*['\"])(\d+(?:\.\d+)?)")
+_PS_FILES_READ = 40
 
 
 # Most characters kept of each text field of a ProjectLanguage read from the
@@ -605,6 +610,27 @@ def _ruby(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
 #  Mixed projects: order by manifest, then by source file count                 #
 # --------------------------------------------------------------------------- #
 
+def _powershell_version(root: Path) -> tuple[str, str]:
+    """``(version, file)`` of the newest version that a module manifest or a ``#Requires`` line in *root* itself asks for,
+    ``("", "")`` for none. At most ``_PS_FILES_READ`` files are read, manifests first."""
+    try:
+        with os.scandir(root) as listing:
+            names = [entry.name for entry in listing
+                     if entry.name.lower().endswith((".ps1", ".psm1", ".psd1")) and entry.is_file(follow_symlinks=False)]
+    except OSError:
+        return "", ""
+    found = [(match, name) for name in sorted(names, key=lambda n: (not n.lower().endswith(".psd1"), n))[:_PS_FILES_READ]
+             for match in _PS_VERSION.findall(_read(root / name))]
+    return max(found, key=lambda one: tuple(int(part) for part in one[0].split(".")), default=("", ""))
+
+
+def _by_files(root: Path, name: str, count: int, whole: bool) -> ProjectLanguage:
+    """The language *name* as its *count* files in *root* show it; with a count that is not *whole* no number is given."""
+    source = f"{count} source file{'s' if count > 1 else ''}" if whole else "source files"
+    version, asked = _powershell_version(root) if name == "powershell" else ("", "")
+    return ProjectLanguage(name, version, asked or source, at_least=bool(version), files=count if whole else 0)
+
+
 def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
     """How many source files of each language sit in *root* (at most
     ``_COUNT_LIMIT`` files in ``_COUNT_FOLDERS`` folders and ``_COUNT_DEPTH``
@@ -650,7 +676,8 @@ def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
 
 def _of_loose_files(root: Path) -> tuple[ProjectLanguage, ...]:
     """The languages of the source files in *root*, a folder without a build
-    file, most files first. Empty for a drive's root and the user's own folder."""
+    file, most files first; one of ``_BESIDE`` beside another language only with that many files.
+    Empty for a drive's root and the user's own folder."""
     try:
         home = near_path(Path.home())
     except (OSError, RuntimeError):
@@ -659,10 +686,9 @@ def _of_loose_files(root: Path) -> tuple[ProjectLanguage, ...]:
     if root.parent == root or root == home:
         return ()
     counts, whole = _count_sources(root)
-    return tuple(
-        ProjectLanguage(name, files=n if whole else 0,
-                        source=f"{n} source file{'s' if n > 1 else ''}" if whole else "source files")
-        for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    other = any(name not in _BESIDE for name in counts)
+    return tuple(_by_files(root, name, n, whole) for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+                 if not other or n >= _BESIDE.get(name, 0))
 
 
 def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, ...]:
@@ -674,9 +700,12 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     found += [lang for lang in (_php(root, names), _ruby(root, names), _python(root, names)) if lang is not None]
     if not found and not entries:
         return _of_loose_files(root)
-    if len(found) < 2:
-        return tuple(found)
     counts, whole = _count_sources(root)
+    # Scripts come after the languages that build files name.
+    scripts = [_by_files(root, name, counts[name], whole) for name, least in sorted(
+        _BESIDE.items(), key=lambda item: (-counts.get(item[0], 0), item[0])) if counts.get(name, 0) >= (least if found else 1)]
+    if len(found) < 2:
+        return (*found, *scripts)
     # A Gemfile or a composer.json beside another language can serve its tools alone.
     found = [lang for lang in found if lang.name not in ("php", "ruby") or counts.get(lang.name) or not whole] or found
     c_family = [lang for lang in found if lang.name in ("c", "cpp")]
@@ -684,7 +713,7 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
         found = [lang for lang in found
                  if lang not in c_family or lang.version or counts.get(lang.name)]
     found.sort(key=lambda lang: -counts.get(lang.name, 0))
-    return tuple(found)
+    return (*found, *scripts)
 
 
 def languages_by_files(root: Path) -> tuple[ProjectLanguage, ...]:

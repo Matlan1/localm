@@ -577,7 +577,7 @@ classes in them as far as there is room.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
 - **Names beside a file** are its types and functions first, then the members of its classes.
 - **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
-  file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
+  file, a line is marked `[by pattern]` and its last line is an estimate. Shell, PowerShell and Lua are listed by pattern as a whole.
 - **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit that brings a new
   syntax error into one is told to the agent. A new F# file is not checked, because the parser does not know all of the language.
 
@@ -585,6 +585,10 @@ classes in them as far as there is room.
 
 LocaLM reads the language and version from the project's own files, such as `pyproject.toml`, `package.json`, `pom.xml`, `go.mod` or
 `Cargo.toml`, and tells the model. In a folder without such a file it goes by the source files, and knows no version. Parts of a project in their own folders can have their own language.
+
+Shell scripts (`.sh`, `.bash`, `.bats`) and PowerShell scripts (`.ps1`, `.psm1`, `.psd1`) have no project file. They are a language of
+the project when it has no other, and beside another one from five files of a kind on. For PowerShell the version is the newest one that
+a `#Requires` line or a module manifest in the project folder asks for.
 
 If it guesses wrong, set the language yourself, also for a single folder. You can also name the interpreter or compiler:
 

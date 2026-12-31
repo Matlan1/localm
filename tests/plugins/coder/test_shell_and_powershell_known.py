@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Shell and PowerShell scripts make a project of their own, or join one that has enough of them."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import indexer, langdetect
+from localm.plugins.coder.session_tests import files_state
+from localm.plugins.coder.tools import cutoff
+from localm.plugins.coder.tools.outline import tool_outline_file
+
+MODULE = "function Get-Thing {\n  param($Name)\n}\nfilter global:ConvertTo-Thing { $_ }\nclass Thing {\n}\n"
+BATS = '#!/usr/bin/env bats\n@test "adds two numbers" {\n  [ 1 = 1 ]\n}\n'
+
+
+def _written(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    return root
+
+
+def _labels(root: Path) -> list[str]:
+    return [lang.label() for lang in langdetect.detect_languages(root)]
+
+
+def _scripts(count: int, ending: str = ".sh") -> dict[str, str]:
+    return {f"scripts/s{n}{ending}": "echo hi\n" for n in range(count)}
+
+
+@pytest.mark.parametrize("files, expected", [
+    ({"run.sh": "echo\n", "tests/run.bats": BATS}, ["Shell"]),
+    ({"install.ps1": "Write-Output 1\n"}, ["PowerShell"]),
+    ({"Makefile": "all:\n\techo\n", "run.sh": "echo\n"}, ["Shell"]),
+    ({"main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
+    ({"main.py": "x = 1\n", **_scripts(5)}, ["Python", "Shell"]),
+    ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(4)}, ["Python"]),
+    ({"pyproject.toml": "[project]\n", "main.py": "x = 1\n", **_scripts(9)}, ["Python", "Shell"]),
+    ({"pyproject.toml": "[project]\n", **_scripts(6, ".psm1")}, ["Python", "PowerShell"]),
+])
+def test_scripts_are_a_language_of_the_project(tmp_path, files, expected):
+    assert _labels(_written(tmp_path, files)) == expected
+
+
+@pytest.mark.parametrize("files, expected", [
+    ({"a.ps1": "#Requires -Version 5.1\n", "b.ps1": "#requires -RunAsAdministrator -Version 7.2\n"}, ("PowerShell 7.2 or newer", "b.ps1")),
+    ({"m.psd1": "@{\n  PowerShellVersion = '7.0'\n}\n", "m.psm1": "1\n"}, ("PowerShell 7.0 or newer", "m.psd1")),
+    ({"a.ps1": "# the version is 2.0\nWrite-Output 1\n"}, ("PowerShell", "1 source file")),
+])
+def test_the_version_a_script_asks_for_is_named(tmp_path, files, expected):
+    [found] = langdetect.detect_languages(_written(tmp_path, files))
+    assert (found.label(), found.source) == expected
+
+
+@pytest.mark.parametrize("spoken, name", [("shell", "shell"), ("bash", "shell"), ("sh", "shell"), ("pwsh", "powershell"), ("PowerShell", "powershell")])
+def test_a_script_language_can_be_chosen(spoken, name):
+    assert langdetect.parse_language_spec(spoken)[0] == name
+
+
+def test_a_change_of_a_script_is_seen(tmp_path):
+    names = ["a.sh", "b.bats", "c.ps1", "d.psm1", "e.psd1"]
+    assert sorted(files_state(_written(tmp_path, dict.fromkeys(names, "1\n")))) == names
+
+
+def test_the_map_and_the_outline_name_what_scripts_declare(tmp_path):
+    _written(tmp_path, {"Thing.psm1": MODULE, "tests/add.bats": BATS, "lib.sh": "log-line() {\n  echo\n}\n"})
+    mapped = {f.path.as_posix(): f for f in indexer.ProjectMap.build(tmp_path).files}
+    assert mapped["Thing.psm1"].language == "powershell"
+    assert {"Get-Thing", "ConvertTo-Thing", "Thing"} <= set(mapped["Thing.psm1"].symbols)
+    assert mapped["lib.sh"].symbols == ["log-line"]
+    assert "Get-Thing" in tool_outline_file(tmp_path, "Thing.psm1").output
+    assert "adds two numbers" in tool_outline_file(tmp_path, "tests/add.bats").output
+
+
+@pytest.mark.parametrize("text, open_at_the_end", [(BATS, False), (BATS.rstrip("}\n") + "\n", True)])
+def test_a_bats_file_that_stops_in_the_middle_is_seen(tmp_path, text, open_at_the_end):
+    assert bool(cutoff.unclosed_end(tmp_path / "add.bats", text)) is open_at_the_end

@@ -400,7 +400,7 @@ def _outline_code(text: str, suffix: str, lang: str, seconds: float, values: boo
 
 
 # A name of letters, digits and the marks that stand in names.
-_PLAIN = re.compile(r"[$@#]?[^\W\d][\w$]{0,100}[!?]?")
+_PLAIN = re.compile(r"[$@#]?[^\W\d][\w$]{0,100}(?:-[^\W\d][\w$]{0,40}){0,4}[!?]?")
 # Names of members the map leaves out.
 _EVERY = frozenset({"constructor", "initialize", "__init__", "__construct"})
 _NAMES_S = 1.0          # seconds the map gives one file

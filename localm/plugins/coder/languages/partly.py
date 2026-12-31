@@ -40,15 +40,4 @@ LUA = Language(
     without={**_NO_TOOLS, "grammar": _NOT_YET, "lexer": _NOT_YET},
 )
 
-_SHELL_FILES = (".sh", ".bash")
-SHELL = Language(
-    name="shell", shown="Shell", endings=_SHELL_FILES, partly=True,
-    started_by={"sh": ".sh", "dash": ".sh", "ksh": ".sh", "bash": ".bash"},
-    not_in=_none_in(_SHELL_FILES, "syntax", "cut_off", "reminded"),
-    outline=(("function", rf"^(\s*)function\s+({IDENT})"),
-             ("function", rf"^(\s*)({IDENT})\s*\(\)\s*\{{?")),
-    without={**_NO_TOOLS, "grammar": _NOT_YET,
-             "lexer": "the cut-off check has a scanner of its own for shell"},
-)
-
-LANGUAGES = (SWIFT, SCALA, LUA, SHELL)
+LANGUAGES = (SWIFT, SCALA, LUA)
