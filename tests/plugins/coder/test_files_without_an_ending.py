@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A file without an ending is treated by its name (``Rakefile``) or by the program in its first line."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import indexer, languages, syntaxcheck
+from localm.plugins.coder.session_tests import SessionTests, is_code
+from localm.plugins.coder.tools import cutoff
+from localm.plugins.coder.tools.outline import tool_outline_file
+from localm.plugins.coder.tools.references import tool_find_references
+
+RUBY = "#!/usr/bin/env ruby\nclass Greeter\n  def hello\n    1\n  end\nend\n"
+PHP = "#!/usr/bin/php\n<?php\nfunction hello() { return 1; }\n"
+SHELL = "#!/bin/bash\nhello() {\n  echo 1\n}\nhello\n"
+
+
+@pytest.mark.parametrize("line, program, ending", [
+    ("#!/usr/bin/env ruby", "ruby", ".rb"),
+    ("#!/usr/bin/env -S ruby -w", "ruby", ".rb"),
+    ("#! /usr/bin/env RUBYOPT=-w ruby\r", "ruby", ".rb"),
+    ("\ufeff#!/opt/ruby/bin/ruby3.4", "ruby3.4", ".rb"),
+    ("#!/usr/bin/php8.3 -q", "php8.3", ".php"),
+    ("#!/bin/sh -e", "sh", ".sh"),
+    ("#!/usr/bin/env bash", "bash", ".bash"),
+    ("#!/usr/bin/env python3", "python3", ""),
+    ("#!/usr/bin/env node", "node", ""),
+    ("#!", "", ""),
+    ("#!/usr/bin/env", "", ""),
+    ("# ruby", "", ""),
+    ("", "", ""),
+])
+def test_the_first_line_names_the_program(line, program, ending):
+    text = f"{line}\n#!/usr/bin/env php\n"
+    assert languages.program_of(text) == program
+    assert languages.ending_of("bin/tool", text) == ending
+
+
+@pytest.mark.parametrize("path, ending", [
+    ("Rakefile", ".rake"), ("sub/dir/Gemfile", ".rake"), ("sub\\GEMFILE", ".rake"), ("Vagrantfile", ".rake"),
+    ("a.rb", ".rb"), ("A.PY", ".py"), ("Gemfile.lock", ".lock"), ("notes.txt", ".txt"),
+    ("Makefile", ""), ("rb", ""), (".bashrc", ""), ("foo.", ""), ("a.rb/tool", ""), ("MyRakefile", ""),
+])
+def test_an_own_ending_goes_before_the_name(path, ending):
+    assert languages.ending_of(path) == ending
+
+
+def test_an_own_ending_goes_before_the_first_line():
+    assert languages.ending_of("notes.txt", RUBY) == ".txt"
+    assert languages.ending_of("a.php", RUBY) == ".php"
+
+
+def test_every_name_and_program_leads_to_an_ending_of_its_language():
+    for lang in languages.ALL:
+        assert {*lang.names.values(), *lang.started_by.values()} <= set(lang.endings), lang.name
+
+
+def test_a_name_with_a_pattern_and_an_ending_no_language_has(monkeypatch):
+    monkeypatch.setitem(languages._BY_NAME, "dockerfile.*", ".x")
+    assert languages.ending_of("Dockerfile.dev") == ".x"
+    assert languages.ending_of("Dockerfile.rb") == ".rb"
+
+
+def _written(root: Path, files: dict) -> Path:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8", newline="\n")
+    return root
+
+
+@pytest.mark.parametrize("name, good, bad, language", [
+    ("tool", RUBY, RUBY.removesuffix("end\n"), "Ruby"),
+    ("Rakefile", "task :test do\nend\n", "task :test do\n", "Ruby"),
+    ("tool", PHP, PHP.replace("hello()", "hello("), "PHP"),
+])
+def test_a_syntax_error_is_noted(name, good, bad, language):
+    assert syntaxcheck.other_syntax_note(Path(name), good) is None
+    assert f"tree-sitter {language} parser" in (syntaxcheck.other_syntax_note(Path(name), bad, before=good) or "")
+
+
+def test_no_note_for_a_file_of_no_known_kind():
+    assert syntaxcheck.other_syntax_note(Path("notes"), "class (\n") is None
+
+
+@pytest.mark.parametrize("text", [SHELL, "#!/bin/sh\nif true; then\n  echo 1\nfi\n"])
+def test_a_shell_script_that_stops_in_the_middle_is_seen(text):
+    whole, cut = Path("tool"), text[:text.rindex("\n", 0, text.rindex("}" if "}" in text else "fi"))]
+    assert cutoff.unclosed_end(whole, text) is None
+    assert cutoff.unclosed_end(whole, cut) == cutoff.unclosed_end(Path("tool.sh"), cut)
+    assert "}" not in text or cutoff.unclosed_end(whole, cut)
+    assert cutoff.unclosed_end(whole, cut.partition("\n")[2]) is None
+
+
+@pytest.mark.parametrize("text, name", [(RUBY, "Greeter"), (PHP, "hello"), (SHELL, "hello")])
+def test_the_outline_and_the_map_name_what_a_script_declares(tmp_path, text, name):
+    _written(tmp_path, {"bin/tool": text, "notes": "class Greeter\n"})
+    assert name in tool_outline_file(tmp_path, "bin/tool").output
+    assert not tool_outline_file(tmp_path, "notes").ok
+    files = {f.path.as_posix(): f for f in indexer.ProjectMap.build(tmp_path).files}
+    assert name in files["bin/tool"].symbols and files["bin/tool"].lang in ("ruby", "php", "shell")
+    assert files["notes"].lang == "unknown" and not files["notes"].symbols
+
+
+def test_a_map_kept_without_these_names_is_not_used(tmp_path):
+    kept, root = tmp_path / "map.json", _written(tmp_path / "p", {"tool": RUBY})
+    indexer.ProjectMap.build(root).save_cache(kept)
+    assert indexer.ProjectMap.load_cached_and_reconcile(root, kept) is not None
+    kept.write_text(kept.read_text(encoding="utf-8").replace(f'"version": {indexer._CACHE_VERSION}', '"version": 5'), encoding="utf-8")
+    assert indexer.ProjectMap.load_cached_and_reconcile(root, kept) is None
+
+
+def test_the_uses_of_a_name_in_a_script_are_told_apart(tmp_path):
+    _written(tmp_path, {"bin/tool": RUBY + "Greeter.new.hello\n", "Rakefile": "task(:x) { hello }\n", "notes": "hello\n",
+                        "bin/other": PHP.replace("hello()", "HELLO()")})
+    said = tool_find_references(tmp_path, "hello").output
+    declared = said[said.lower().index("declared"):]
+    assert "bin/tool:3" in declared and "bin/other:3" in said
+    assert "Rakefile:1" in said
+
+
+def _session(root: Path) -> SessionTests:
+    tests = SessionTests(root)
+    tests.begin()
+    return tests
+
+
+def test_a_changed_script_is_changed_code(tmp_path):
+    root = _written(tmp_path, {"bin/tool": RUBY, "bin/run": SHELL, "Rakefile": "task :test\n", "notes": "x\n", "a.rb": "1\n"})
+    tests = _session(root)
+    began = tests.look()
+    assert [tests.is_code(name) for name in ("bin/tool", "a.rb", "bin/run", "Rakefile", "notes")] == [True, True, False, False, False]
+    assert not is_code("bin/tool") and is_code("bin/tool", RUBY)
+    _written(root, {"bin/tool": RUBY + "# more\n", "bin/run": SHELL + "# more\n", "Rakefile": "task :other_one\n", "notes": "more\n"})
+    tests.look()
+    assert tests.moved(began) == ["Rakefile", "bin/run", "bin/tool", "notes"]
+    assert tests.moved(began, code=True) == ["Rakefile", "bin/run", "bin/tool"]
+
+
+def test_a_script_that_is_gone_was_code(tmp_path):
+    tests = _session(_written(tmp_path, {"bin/tool": RUBY, "notes": "x\n"}))
+    for name in ("bin/tool", "notes"):
+        tests.keep(name)
+        (tmp_path / name).unlink()
+    tests.look()
+    assert tests.is_code("bin/tool") and not tests.is_code("notes")

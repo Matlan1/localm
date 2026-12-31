@@ -594,7 +594,7 @@ def unclosed_end(path: Path, text: str) -> Optional[str]:
     """What is still open where *text*, the contents of *path*, ends, or None
     (balanced, a suffix without a scanner, or text the scanner cannot read).
     Python and TOML are judged by their parsers, not here."""
-    suffix = path.suffix.lower()
+    suffix = languages.ending_of(path.name, text)
     try:
         lang = _LANGS.get(suffix)
         if lang is not None:

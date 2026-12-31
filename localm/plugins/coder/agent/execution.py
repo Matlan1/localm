@@ -60,7 +60,7 @@ from ..tools.diagnostics import DIAGNOSED_TOOLS
 from ..tools.rag import KNOWLEDGE_TOOLS
 from ..audit import SessionMode
 from .constants import (
-    _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
+    _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NESTED_PATH_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
     _PATCH_OVERLAY_READ_TOOLS,
@@ -3545,7 +3545,7 @@ class _ExecutionMixin:
             if call.name in _UNDOABLE_TOOLS:
                 for path_arg, snapshot_old in snapshots.items():
                     self._record_changed_file(path_arg, snapshot_old, call.name)
-                    if Path(path_arg).suffix.lower() in _CODE_EXTS:
+                    if self._session_tests.is_code(path_arg):
                         self._unverified_writes.add(path_arg)
             elif call.name == "run_tests" and result.tests_ran and not call.args.get("tests"):
                 self._writes_were_tested()
@@ -3577,7 +3577,7 @@ class _ExecutionMixin:
                     "call_id": undo_call_id,
                     "step": current_call_id(),
                 })
-                if Path(rel).suffix.lower() in _CODE_EXTS:
+                if self._session_tests.is_code(rel):
                     self._unverified_writes.add(rel)
 
     def _patch_mode_intercept(self, call: ToolCall) -> Optional[str]:

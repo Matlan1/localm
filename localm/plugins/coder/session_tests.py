@@ -51,8 +51,8 @@ _MAX_TEST_FILES_SCANNED = 5000
 _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
-    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|\w\wproj|slnx?|props|targets|cmake|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|php"
-    r"|swift|sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile"
+    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|\w\wproj|slnx?|props|targets|cmake|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|rake|gemspec|php"
+    r"|swift|(?:ba)?sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile|rakefile|gemfile"
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000
@@ -528,7 +528,7 @@ class SessionTests:
         if sum(self.now.get(rel) != was for rel, was in self.before) > _MOST_COMPARED:
             return []
         texts = {rel: (_read(held), self._text(rel)) for (rel, was), held in self.before.items() if self.now.get(rel) != was}
-        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and is_code(rel)}
+        texts |= {rel: (_read(self.kept.get((rel, (self.start or {}).get(rel)), b"")), self._text(rel)) for rel in self.changed() if texts and rel not in texts and self.is_code(rel)}
         came, found = {}, []
         for what in ("asserts", "switches_off"):
             came[what] = {rel: Counter(lines_only_in(text, was, rel, what)) for rel, (was, text) in texts.items()}
@@ -595,7 +595,20 @@ class SessionTests:
         if since is None:
             return ["?"]
         return sorted(p for p in since.keys() | self.now.keys()
-                      if since.get(p) != self.now.get(p) and (not code or _COUNTED.search(p)))
+                      if since.get(p) != self.now.get(p) and (not code or self._counts(p)))
+
+    def is_code(self, rel: str) -> bool:
+        """:func:`is_code` for the file *rel*, a script without an ending by its text."""
+        return is_code(rel, self._script(rel))
+
+    def _script(self, rel: str) -> str:
+        """The text of the file *rel* when it has no ending, of one that is gone what it held, else ""."""
+        rel = Path(rel).as_posix()
+        return "" if Path(rel).suffix else self._text(rel) or _read(self.kept.get((rel, (self.start or {}).get(rel)), b""))
+
+    def _counts(self, rel: str) -> bool:
+        """Whether a change of the file *rel* outdates a test run."""
+        return bool(_COUNTED.search(rel) or _COUNTED.search("x" + languages.ending_of(rel, self._script(rel))))
 
     def changed(self) -> list[str]:
         """The files that changed since ``begin``, whoever changed them."""
@@ -815,7 +828,7 @@ class SessionTests:
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
-            if not any(map(is_code, self.changed())):
+            if not any(map(self.is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
             named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
             self._failed(began, named, new.single)
@@ -854,7 +867,7 @@ class SessionTests:
 
     def _changed_since_built(self) -> bool:
         """Whether a code file the run changed is newer than all that a build made in the project."""
-        changed = [self.now[rel][1] for rel in self.changed() if is_code(rel) and rel in self.now]
+        changed = [self.now[rel][1] for rel in self.changed() if self.is_code(rel) and rel in self.now]
         for root, dirs, names in walk_near(self.cwd) if changed else ():
             dirs[:] = [name for name in dirs if name not in (".git", "node_modules")]
             for name in filter(_BUILT.search, names):
@@ -1038,7 +1051,7 @@ class SessionTests:
         changed no code, and ``switched off by: <line>`` for each line that does so since."""
         before, text = self.baseline[rel], self._text(rel)
         fewer = len(_matching(text, rel, "asserts")) < len(_matching(before, rel, "asserts"))
-        gone = lines_only_in(before, text, rel, "asserts") if fewer or not any(is_code(p) and not test_file_kind(p) for p in self.changed()) else []
+        gone = lines_only_in(before, text, rel, "asserts") if fewer or not any(self.is_code(p) and not test_file_kind(p) for p in self.changed()) else []
         return gone + [f"switched off by: {line}" for line in lines_only_in(text, before, rel, "switches_off")]
 
     def weakened(self) -> dict[str, list[str]]:
@@ -1107,7 +1120,7 @@ class SessionTests:
         if (not self.whole or self.unclear or not self.last_run or self.last_run[0] != "passed"
                 or self.reds() or self.left or self.moved(self.last_began, code=True)):
             return False
-        changed = [p for p in self.changed() if _COUNTED.search(p)]
+        changed = [p for p in self.changed() if self._counts(p)]
         needed = self._needed(changed)
         tested = {p for p in changed if test_file_kind(p)} | set(_code_files(changed)) - set(self.uncovered)
         rest = [p for p in changed if p not in tested]
@@ -1179,9 +1192,10 @@ def cut_short(last_run: Optional[tuple]) -> str:
     return f"stopped after {limit.group(1)} s" if limit else "stopped"
 
 
-def is_code(rel: str) -> bool:
+def is_code(rel: str, text: str = "") -> bool:
+    """Whether the file *rel* is code whose change asks for a test, a script without an ending by its *text*."""
     from .agent.constants import _CODE_EXTS
-    return Path(rel).suffix.lower() in _CODE_EXTS
+    return languages.ending_of(rel, text) in _CODE_EXTS
 
 
 def _code_files(written: list[str]) -> list[str]:
