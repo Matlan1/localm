@@ -153,6 +153,17 @@ def test_right_text_with_equal_lines_that_is_cut_short_is_no_repetition(tmp_path
     assert _codes(events) == [] and agent._run_end.tests()["repeating"] is False
 
 
+@pytest.mark.parametrize("before", ["", '<tool_call>\n{"name": "write_file", "args": {"path": "n.txt", "content": "'])
+def test_of_a_long_way_to_the_repetition_only_start_and_end_are_kept(tmp_path, before):
+    way = " ".join(f"line {n} of it" for n in range(20_000))
+    backend = _localm(before + "I count. " + way + ROUND * 200, "It adds two numbers.")
+    agent, said, _events = _run(tmp_path, backend, "what would n.txt hold?")
+    assert said.startswith("It adds two numbers.")
+    kept = [t for t in _texts(agent, "assistant") if "I count." in t]
+    assert len(kept) == 1 and len(kept[0]) < 8100
+    assert "line 1 of it" in kept[0] and kept[0].count("Wait, let me try") == 1
+
+
 def test_thinking_in_other_marks_is_asked_again_without_thinking(tmp_path):
     backend = _localm("[THINK]" + START + ROUND * 40, "It adds two numbers.")
     agent, _said, events = _run(tmp_path, backend)

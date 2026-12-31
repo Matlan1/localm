@@ -154,6 +154,8 @@ _SUMMARY_TEXT_PREFIX = "[Session summary]"
 # more than the model's own text, since it is the record of what happened.
 _EXCERPT_TEXT_CHARS = 1200
 _EXCERPT_TOOL_RESULT_CHARS = 1800
+# Characters the conversation keeps of a reply that only repeated itself at its end.
+_KEPT_OF_REPEATING_CHARS = 8000
 
 
 def _excerpt(text: str, limit: int, keep_end: bool) -> str:
@@ -3835,6 +3837,11 @@ ws     ::= [ \t\n\r]*
         content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
         self._note_not_needed(content)
+
+    def _add_repeating(self, content: str) -> None:
+        """Add *content*, a reply that only repeated itself at its end, up to the end of its
+        first round: of one longer than ``_KEPT_OF_REPEATING_CHARS`` its start and its end."""
+        self._add_assistant(_excerpt(content, _KEPT_OF_REPEATING_CHARS, True))
 
     # True while a pre-done gate adds its findings to the feedback an earlier
     # gate of the same round already sent (``_add_gate_feedback``).

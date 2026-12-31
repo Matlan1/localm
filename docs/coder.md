@@ -871,6 +871,6 @@ what could not be checked are named at the end.
 
 `localm coder doctor` shows for each language what runs its tests and checks, and what is missing.
 
-If a reply of the model only repeats itself, it is ended and kept up to the end of its first round. Whole calls before that are
-run. The model is asked once more, without thinking if it was thinking and runs in LocaLM. If the next reply only repeats itself
-too, the run ends as not finished and says why.
+If a reply of the model only repeats itself, it is ended and kept up to the end of its first round, of a very long one its
+start and its end. Whole calls before that are run. The model is asked once more, without thinking if it was thinking and runs
+in LocaLM. If the next reply only repeats itself too, the run ends as not finished and says why.
