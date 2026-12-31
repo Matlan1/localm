@@ -8,7 +8,8 @@ import pytest
 
 from localm.plugins.coder import project_checks, script_tests, session_tests, testrunners
 from localm.plugins.coder.testrunners import NotRunnable
-from localm.plugins.coder.testresults import NONE, read_failed, test_program
+from localm.plugins.coder import testresults
+from localm.plugins.coder.testresults import NONE, read_failed
 from localm.plugins.coder.tools import shell
 
 _TAP = "1..2\nok 1 adds\nnot ok 2 takes away\n# (in test file test/calc.bats, line 4)\n#   `false' failed\n"
@@ -64,7 +65,7 @@ def test_a_run_of_all_gives_bats_the_folders_that_hold_tests(project, monkeypatc
     [(_, argv)] = plan.steps
     assert argv == ("/bin/bash", str(project / "test/bats/bin/bats"), "-f", "^(adds)$", "test", "test/more")
     assert script_tests.bats_plan("bats", project, None, "test/calc.bats", ()).steps[0][1][2:] == ("test/calc.bats",)
-    assert test_program(list(argv)) == "bats" and project_checks.check_name(list(argv)) == "bats"
+    assert testresults.test_program(list(argv)) == "bats" and project_checks.check_name(list(argv)) == "bats"
 
 
 def test_on_windows_bats_is_run_by_the_bash_of_git(tmp_path, monkeypatch):
@@ -86,7 +87,7 @@ def test_pester_is_given_the_files_and_the_names(project, monkeypatch):
     line = argv[4]
     assert line.endswith("-Path './tests/Calc.Tests.ps1' -FullNameFilter 'Calc.adds','Calc.it''s $(x)' -Tag 'fast'")
     assert '"' not in line and "vendor" not in line
-    assert test_program(list(argv)) == "pester" and project_checks.check_name(list(argv)) == "Pester"
+    assert testresults.test_program(list(argv)) == "pester" and project_checks.check_name(list(argv)) == "Pester"
 
 
 @pytest.mark.parametrize("kind, path, programs, said", [
