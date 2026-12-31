@@ -17,6 +17,7 @@ from typing import Optional
 
 from .. import languages
 from ..languages import Lexer as _Lang
+from ..languages.shell import SHELL
 
 
 class _Unreadable(Exception):
@@ -26,6 +27,8 @@ class _Unreadable(Exception):
 def _line(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
+
+_SHELL_SUFFIXES = (*SHELL.endings, ".zsh")
 
 _LANGS: dict[str, _Lang] = {
     **languages.lexers(),
@@ -599,7 +602,7 @@ def unclosed_end(path: Path, text: str) -> Optional[str]:
         lang = _LANGS.get(suffix)
         if lang is not None:
             return _scan_clike(text, lang)
-        if suffix in (".sh", ".bash", ".zsh"):
+        if suffix in _SHELL_SUFFIXES:
             return _scan_shell(text)
         if suffix in (".yml", ".yaml"):
             return _scan_yaml(text)

@@ -52,7 +52,7 @@ _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
     r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|\w\wproj|slnx?|props|targets|cmake|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|rake|gemspec|php"
-    r"|swift|(?:ba)?sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile|rakefile|gemfile"
+    r"|swift|(?:ba)?sh|bats|ps[dm]?1|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile|rakefile|gemfile"
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env|\.env\.testing|gemfile\.lock|gems\.locked|composer\.lock|\.rspec|phpunit(?:\.dist)?\.xml(?:\.dist)?)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000

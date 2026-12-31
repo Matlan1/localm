@@ -164,6 +164,7 @@ def test_the_table_imports_nothing_that_reads_it():
 _OTHER_LISTS = {
     "agent/loop.py _SHELL_FENCE_LANGS": "names of a code block that holds shell commands",
     "compaction_claims.py _PATH": "how a file name looks in the model's text",
+    "data_guard.py _SHELLS": "programs that run a command line given to them",
     "grammars.py _PACKAGES": "grammar to its package; test_the_packages_are_those_localm_installs keeps it whole",
     "mcp_launch.py _SCRIPTS": "files an interpreter runs, programs and scripts alike",
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
@@ -174,6 +175,7 @@ _OTHER_LISTS = {
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
+    "testcalls.py _SHELLS": "programs that run a command line given to them",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "uses.py _ARROWS": "grammars in which -> stands before the name of a member",
     "versioncheck.py version_note": "languages checked by release or standard",

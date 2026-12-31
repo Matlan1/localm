@@ -14,7 +14,7 @@ import re
 from fnmatch import fnmatchcase
 from typing import Optional, Union
 
-from . import c_family, dotnet, go, javascript, jvm, partly, php, python, ruby, rust
+from . import c_family, dotnet, go, javascript, jvm, partly, php, powershell, python, ruby, rust, shell
 from .linters import LINTERS, WRITTEN_BY_CLANG
 from .spec import DENO_FILES, USES, Language, Lexer, Linter, TestTool
 from .testtools import STARTED
@@ -28,7 +28,7 @@ __all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "US
 ALL: tuple[Language, ...] = (
     *python.LANGUAGES, *jvm.LANGUAGES, *c_family.LANGUAGES, *dotnet.LANGUAGES,
     *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES,
-    *php.LANGUAGES, *ruby.LANGUAGES, *partly.LANGUAGES)
+    *php.LANGUAGES, *ruby.LANGUAGES, *shell.LANGUAGES, *powershell.LANGUAGES, *partly.LANGUAGES)
 _BY_ENDING = {ending: lang for lang in ALL for ending in lang.endings}
 _BY_NAME = {name.lower(): ending for lang in ALL for name, ending in lang.names.items()}
 _BY_PROGRAM = {program: ending for lang in ALL for program, ending in lang.started_by.items()}

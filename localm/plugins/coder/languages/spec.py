@@ -185,6 +185,7 @@ class Language:
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
     ``tests_in`` says where its tests are, for the model.
+    ``beside`` is set for a language no project file names: beside another language it counts from that many of its files on.
     ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
     note. ``without`` gives the reason for each point the entry leaves empty."""
     name: str
@@ -215,6 +216,7 @@ class Language:
     switches_off: str = ""
     test_tools: tuple[str, ...] = ()
     partly: bool = False
+    beside: int = 0
     only_changes: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
     tests_in: str = ""

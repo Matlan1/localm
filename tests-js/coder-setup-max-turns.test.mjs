@@ -100,3 +100,20 @@ test("the empty fields of the form show what the project's settings say", async 
   await win.refreshLanguages();
   assert.deepEqual(shown(), before);
 });
+
+test("a program path is sent for no language that takes none", async () => {
+  const detected = [{ name: "shell", version: "", label: "Shell", source: "3 source files", files: 3, toolchain: false }];
+  const calls = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (String(url) === "/api/coder/sessions" && opts.method === "POST") calls.push(JSON.parse(opts.body));
+    return { ok: true, status: 200, text: async () => "",
+      json: async () => (String(url).startsWith("/api/coder/languages") ? { authorized: true, detected } : {}) };
+  } });
+  win.document.getElementById("setup-cwd").value = "/scripts";
+  await win.refreshLanguages();
+  win.document.getElementById("setup-toolchain").value = "/usr/bin/bash";
+  await win.startCoderSession();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].toolchains, undefined);
+});

@@ -749,6 +749,20 @@ def test_the_setup_routes_list_the_parts_and_read_a_toolchains_version(tmp_path,
         assert wrong.status_code == 400 and "which is not Go" in wrong.json()["detail"]
 
 
+def test_the_setup_route_says_which_languages_take_a_program(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    _no_pythons(monkeypatch)
+    project = tmp_path / "scripts"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    for number in range(5):
+        (project / f"s{number}.sh").write_text("echo\n")
+    app, owner = _gui_app(tmp_path, monkeypatch, project)
+    with TestClient(app) as client:
+        data = client.get("/api/coder/languages", headers=owner, params={"cwd": str(project)}).json()
+    assert [(d["name"], d["toolchain"]) for d in data["detected"]] == [("python", True), ("shell", False)]
+
+
 # --------------------------------------------------------------------------- #
 #  Review fixes                                                                 #
 # --------------------------------------------------------------------------- #

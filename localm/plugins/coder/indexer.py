@@ -76,7 +76,7 @@ _TEXT_EXTS: frozenset[str] = frozenset({
     ".md", ".txt", ".rst", ".toml", ".yaml", ".yml", ".json", ".xml",
     ".html", ".css", ".scss", ".sass", ".less", ".sql", ".graphql",
     ".proto", ".tf", ".hcl", ".dockerfile", ".gitignore", ".env.example",
-    ".lock", ".cfg", ".ini", ".conf", ".bat", ".cmd", ".ps1", ".psm1", ".zsh", ".fish",
+    ".lock", ".cfg", ".ini", ".conf", ".bat", ".cmd", ".zsh", ".fish",
 })
 
 _MAX_MAP_CHARS  = 3_000   # cap on the whole map string
@@ -114,7 +114,7 @@ _REST = 10
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
-_CACHE_VERSION = 6
+_CACHE_VERSION = 7
 
 
 def _lang_for_ext(ext: str) -> str:
