@@ -89,8 +89,8 @@ _RE_NAME_PART = re.compile(r"[^\s\"()]+")
 _RE_IN_NAME = re.compile(r"_|\\|\w\.\w")
 # What stands before a tool's name or a single quoted verb that is an order ("" for the start of a clause).
 _ORDER_LEADS = frozenset({"", "use", "using", "call", "with", "run", "please", "now", "then", "just"})
-# A sentence that begins right behind the full stop of the one before.
-_RE_NO_BLANK = re.compile(r"(?<=[\w)`])\.(?=[A-Z][a-z]+\s+(?:the|an?|it|its|this|that|these|those|all|every|my|our|some)\b)")
+# A sentence that begins right behind the full stop of the one before, which ends in a file or in a word such as "it".
+_RE_NO_BLANK = re.compile(r"(\w\.[a-z]{1,3}|\b(?:it|them|this|that|there|too|first))\.(?=[A-Z][a-z]+\s)")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
     r"|please|pls|kindly|let'?s|go\s+ahead\s+and|go\s+and|try\s+to|be\s+sure\s+to"
@@ -442,15 +442,14 @@ def _is_prose_output(clause: str, tokens: list[re.Match], k: int) -> bool:
 
 def _words_in_names(clause: str) -> set[int]:
     """Where the words begin that are part of a name in *clause*: a file, a path, an identifier with an underscore, a
-    called function or a single word in backticks. Verbs with slashes between them are none, and neither is a single word in
-    backticks or the name of a tool that writes behind one of ``_ORDER_LEADS``."""
+    called function or a single word in backticks. A single word in backticks or the name of a tool that writes is none
+    behind one of ``_ORDER_LEADS``."""
     found: set[int] = set()
     before = ""
     for part in _RE_NAME_PART.finditer(clause):
         name = part.group()
         bare, called = name.strip("`."), clause.startswith("()", part.end())
-        path = name.count("/") > 1 and not all(map(_change_base, name.split("/")))
-        if ((called or path or _RE_IN_NAME.search(name) or name[:1] == name[-1:] == "`")
+        if ((called or _RE_IN_NAME.search(name) or name[:1] == name[-1:] == "`")
                 and not (before in _ORDER_LEADS and (bare in _PATCH_MODE_ELIGIBLE_TOOLS or bare.isalpha() and not called))):
             found.update(word.start() for word in _RE_WORD.finditer(clause, part.start(), part.end()))
         before = name
@@ -478,7 +477,7 @@ def asks_for_change(text: str) -> bool:
     a change request: "read a.py, then fix b.py; do not touch c.py" is one.
 
     Pure and module-level, so it can be tested directly on request strings."""
-    lowered = _RE_NO_BLANK.sub(". ", text or "").lower()
+    lowered = _RE_NO_BLANK.sub(r"\1. ", text or "").lower()
     if not lowered.strip():
         return False
     for m in _RE_POLITE_VERB.finditer(lowered):
