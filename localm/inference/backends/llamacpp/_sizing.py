@@ -666,9 +666,10 @@ class VramSizingMixin:
         torch cannot answer, which includes "did not answer in time", and on a
         runtime with 2+ GPU devices, where that probe declines, to
         discover.load_device_memory_isolated() for the load's device when the
-        load runs on that one device (None otherwise). With several cards handed
-        to this process (:func:`set_driver_cards_handoff`) neither probe is asked
-        for one figure: what torch does not tell is None. Never
+        load runs on that one device (None otherwise). The first probe is not asked
+        where the runtime of this process lists several devices itself, and with
+        several cards handed to this process (:func:`set_driver_cards_handoff`)
+        neither is: what torch does not tell is then None. Never
         calls loader.gpu_memory() directly in this process: that call's
         ggml_backend_dev_memory -> hipMemGetInfo path can abort the whole
         process from C on a transient driver condition, which no Python
@@ -700,7 +701,7 @@ class VramSizingMixin:
             return None
         if free_raw is None:
             from localm.inference.backends.llamacpp import _loader
-            mem = _loader.gpu_memory_isolated()
+            mem = None if _loader.several_devices() else _loader.gpu_memory_isolated()
             src = "isolated-probe"
             if mem == _loader.NO_ROOM:
                 cls._no_room_thread.seen = True
@@ -907,7 +908,8 @@ class VramSizingMixin:
         holding a None total purely because torch specifically could not
         answer. The hard physical ceiling: nothing can be freed to raise it,
         so a load that needs more than this can never fit on this device.
-        None without asking the probe with several cards handed to this process."""
+        None without asking the probe with several cards handed to this process, and
+        the runtime probe is not asked where this process's runtime lists several."""
         card = cls._card_reading()
         if card is not None:
             return card["total"]
@@ -917,7 +919,7 @@ class VramSizingMixin:
         if len(_driver_cards) > 1:
             return None
         from localm.inference.backends.llamacpp import _loader
-        mem = _loader.gpu_memory_isolated()
+        mem = None if _loader.several_devices() else _loader.gpu_memory_isolated()
         if mem is None or mem == _loader.NO_ROOM:
             from localm.discover import list_gpus, load_device_memory_isolated, load_gpu_total
             if mem == _loader.NO_ROOM:

@@ -1303,37 +1303,56 @@ _gpu_mem_cache = None
 _gpu_mem_is_gpu = False
 
 
-def _resolve_gpu_memory():
-    """Resolve (single GPU device handle, bound ggml_backend_dev_memory fn), or
-    None when there is not exactly one GPU device or the symbol is missing."""
-    handles = _ggml_dev_handles()
+def _non_cpu_devices(handles: list) -> Optional[list]:
+    """The ``ggml_backend_dev_t`` handles of the devices that are not of the CPU type, or None when
+    the registry cannot be read. Reads only each device's type."""
     cnt = _ggml_sym(handles, "ggml_backend_dev_count")
     get = _ggml_sym(handles, "ggml_backend_dev_get")
     type_fn = _ggml_sym(handles, "ggml_backend_dev_type")
-    mem_fn = _ggml_sym(handles, "ggml_backend_dev_memory")
-    if not (cnt and get and type_fn and mem_fn):
+    if not (cnt and get and type_fn):
         return None
     cnt.restype = ctypes.c_size_t
     get.restype = ctypes.c_void_p
     get.argtypes = [ctypes.c_size_t]
     type_fn.restype = ctypes.c_int
     type_fn.argtypes = [ctypes.c_void_p]
-    mem_fn.restype = None
-    mem_fn.argtypes = [ctypes.c_void_p,
-                       ctypes.POINTER(ctypes.c_size_t),
-                       ctypes.POINTER(ctypes.c_size_t)]
-    gpus = []
     try:
         n = int(cnt())
     except Exception:
         return None
+    out = []
     for i in range(n):
         try:
             dev = get(i)
             if int(type_fn(dev)) != GGML_DEV_TYPE_CPU:
-                gpus.append(dev)
+                out.append(dev)
         except Exception:
             continue
+    return out
+
+
+def several_devices() -> bool:
+    """Whether the runtime loaded in this process lists two or more devices past the CPU, for which
+    :func:`gpu_memory` and so the probe have no one figure. False with no runtime loaded and when
+    the list cannot be read. Opens no device."""
+    if _loaded_lib is None:
+        return False
+    return len(_non_cpu_devices(_ggml_dev_handles()) or []) > 1
+
+
+def _resolve_gpu_memory():
+    """Resolve (single GPU device handle, bound ggml_backend_dev_memory fn), or
+    None when there is not exactly one GPU device or the symbol is missing."""
+    handles = _ggml_dev_handles()
+    type_fn = _ggml_sym(handles, "ggml_backend_dev_type")
+    mem_fn = _ggml_sym(handles, "ggml_backend_dev_memory")
+    gpus = _non_cpu_devices(handles) if mem_fn else None
+    if gpus is None:
+        return None
+    mem_fn.restype = None
+    mem_fn.argtypes = [ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_size_t),
+                       ctypes.POINTER(ctypes.c_size_t)]
     # Exactly one GPU is an unambiguous device to budget against. Zero GPUs (a
     # cpu build) or two or more answer None; the caller reads the device of a
     # load that runs on one of them through discover.load_device_memory_isolated.

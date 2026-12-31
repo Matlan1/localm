@@ -22,6 +22,16 @@ OPENED = 422 * MIB
 _REAL_MEASURED_READ = _sizing.VramSizingMixin._measured_read
 
 
+class Call:
+    """A native function that answers as *fn* does and takes the argtypes and restype set on it."""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, *args):
+        return self.fn(*args)
+
+
 class _Daemon:
     """The probe process of *box*, which shows it the cards *seen*."""
 
@@ -598,6 +608,27 @@ def test_the_model_process_asks_the_runtime_for_one_figure_only_with_one_card(co
     monkeypatch.setattr(discover, "load_card_reading", lambda *a: None)
     monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
     _worker("m.gguf", driver_cards=cards[:handed])
+
+    assert (GgufBackend._free_vram_bytes(), GgufBackend._total_vram_bytes()) == (None, None)
+    assert calls == asked
+
+
+@pytest.mark.parametrize("devices, asked", [([1, 2], []), ([1], ["runtime", "runtime"])],
+                         ids=["two devices", "one device"])
+def test_with_no_card_handed_over_the_runtimes_own_devices_decide(computer, in_worker, monkeypatch, devices, asked):
+    computer([9000, 8000], kind="vulkan")
+    calls = []
+    symbols = {"ggml_backend_dev_count": Call(lambda: len(devices) + 1), "ggml_backend_dev_get": Call(lambda i: i + 1),
+               "ggml_backend_dev_type": Call(lambda d: _loader.GGML_DEV_TYPE_CPU if d > len(devices)
+                                             else _loader.GGML_DEV_TYPE_GPU)}
+    monkeypatch.setattr(_loader, "_loaded_lib", object())
+    monkeypatch.setattr(_loader, "native_lib_loaded", lambda: True)
+    monkeypatch.setattr(_loader, "_ggml_dev_handles", lambda: [])
+    monkeypatch.setattr(_loader, "_ggml_sym", lambda handles, name: symbols.get(name))
+    monkeypatch.setattr(_loader, "gpu_memory_isolated", lambda: calls.append("runtime"))
+    monkeypatch.setattr(discover, "load_device_memory_isolated", lambda *a: None)
+    monkeypatch.setattr(discover, "load_card_reading", lambda *a: None)
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(lambda: (None, None)))
 
     assert (GgufBackend._free_vram_bytes(), GgufBackend._total_vram_bytes()) == (None, None)
     assert calls == asked
