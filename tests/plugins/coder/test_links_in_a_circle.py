@@ -67,15 +67,17 @@ def test_a_search_in_packages_that_need_each_other_names_each_file_once(tmp_path
 
 
 def test_a_folder_with_links_to_itself_is_searched_once(tmp_path, few_calls):
-    (tmp_path / "one.py").write_text("needle = 1\n", encoding="utf-8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "one.py").write_text("needle = 1\n", encoding="utf-8")
     for name in ("again", "self"):
-        _link(tmp_path / name, tmp_path)
+        _link(proj / name, proj)
 
-    assert _found(tmp_path, "*.py") == ["one.py"]
-    assert files.tool_grep(data_guard.near_path(tmp_path), "needle").output.count("needle") == 1
-    done = files.tool_search_replace(data_guard.near_path(tmp_path), "needle", "needle_1")
+    assert _found(proj, "*.py") == ["one.py"]
+    assert files.tool_grep(data_guard.near_path(proj), "needle").output.count("needle") == 1
+    done = files.tool_search_replace(data_guard.near_path(proj), "needle", "needle_1")
     assert "Replaced 1 match(es) in 1 file(s)" in done.output
-    assert [names for _, _, names in data_guard.walk_near(tmp_path, followlinks=True)] == [["one.py"]]
+    assert [names for _, _, names in data_guard.walk_near(proj, followlinks=True)] == [["one.py"]]
 
 
 def test_a_walk_enters_each_folder_once(tmp_path, few_calls):
@@ -90,7 +92,9 @@ def test_a_walk_enters_each_folder_once(tmp_path, few_calls):
 def test_a_file_is_named_by_its_own_path_before_that_of_a_link(tmp_path):
     (tmp_path / "z").mkdir()
     (tmp_path / "z" / "f.txt").write_text("x\n", encoding="utf-8")
-    _link(tmp_path / "a", tmp_path / "z")
+    # The system lists the entries of a folder in any order: with many links one comes before the folder.
+    for name in "abcdefghijklmnop":
+        _link(tmp_path / name, tmp_path / "z")
 
     assert _found(tmp_path, "f.txt") == ["z/f.txt"]
     assert _found(tmp_path, "a/*.txt") == ["a/f.txt"]
