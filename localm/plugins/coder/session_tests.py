@@ -372,7 +372,7 @@ def _ignored(folder: Path) -> tuple[Optional[bool], set[str]]:
 
 def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
     """``{path: (size, time of the last change)}`` of the code, test and
-    configuration files under *cwd* without what git ignores, a repository inside
+    configuration files and the files without an ending under *cwd* without what git ignores, a repository inside
     asked for itself, or without tool,
     build and dot folders where git cannot tell. With *every* of all files outside of the tool folders and
     of what a build writes (:func:`_is_output`), and of those that git keeps there too; None then when git
@@ -402,7 +402,7 @@ def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
             if rel in ignored:
                 continue
             if not entry.is_dir(follow_symlinks=False):
-                _add_file(found, cwd, rel, re.compile("") if every else _COUNTED)
+                _add_file(found, cwd, rel, re.compile("") if every or "." not in entry.name else _COUNTED)
             elif entry.name not in skipped and not entry.is_junction() and (
                     by_git or every or not entry.name.startswith(".")) and not (every and _is_output(rel, entries)):
                 folders.append(rel + "/")
@@ -589,22 +589,34 @@ class SessionTests:
             self.made |= {rel for rel in files if rel in self.listed and rel not in self.start}
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
-        """The files that differ between *since* and the last ``look``, with
+        """The files that differ between *since* and the last ``look``, of those without an ending only scripts and what the
+        write tools wrote, with
         *code* only code, test and configuration files; ``["?"]`` when *since* is
         not known."""
         if since is None:
             return ["?"]
         return sorted(p for p in since.keys() | self.now.keys()
-                      if since.get(p) != self.now.get(p) and (not code or self._counts(p)))
+                      if since.get(p) != self.now.get(p) and self._tells(p) and (not code or self._counts(p)))
 
     def is_code(self, rel: str) -> bool:
         """:func:`is_code` for the file *rel*, a script without an ending by its text."""
         return is_code(rel, self._script(rel))
 
+    def _tells(self, rel: str) -> bool:
+        """Whether a change of the file *rel* is one of the project: any but that of data without an ending that a command wrote."""
+        return ("." in Path(rel).name or bool(_COUNTED.search(rel)) or not (self.cwd / rel).is_file() or self._script(rel).startswith("#!")
+                or rel in {Path(name).as_posix() for name in self.written()})
+
     def _script(self, rel: str) -> str:
-        """The text of the file *rel* when it has no ending, of one that is gone what it held, else ""."""
+        """The first characters of the file *rel* when it has no ending, of one that is gone what it held, else ""."""
         rel = Path(rel).as_posix()
-        return "" if Path(rel).suffix else self._text(rel) or _read(self.kept.get((rel, (self.start or {}).get(rel)), b""))
+        if Path(rel).suffix:
+            return ""
+        try:
+            with (self.cwd / rel).open("rb") as file:
+                return _read(file.read(1000))
+        except OSError:
+            return _read(self.kept.get((rel, (self.start or {}).get(rel)), b"")[:1000])
 
     def _counts(self, rel: str) -> bool:
         """Whether a change of the file *rel* outdates a test run."""
