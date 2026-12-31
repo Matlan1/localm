@@ -18,7 +18,7 @@ from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.shown_tests import shown_tests
 from localm.plugins.coder.testcalls import runner_call
-from localm.plugins.coder.testresults import _ANSI, NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
+from localm.plugins.coder.testresults import _ANSI, FAILED, NONE, RAN, STOPPED, UNSURE, read_failed, read_run, test_program as program_of
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
 
@@ -141,3 +141,16 @@ def test_the_check_of_the_project_did_not_run_without_its_packages(monkeypatch, 
     monkeypatch.setattr(verify, "run_subprocess", lambda *a, **k: SubprocessResult(ok=not run["exit"], returncode=run["exit"], stdout=run["output"], stderr=""))
     monkeypatch.setattr(verify, "_missing_program", lambda *a: None)
     assert verify.run_verify(run["argv"], tmp_path).launch_failed == (not started)
+
+
+@pytest.mark.parametrize("tool, first, second", [
+    ("composer test", "OK (3 tests, 3 assertions)\n", "FAILURES!\nTests: 2, Assertions: 2, Failures: 1.\n"),
+    ("composer test", "  Tests:    3 passed (3 assertions)\n", "  Tests:    1 failed, 2 passed (3 assertions)\n"),
+    ("rake test", "3 runs, 3 assertions, 0 failures, 0 errors, 0 skips\n", "2 runs, 2 assertions, 1 failures, 0 errors, 0 skips\n"),
+    ("rake spec", "3 examples, 0 failures\n", "2 examples, 1 failure\n"),
+])
+def test_each_of_several_totals_counts(tool, first, second):
+    for text in (first + second, second + first):
+        assert read_run(tool, text)[0] == FAILED
+    nothing = re.sub(r"[1-9]\d*", "0", first)
+    assert [read_run(tool, text)[0] for text in (first + nothing, nothing + first)] == [RAN, RAN]

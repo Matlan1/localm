@@ -681,27 +681,26 @@ _PEST_TOTAL = re.compile(r"^[ \t]*Tests:[ \t]+((?:\d+ [a-z]+(?:, )?)+) \(\d+ ass
 
 
 def _php(text: str) -> tuple[str, str]:
-    """PHPUnit, Pest and what prints like them."""
+    """PHPUnit, Pest and what prints like them; of several totals in one output each counts."""
+    ran = failed = False
+    none = ""
     for found in _PEST_TOTAL.findall(text):
         counts = {word: int(n) for n, word in re.findall(r"(?<!\d)(\d++) ([a-z]+)", found)}
         left = sum(counts.pop(word, 0) for word in ("skipped", "todo", "todos", "incomplete", "notes"))
-        if counts.get("failed"):
-            return FAILED, _ALLOWED
-        return (RAN, "") if any(counts.values()) else (NONE, SKIPPED if left else "Pest found no tests")
-    if re.search(r"^[ \t]*INFO[ \t]+No tests found\.", text, re.M):
-        return NONE, "Pest found no test that matches"
-    skipped = False
-    if re.search(r"^OK \([1-9]\d* tests?, ", text, re.M):
+        failed, ran = failed or bool(counts.get("failed")), ran or any(counts.values())
+        none = SKIPPED if left else "Pest found no tests"
+    for total, rest in re.findall(r"^Tests: (\d+), (.*)$", text, re.M):
+        failed = failed or re.search(r"\b(?:Failures|Errors): [1-9]", rest) is not None
+        ran = ran or int(total) > sum(map(int, re.findall(r"\b(?:Skipped|Incomplete): (\d+)", rest)))
+        none = none or "phpunit skipped every test"
+    if failed:
+        return FAILED, _ALLOWED
+    if ran or re.search(r"^OK \([1-9]\d* tests?, ", text, re.M):
         return RAN, ""
-    for ran, rest in re.findall(r"^Tests: (\d+), (.*)$", text, re.M):
-        if re.search(r"\b(?:Failures|Errors): [1-9]", rest):
-            return FAILED, _ALLOWED
-        if int(ran) > sum(map(int, re.findall(r"\b(?:Skipped|Incomplete): (\d+)", rest))):
-            return RAN, ""
-        skipped = True
-    if skipped:
-        return NONE, "phpunit skipped every test"
-    return (NONE, "phpunit found no tests") if "No tests executed!" in text else (UNREAD, "")
+    if re.search(r"^[ \t]*INFO[ \t]+No tests found\.", text, re.M):
+        none = none or "Pest found no test that matches"
+    none = none or ("phpunit found no tests" if "No tests executed!" in text else "")
+    return (NONE, none) if none else (UNREAD, "")
 
 
 def _composer(text: str) -> tuple[str, str]:
