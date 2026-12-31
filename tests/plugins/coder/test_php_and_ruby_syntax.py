@@ -51,6 +51,8 @@ def _note(program, name, *said, text="new\n", before=None):
     ("a.php", _REDECLARED, "php reports an error in a.php: line 2: Cannot redeclare A::f()"),
     ("a.rb", _RUBY_OLD, "ruby reports an error in a.rb: line 3: syntax error, unexpected `end', expecting ')'; line 6: syntax error, unexpected ']'"),
     ("Rakefile", _RUBY_NEW, "ruby reports an error in Rakefile: line 3: unexpected 'end'; expected a `)` to close the parameters; line 4: expected an `end` to close the `class` statement"),
+    ("a.rb", "-:1: warning: mismatched indentations\n-:2: warning: unused literal ignored\n-:3: warning: x\n-:4: syntax error, unexpected end-of-input\n",
+     "ruby reports an error in a.rb: line 4: syntax error, unexpected end-of-input"),
     ("a.rb", "ruby: -:1: syntax error found (SyntaxError)\n", "ruby reports an error in a.rb: line 1: syntax error found"),
 ])
 def test_what_the_program_says_is_told(program, name, said, note):
@@ -73,7 +75,7 @@ def test_only_new_errors_of_ruby_are_told(program):
 
 @pytest.mark.parametrize("name, said, change", [
     ("a.php", [_PHP, _PHP], {}),                                         # php looks no further than its first error
-    ("a.php", [_PHP], {"wanted": "10.0"}), ("a.rb", [_RUBY_OLD], {"wanted": "10.0"}),
+    ("a.php", [], {"wanted": "10.0"}), ("a.rb", [], {"wanted": "10.0"}),      # an older program is not started
     ("a.php", [], {"there": False}), ("a.rb", [], {"there": False}),
     ("a.php", ["Could not open input file\n"], {}), ("a.rb", ["something else\n"], {}),
     ("a.rb", [subprocess.TimeoutExpired("ruby", 10)], {}), ("a.php", [OSError("gone")], {})])

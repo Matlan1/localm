@@ -310,7 +310,7 @@ def _script_errors(language: str, exe: str, text: str) -> list[tuple[int, str]]:
         for line, message in _RUBY_LINE_RE.findall(said):       # Ruby 3.4 and newer show the text and mark the places in it
             at = int(line) if line else at
             found += [(at, message)] if message else []
-        found = found or [(int(line), message) for line, message in _RUBY_ERROR_RE.findall(said)]
+        found = found or [(int(line), message) for line, message in _RUBY_ERROR_RE.findall(said) if not message.startswith("warning: ")]
     if not found:
         raise OSError(f"exit {done.returncode} with no error location: {said.strip()[:200] or 'no message'}")
     return found
@@ -323,10 +323,10 @@ def _script_note(language: str, path: Path, text: str, ctx: LanguageContext, bef
     if not exe:
         return None
     try:
-        errors = _script_errors(language, exe, text)
-        lang = ctx.language(language, path) if errors else None
+        lang = ctx.language(language, path)
         if lang is not None and lang.version and _version_tuple(probe_version(language, exe)) < _version_tuple(lang.version):
             return None
+        errors = _script_errors(language, exe, text)
         if language == "php" and errors and before and _script_errors(language, exe, before):
             return None
         errors = new_errors(errors, text, before, lambda old: _script_errors(language, exe, old))
