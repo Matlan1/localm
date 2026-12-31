@@ -75,7 +75,7 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """
     if not path_arg:
         return "", True
-    if far_share(cwd / path_arg, cwd, ask=False) is not None:
+    if far_share(cwd / path_arg, cwd) is not None:
         return "", False
     abs_path = (cwd / path_arg).resolve()
     if not abs_path.is_file():

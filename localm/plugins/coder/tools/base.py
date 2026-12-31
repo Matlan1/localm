@@ -272,10 +272,10 @@ def _confine(cwd: Path, path: str) -> Path:
     """
     if path in (".", ""):
         return cwd.resolve()
-    from ..data_guard import YES_IS_GIVEN, allowed_shares, far_share, follow_links
+    from ..data_guard import allowed_shares, far_share, follow_links
     full = os.path.join(str(cwd), path)
     if not pathsafe.is_unc_or_device_path(path) and far_share(full, cwd) is not None:
-        raise PermissionError(f"'{path}' leads to another computer and is not followed; {YES_IS_GIVEN}.")
+        raise PermissionError(f"'{path}' leads to another computer and is not followed.")
     try:
         local = follow_links(full, str(cwd), allowed_shares(full))[1] is None
     except (OSError, ValueError):

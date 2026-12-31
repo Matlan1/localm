@@ -1140,11 +1140,10 @@ class Agent(
         if page := self.__dict__.get("page"):
             page.follow_verify()
 
-    def _ask_include(self, file: str, shares: list[str], include: bool = True) -> frozenset:
+    def _ask_include(self, file: str, shares: list[str]) -> frozenset:
         """Of *shares*, which includes of *file* name, those the C and C++ version check may open,
         in lower case: those the user said yes to for such an include, asking about the ones
-        without an answer where somebody can be asked. With *include* False, *file* is itself a
-        link to the shares, met by a tool. A sub-agent and a restricted session ask
+        without an answer where somebody can be asked. A sub-agent and a restricted session ask
         nobody, and a share that a link of the project leads to is not asked about here."""
         from ..hook_trust import LinksQuestion, answer_include, include_decision, link_shares
         from ..hooks import display_safe
@@ -1154,7 +1153,7 @@ class Agent(
                    if share.lower() not in linked and include_decision(root.cwd, share) is None]
         if waiting and self.parent is None and self.links_asker is not None and not self.restricted:
             with self.counted_question():
-                said = self.links_asker(LinksQuestion(display_safe(file), 0, waiting, include))
+                said = self.links_asker(LinksQuestion(display_safe(file), 0, waiting, True))
             if said is not None and (line := answer_include(root.cwd, waiting, *said, giver=self._giver())):
                 self._warn_and_emit(line)
         return frozenset(share.lower() for share in shares if include_decision(root.cwd, share))

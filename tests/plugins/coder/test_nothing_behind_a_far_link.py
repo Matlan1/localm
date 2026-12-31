@@ -416,8 +416,7 @@ def test_a_listing_and_a_search_say_what_they_left_out(traced):
 
     assert "main.py" not in found.split("[Left out")[0] and "conftest.py" in found.split("[Left out")[1]
     assert "package.json" in listed.split("[Left out")[1]
-    assert data_guard.YES_IS_GIVEN in listed and data_guard.YES_IS_GIVEN in found
-    assert not refused.ok and "another computer" in refused.output and data_guard.YES_IS_GIVEN in refused.output
+    assert not refused.ok and "another computer" in refused.output
 
 
 def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path):
@@ -436,26 +435,6 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path):
     assert "another computer" in said and data_guard.YES_IS_GIVEN in said
     assert not trace.hits, trace.found()
     assert away.read_text(encoding="utf-8") == "on the other computer\n"
-
-
-@pytest.mark.parametrize("answer", [False, True])
-def test_a_link_the_question_did_not_name_is_asked_about_when_a_tool_meets_it(tmp_path, far, monkeypatch, answer):  # noqa: F811
-    proj, away = tmp_path / "proj", tmp_path / "elsewhere"
-    (proj / "a" / "b").mkdir(parents=True)
-    away.mkdir()
-    (away / "deep.txt").write_text("from the other computer\n", encoding="utf-8")
-    _link(proj / "a" / "b" / "deep.txt", away / "deep.txt")
-    monkeypatch.setattr(data_guard, "_ALLOWED", {})
-    monkeypatch.setattr(hook_trust, "_SESSION", {})
-    agent = _agent(proj)
-    asked = []
-    agent.links_asker = lambda question: asked.append(question) or (answer, False)
-
-    _run(agent, "read it", [_call("read_file", path="a/b/deep.txt")])
-    _run(agent, "read it again", [_call("read_file", path="a/b/deep.txt")])
-
-    assert [(question.first, question.include) for question in asked] == [("a/b/deep.txt", False)]
-    assert ("from the other computer" in str(agent._messages)) is answer
 
 
 def test_the_tracer_sees_a_read_through_a_link(traced):

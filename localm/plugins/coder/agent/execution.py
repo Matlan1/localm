@@ -1240,11 +1240,10 @@ class _ExecutionMixin:
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
-        from ..data_guard import asking
         from ..versioncheck import asking_includes
         try:
             with using_context(self.language_context), telling(self.restricted, self.cwd, call.args), \
-                    asking_includes(self._ask_include), asking(self._ask_include):
+                    asking_includes(self._ask_include):
                 result = self._execute_tool_body(call, interactive)
                 if self.restricted:     # inside: what the call quoted stays
                     result = told_result(result, self.cwd, call.args)

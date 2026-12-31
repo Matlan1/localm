@@ -1260,7 +1260,7 @@ def _dotdot_after_link(path: str, root: str) -> bool:
         attrs = getattr(st, "st_file_attributes", 0)
         if stat.S_ISLNK(st.st_mode) or os.path.isjunction(current):
             from .data_guard import far_share
-            if far_share(current, root, ask=False) is not None:
+            if far_share(current, root) is not None:
                 return True
             linked = True
             continue
@@ -1616,7 +1616,7 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
     :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. Raises OSError or
     ValueError when a file cannot be read."""
     from .data_guard import far_share
-    if far_share(dotgit, root, ask=False) is not None:
+    if far_share(dotgit, root) is not None:
         return True
     root_real = _real(root)
     prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
@@ -1646,7 +1646,7 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         seen.add(real)
         if primary is None:
             primary = real
-        if any(far_share(os.path.join(real, name), root, ask=False) is not None
+        if any(far_share(os.path.join(real, name), root) is not None
                for name in ("config", "config.worktree", "commondir", "hooks", "modules")):
             return True
         configs += [(os.path.join(real, "config"), True),

@@ -32,8 +32,6 @@ the shell half.
 
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import errno
 import fnmatch
 import ntpath
@@ -41,7 +39,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from localm.models_folder import SECRET_ENTRIES
 
@@ -243,9 +241,6 @@ def real_local(path: str, root: str, mapped: bool = False) -> Optional[str]:
 # For each project root, the shares, in lower case, that its readers follow links to.
 _ALLOWED: dict[str, frozenset] = {}
 
-# For each project root, the shares, in lower case, that a tool was given a yes for when it met a link to them.
-_MET: dict[str, frozenset] = {}
-
 # Each project folder that is itself reached through a link to another computer, with that share.
 _OWN: dict[str, str] = {}
 
@@ -276,7 +271,6 @@ def allow_shares(root: str, shares: Iterable[str]) -> None:
     to the *shares* (:func:`share_of`), and to no others."""
     low = frozenset(share.lower() for share in shares)
     for form in {os.path.normcase(os.path.abspath(root)), os.path.normcase(os.path.realpath(root))}:
-        _MET.pop(form, None)
         if low:
             _ALLOWED[form] = low
         else:
@@ -286,12 +280,12 @@ def allow_shares(root: str, shares: Iterable[str]) -> None:
 def allowed_shares(path: str) -> frozenset:
     """The shares, in lower case, that *path* may lead to: those allowed for a project it lies
     in, and for a path in a ``.localcoder`` folder above a project those of that project."""
-    if not _ALLOWED and not _MET:
+    if not _ALLOWED:
         return frozenset()
     full = os.path.join(os.path.normcase(os.path.abspath(path)), "")
     above = os.path.join(full.partition(os.sep + ".localcoder" + os.sep)[0], "")
     return frozenset(
-        share for root, shares in [*_ALLOWED.items(), *_MET.items()]
+        share for root, shares in list(_ALLOWED.items())
         if full.startswith(os.path.join(root, ""))
         or above != full and os.path.join(root, "").startswith(above)
         for share in shares)
@@ -399,26 +393,10 @@ class _NearPath(type(Path())):
 #: Where a person who said no to a project's links gives a yes.
 YES_IS_GIVEN = "the yes is given on the hooks card of the page, or with --trust-hooks"
 
-# Set during a tool call of a session: called with a name and the shares nobody was asked about, it asks
-# where somebody can be asked and gives back those that may be opened, in lower case.
-_ASKER: contextvars.ContextVar[Optional[Callable[..., frozenset]]] = contextvars.ContextVar("coder_share_asker", default=None)
-
-
-@contextlib.contextmanager
-def asking(ask: Callable[..., frozenset]):
-    """Let what is opened within the block ask with *ask* (_ASKER)."""
-    token = _ASKER.set(ask)
-    try:
-        yield
-    finally:
-        _ASKER.reset(token)
-
-
-def far_share(path, root, ask: bool = True) -> Optional[str]:
+def far_share(path, root) -> Optional[str]:
     """The share that *path*, of the project at *root*, leads to through a link and may not be opened on;
     None when it may be: no link on the way leads to another computer, the share is one the person said yes
-    to, or *path* does not lie in *root*. Only links are read. With *ask*, a share nobody was asked about is
-    asked about where a tool call set an asker (:func:`asking`)."""
+    to, or *path* does not lie in *root*. Only links are read."""
     full = os.path.join(str(root), str(path))
     if not os.path.normcase(os.path.abspath(full)).startswith(os.path.join(os.path.normcase(os.path.abspath(root)), "")):
         return None
@@ -429,19 +407,12 @@ def far_share(path, root, ask: bool = True) -> Optional[str]:
     share = share_of(away or "")
     if not share or share.startswith(("\\\\.\\", "\\\\?\\")):
         return None
-    asker = _ASKER.get()
-    if ask and asker is not None:
-        name = os.path.relpath(os.path.abspath(full), os.path.abspath(root)).replace(os.sep, "/")
-        if share.lower() in asker(name, [share], include=False):
-            form = os.path.normcase(os.path.abspath(root))
-            _MET[form] = _MET.get(form, frozenset()) | {share.lower()}
-            return None
     return share
 
 
-def is_far_link(path, root, ask: bool = True) -> bool:
+def is_far_link(path, root) -> bool:
     """Whether the folder entry *path* is itself a link that :func:`far_share` refuses."""
-    return _is_link(str(path)) and far_share(path, root, ask) is not None
+    return _is_link(str(path)) and far_share(path, root) is not None
 
 
 def far_note(names: Iterable[str]) -> str:
@@ -450,8 +421,7 @@ def far_note(names: Iterable[str]) -> str:
     if not names:
         return ""
     shown = ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "")
-    return (f"\n[Left out, because {'they are links' if len(names) > 1 else 'it is a link'} to another computer: {shown}; "
-            f"{YES_IS_GIVEN}.]")
+    return f"\n[Left out, because {'they are links' if len(names) > 1 else 'it is a link'} to another computer: {shown}.]"
 
 
 # The most parts a pattern of near_glob may have.

@@ -302,9 +302,10 @@ A project from somebody else can contain things that run programs or steer the a
     push this includes the hooks of a target folder on this computer or on a network drive.
   - A run that nobody watches commits or pushes in such a repository only with `--yes`, or as a scheduled job that may run commands.
 - **Links to another computer.** A project can hold links to a network share, for example a `package.json` that really lies there.
-  Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not for the model's file tools, not
-  when it looks whether a command only reads, and not for `/undo` or a file you name with `@`. What a tool or a search leaves
-  out it says.
+  Until you say yes, LocaLM does not follow them: not when it reads the project by itself, not when it looks whether a command
+  only reads, and not for `/undo`. The model's file tools and a file you name with `@` stay inside the project folder, so they
+  show nothing behind such a link whatever you answered, and after a no they do not look there. A search or a listing says
+  which links it left out.
   - One question names them and the share: in a terminal session before the project is read, on the page on a card when the first
     task starts. On the page only the owner is asked.
   - Your answer holds for this session, and as long as it is open also for others on the same folder, or, if you say so, until the
@@ -312,7 +313,6 @@ A project from somebody else can contain things that run programs or steer the a
   - A job and `--ci` ask nothing: they use a yes you kept. A job that the server runs also uses a "this session" answer while
     the session that gave it is open.
   - Once they are read, a `mode` the project pins that keeps less holds for the session from then on.
-  - A link the question did not name, because it lies deeper in the project, is asked about when a tool first meets it.
   - Not covered: programs that LocaLM starts in the project, a command the coder runs among them, such as a test runner, a
     linter or git. They follow links whatever you answered.
 - **C and C++ files:** on Windows the coder checks their syntax with the project's compiler.
