@@ -225,18 +225,19 @@ def test_free_vram_is_polled_after_a_stop(monkeypatch):
 
 # --- an engine on a graphics card the job or load does not use --------------------
 
-def _cards_chosen(monkeypatch, *, engine_on, main, ids=None, unusable=()):
+def _cards_chosen(monkeypatch, *, engine_on, main, ids=None, unusable=(), there=(0, 1), split=None):
     """The sd.cpp worker restricted to the card *engine_on* (a ``card_use.identity``, None for one that
-    is not restricted) while the card *main* is chosen, on a computer with the cards 0 and 1, of which
-    llama.cpp cannot use those in *unusable*."""
-    from localm import discover
-    cards = [{"index": i, "name": f"RTX {i}", "total": 16 * GB, "free": 15 * GB} for i in (0, 1)]
+    is not restricted) while the card *main* (or the cards *split*) is chosen, on a computer with the
+    cards *there*, of which llama.cpp cannot use those in *unusable*."""
+    from localm import card_code, discover
+    cards = [{"index": i, "name": f"RTX {i}", "total": 16 * GB, "free": 15 * GB} for i in there]
+    monkeypatch.setattr(card_code, "answer", lambda engine, ask=False: {})
     monkeypatch.setattr(discover, "last_gpu_reading", lambda: cards)
     monkeypatch.setattr(discover, "last_known_gpus", lambda: cards)
     monkeypatch.setattr(discover, "left_out_cards", lambda readings: dict.fromkeys(unusable, object()))
     monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
     monkeypatch.setattr("localm.config.load_config",
-                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": None,
+                        lambda *a, **k: {"main_gpu_index": main, "gpu_split_indices": split,
                                          "gpu_choice": {"ids": ids or {}}})
     monkeypatch.setattr(sd_shared.runner, "lies_on", engine_on)
     monkeypatch.setattr(sd_shared.runner, "is_alive", lambda: True)
@@ -310,20 +311,22 @@ def test_only_an_engine_on_a_chosen_card_is_taken_for_memory_beside_a_load(monke
     assert ("image/video worker is holding it" in hint) == bool(named)
 
 
-@pytest.mark.parametrize("model, device, main, unusable, engine_on, stopped", [
-    ("chat", "cuda:1", 0, (), 1, True),
-    ("chat", "cuda:1", 0, (), 0, False),
-    ("chat.gguf", "cuda:1", 0, (), 1, False),
-    ("chat.gguf", "cpu", 0, (), 0, False),
-    ("chat.gguf", None, 0, (0,), 1, True),
-    ("chat.gguf", None, 5, (), 1, True),
+@pytest.mark.parametrize("model, device, main, unusable, there, engine_on, stopped", [
+    ("chat", "cuda:1", 0, (), (0, 1), 1, True),
+    ("chat", "cuda:1", 0, (), (0, 1), 0, False),
+    ("chat.gguf", "cuda:1", 0, (), (0, 1), 1, False),
+    ("chat.gguf", "cpu", 0, (), (0, 1), 0, False),
+    ("chat.gguf", None, 0, (0,), (0, 1), 1, True),
+    ("chat.gguf", None, 0, (0,), (0, 1, 2), 2, True),
+    ("chat.gguf", None, 5, (), (0, 1), 1, True),
 ], ids=["on the named card", "not on the named card", "a GGUF takes no card name", "a load on the CPU",
-        "the chosen card cannot be used", "the chosen card is not there"])
+        "the chosen card cannot be used", "the load is spread over the other cards",
+        "the chosen card is not there"])
 def test_a_chat_load_stops_an_engine_on_a_card_it_goes_on(
-        monkeypatch, model, device, main, unusable, engine_on, stopped):
+        monkeypatch, model, device, main, unusable, there, engine_on, stopped):
     from localm.inference import http_server as hs
     rt = _Runtimes(monkeypatch, sd_loaded=True)
-    _cards_chosen(monkeypatch, engine_on=engine_on, main=main, unusable=unusable)
+    _cards_chosen(monkeypatch, engine_on=engine_on, main=main, unusable=unusable, there=there)
     _stop_if_idle(monkeypatch, rt)
     monkeypatch.setattr(vram, "_vram_free_reading", lambda: (4 * GB, True, FREE_SCOPE_DEVICE))
     monkeypatch.setattr(vram, "wait_for_vram_release", lambda read, **kw: (True, 8 * GB))
@@ -349,6 +352,32 @@ def test_a_resident_model_is_judged_by_the_card_its_engine_names(monkeypatch):
 
     assert hs._load_cards("chat") == {1}
     assert hs._load_cards("another") == {0}
+
+
+@pytest.mark.parametrize("main, split, there, numbers", [
+    (1, None, (0, 1), {1}),
+    (0, [0, 1], (0, 1), {0, 1}),
+    (0, [0, 5], (0, 1), None),
+    (1, None, (), None),
+    (None, None, (0, 1), None),
+], ids=["one card", "a split", "a card of the split is not there", "no reading", "nothing chosen"])
+def test_the_cards_of_a_job_are_named_only_when_all_of_them_are_there(monkeypatch, main, split, there, numbers):
+    from localm import discover
+    _cards_chosen(monkeypatch, engine_on=None, main=main, split=split, there=there)
+
+    assert discover.job_card_numbers() == numbers
+    assert discover.load_card_numbers() == numbers
+
+
+@pytest.mark.parametrize("own_numbering", ["_native_gpu_index_space_is_opaque", "_driver_numbered"],
+                         ids=["the runtime", "the Linux drivers"])
+def test_no_card_is_named_where_the_cards_are_numbered_another_way(monkeypatch, own_numbering):
+    from localm import discover
+    _cards_chosen(monkeypatch, engine_on=None, main=1)
+    monkeypatch.setattr(discover, own_numbering, lambda *a: True)
+
+    assert discover.job_card_numbers() is None
+    assert discover.load_card_numbers() is None
 
 
 def test_a_named_card_is_not_matched_where_the_runtime_numbers_the_cards_itself(monkeypatch):

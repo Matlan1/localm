@@ -992,7 +992,7 @@ _MAY_READ_SAVED = {
     "discover.py::resolve_preferred_device": "ComfyUI",
     "discover.py::visible_device_order": "ComfyUI",
     "discover.py::media_card": "the media engines, whose own cards without code it takes out",
-    "discover.py::_numbers_there": "is given the settings",
+    "discover.py::_chosen_numbers": "is given the settings",
     "discover.py::in_torch_numbers": "is given the settings",
     "discover.py::missing_cards": "names what the settings chose",
     "discover.py::unusable_choice_refusal": "names what the settings chose",

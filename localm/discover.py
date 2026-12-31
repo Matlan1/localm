@@ -6679,28 +6679,40 @@ def card_is_among(card: object, numbers) -> bool:
     return card_use.is_among(card, numbers)
 
 
+def _chosen_numbers(cfg: dict) -> list:
+    """The card numbers *cfg* chooses: gpu_split_indices, else main_gpu_index."""
+    split = cfg.get("gpu_split_indices")
+    if isinstance(split, (list, tuple)) and split:
+        return list(split)
+    main = cfg.get("main_gpu_index")
+    return [] if main is None else [main]
+
+
 def _numbers_there(cfg: dict) -> Optional[frozenset]:
-    """The card numbers *cfg* chooses (gpu_split_indices, else main_gpu_index) that the last reading
-    lists (all of them without a reading), None when nothing is chosen or none of them is listed."""
-    numbers = cfg.get("gpu_split_indices") or [cfg.get("main_gpu_index")]
-    if numbers == [None]:
+    """The card numbers *cfg* chooses, None when work on the chosen cards cannot be told to stay on
+    them: nothing is chosen, the runtime or the Linux drivers number the cards their own way, or the
+    last reading does not list every chosen card (or there is none)."""
+    numbers = _chosen_numbers(cfg)
+    if not numbers or _native_gpu_index_space_is_opaque():
         return None
-    listed = {g.get("index") for g in last_known_gpus()}
-    return frozenset(n for n in numbers if not listed or n in listed) or None
+    listed = last_known_gpus()
+    if _driver_numbered(listed) or not set(numbers) <= {g.get("index") for g in listed}:
+        return None
+    return frozenset(numbers)
 
 
 def job_card_numbers() -> Optional[frozenset]:
-    """The numbers of the cards a media job started now uses, None when that is not known, so any
-    card may be used: nothing chosen, or none of the chosen cards listed. Never probes."""
+    """The numbers of the cards a media job started now uses, None when that is not certain
+    (:func:`_numbers_there`), so any card may be used."""
     from localm.config import load_config
     return _numbers_there(load_config())
 
 
 def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Optional[frozenset]:
-    """The numbers of the cards a chat load with the ``--device`` *device* is to go on: the one
-    "cuda:N" names (not for a GGUF, which does not take it), none for a load on the CPU, else those
-    :func:`llama_settings` plans a GGUF load with, or those chosen. None when that is not known, so
-    any card may be used. Never probes."""
+    """The numbers of the cards a chat load with the ``--device`` *device* goes on: none for a load on
+    the CPU, the one "cuda:N" names (not for a GGUF, which does not take it), else the chosen cards.
+    None when that is not certain (:func:`_numbers_there`, or a GGUF load that :func:`llama_settings`
+    plans without one of them), so any card may be used. May ask the cards (blocks)."""
     text = str(device or "").strip().lower()
     if text == "cpu":
         return frozenset()
@@ -6710,7 +6722,11 @@ def load_card_numbers(device: Optional[str] = None, *, gguf: bool = True) -> Opt
             return None
         return frozenset({int(text[5:])})
     from localm.config import load_config
-    return _numbers_there(llama_settings() if gguf else load_config())
+    cfg = load_config()
+    if gguf and _chosen_numbers(cfg):
+        if set(_chosen_numbers(llama_settings(cfg, ask=True))) != set(_chosen_numbers(cfg)):
+            return None
+    return _numbers_there(cfg)
 
 
 def media_card(maker: str, keep: Optional[int] = None, *, engine=None) -> MediaCard:
