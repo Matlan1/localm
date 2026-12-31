@@ -13,6 +13,7 @@ Stdlib and :mod:`localm.storekit` only at module level: configuration imports it
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from localm.storekit import READ_ABSENT, READ_CURRENT, atomic_write, read_json_state, store_lock
 
@@ -102,6 +103,92 @@ def is_data_entry(name: str) -> bool:
                 name.startswith(f + ".") and name.endswith(".tmp")):
             return True
     return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_folder(path: str, dev: int, ino: int) -> bool:
+    """Whether *path* is the folder with this device and file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (dev, ino)
+
+
+def below(path, folder, top: Optional[os.stat_result] = None) -> Optional[str]:
+    """*path* (resolved, or below no link) relative to *folder*, "" for the folder
+    itself, however the folder is spelled; None when it does not lie in it. *top*:
+    ``os.stat(folder)``, when it is there already."""
+    try:
+        top = top or os.stat(folder)
+    except OSError:
+        return None
+    for d in (Path(path), *Path(path).parents):
+        if _is_folder(str(d), top.st_dev, top.st_ino):
+            rel = os.path.relpath(path, d)
+            return "" if rel == "." else rel
+    return None
+
+
+# Folders of the data folder that plugins and the coder fill, besides DATA_DIRS.
+_FILLED_BY_OTHERS = frozenset({"plugin-data", "toolchains"})
+
+
+def data_parts(path, home, top: Optional[os.stat_result] = None) -> tuple:
+    """The parts of *path* below localm's data folder *home*, the first in lower case, when that is
+    something localm or a plugin keeps there (``is_data_entry``, ``_FILLED_BY_OTHERS``, a file set
+    aside as unreadable); empty for any other path. *path* is resolved, or below no link; an
+    entry that is a link to another folder counts there too. *top*: ``os.stat(home)``,
+    when it is there already."""
+    rel = below(path, home, top)
+    if rel is None:
+        for name, target in _linked_entries(str(home), top.st_mtime_ns if top else _changed_at(home)):
+            inner = below(path, target)
+            if inner is not None:
+                return (name, *Path(inner).parts) if inner else (name,)
+        return ()
+    first, *rest = Path(rel).parts if rel else ("",)
+    low = first.lower()
+    stem, aside, _when = low.partition(".unreadable-")
+    kept = (is_data_entry(first) or is_data_entry(low) or low in _FILLED_BY_OTHERS
+            or bool(aside) and is_data_entry(stem))
+    return (low, *rest) if kept else ()
+
+
+def _changed_at(folder) -> int:
+    try:
+        return os.stat(folder).st_mtime_ns
+    except OSError:
+        return 0
+
+
+@functools.lru_cache(maxsize=8)
+def _linked_entries(home: str, _changed: int) -> tuple:
+    """``(name, target)`` of each folder in *home* that localm keeps and that is a link, the
+    models folder not among them. *_changed*: when *home* was changed."""
+    out = []
+    for name in sorted(DATA_DIRS | _FILLED_BY_OTHERS):
+        path = os.path.join(home, name)
+        if name != MODELS and (os.path.islink(path) or os.path.isjunction(path)):
+            out.append((name, os.path.realpath(path)))
+    return tuple(out)
+
+
+#: Makes the look at whose the files of the data folder are (``media.gallery.DataFileOwners``);
+#: set by the server, which knows keys and galleries.
+_data_file_owners: Optional[Callable[[], Any]] = None
+
+
+def set_data_file_owners(make: Callable[[], Any]) -> None:
+    """Make *make* the answer of :func:`data_file_owners`."""
+    global _data_file_owners
+    _data_file_owners = make
+
+
+def data_file_owners() -> Any:
+    """A new look at whose the files of the data folder are, for one request or one run: it
+    reads each list once. None in a program without a server, where no file is a key's."""
+    return _data_file_owners() if _data_file_owners is not None else None
 
 
 def is_secret_entry(rel: str) -> bool:

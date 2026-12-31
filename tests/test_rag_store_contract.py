@@ -1291,7 +1291,7 @@ FUNCTION_SIGNATURES = {
     'collection_provenance_report': "(candidate_model: 'Optional[str]' = None) -> 'list'",
     'confine_index_path': "(p, policy: 'Optional[dict]' = None) -> 'Path'",
     'delete_collection': "(name: 'str', base: 'Optional[Path]' = None, on_wait: 'Optional[Callable[[str], None]]' = None, *, sender: 'Optional[str]' = None, limited: 'bool' = False) -> 'bool'",
-    'indexing_policy': "(cfg: 'Optional[dict]' = None, key_roots: 'Optional[list]' = None, *, owner: 'bool' = False) -> 'dict'",
+    'indexing_policy': "(cfg: 'Optional[dict]' = None, key_roots: 'Optional[list]' = None, *, owner: 'bool' = False, sender: 'Optional[str]' = None) -> 'dict'",
     'rag_dir': "() -> 'Path'",
     'refers_to_conversation': "(text: 'str') -> 'bool'",
     'record_embedding_model_refs': "(base: 'Optional[Path]' = None) -> 'list'",

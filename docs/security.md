@@ -176,8 +176,8 @@ Without it, `models:write` can only download from Hugging Face, CivitAI or a web
 
 Some features read or write files by their own rules:
 
-- **Knowledge** (`rag`) adds files from your home folder, the folder LocaLM was started in, and folders you allowed. The LocaLM data
-  folder is not left out if it lies in one of them. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
+- **Knowledge** (`rag`) adds files from your home folder, the folder LocaLM was started in, and folders you allowed. What LocaLM
+  keeps for itself in its data folder, such as chats and logs, only you can add and find. If you set **Indexing folder rule** to **All but denied folders**, every folder is allowed
   except those you denied. `--rag-root` replaces all this with the folders you name for that key. See [Knowledge](rag.md).
 - **Folders such as `~/.ssh`** are always refused for Knowledge. Files that look like keys or passwords can be added and found only
   by the owner, except those a key uploaded itself. If the owner uploaded the same file under the same name before, only the owner

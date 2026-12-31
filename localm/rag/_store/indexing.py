@@ -10,9 +10,10 @@ from collections import namedtuple
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from localm.debuglog import logger as _log
+from localm.models_folder import data_file_owners
 from localm.pathsafe import resolve_keeping_mapped_drive
 from localm.rag import store as _st
 
@@ -25,8 +26,8 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file,
                        is_secret_index_name)
-from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_BY, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
+from .confine import by_owner, in_index_dir, is_credential_path, is_localm_file, owned_parts
+from .leftout import (_BY, _FILE_OF, _LIMITED, _CHOSEN_KEYS, _KEY_FILE, _SENT_AS, UNREADABLE_REASON, KeyRun,
                       _CollectionLeftOut, is_key_name)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
@@ -52,9 +53,16 @@ _HASH_BLOCK = 1 << 20
 
 # A file read with a model, before the collection locks are taken: its size,
 # mtime_ns and content hash when read, and its text or the ExtractError reading
-# it raised (None when it needed no reading: unchanged, or tried before), and
-# the ``ArchiveKeys`` an archive was read with.
-_Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys", defaults=(None,))
+# it raised (None when it needed no reading: unchanged, or tried before), the
+# ``ArchiveKeys`` an archive was read with, and whose it was before (``_file_of``).
+_Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys whose", defaults=(None, {}))
+
+
+def _file_of(owners: Any, path: str) -> dict:
+    """The mark of a file of a gallery that a key has made, as *owners* (``data_file_owners``)
+    says now; empty for any other file."""
+    made = owners.maker(owned_parts(path)) if owners is not None else None
+    return {_FILE_OF: made} if made else {}
 
 
 def _brought_by(entry: dict) -> dict:
@@ -347,14 +355,16 @@ class _CollectionIndexing(_CollectionLeftOut):
             pruned: list[tuple[Path, str]] = []
             for f in sorted(_walk_files(
                     p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
+                others = not by_owner(policy) and is_localm_file(f)
                 if f.suffix.lower() in UNINDEXABLE_SUFFIXES:
-                    leave(f, binary_skip_reason(f.suffix.lower()), is_secret_index_name(f.name))
+                    leave(f, binary_skip_reason(f.suffix.lower()), others or is_secret_index_name(f.name))
                     continue
                 target = resolve_keeping_mapped_drive(f)
                 is_key = is_key_file(f) or is_key_file(target)
                 why = _refused_reason(
                     target, {**policy, "owner": True} if is_key and policy else policy)
                 if why is not None:
+                    keys.localm_left |= others
                     if why:
                         leave(f, why, True)
                     continue
@@ -435,6 +445,9 @@ class _CollectionIndexing(_CollectionLeftOut):
                    if force and not allow_vector_loss else frozenset())
         if known_only:
             paths = [p for p in paths if str(p) in self._meta["docs"]]
+        owners = data_file_owners()
+        if policy and policy.get("sender"):
+            policy = {**policy, "owners": owners}
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
@@ -468,7 +481,8 @@ class _CollectionIndexing(_CollectionLeftOut):
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
-                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out), **told}
+                    "key_files_kept_for_owner": 0, "stay_out": sorted(keys.stay_out),
+                    **({"localm_files_left": True} if keys.localm_left else {}), **told}
 
         added = updated = skipped = 0
         failed: list = []
@@ -531,6 +545,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             # unchanged mtime is re-indexed, and a touched file with the same
             # content is skipped. Legacy entries lacking "hash" compare unequal
             # and self-heal on the next add.
+            whose = ready.whose if ready is not None else _file_of(owners, key)
             try:
                 digest = ready.digest if ready is not None else _sha256_file(f)
             except OSError as e:
@@ -544,6 +559,9 @@ class _CollectionIndexing(_CollectionLeftOut):
             if same and only is None:
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
+                    meta_dirty = True
+                if whose and whose == _file_of(owners, key) and known.get(_FILE_OF) != whose[_FILE_OF]:
+                    known.update(whose)
                     meta_dirty = True
                 skipped += 1
                 _finished(index)
@@ -612,6 +630,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 **({_KEY_FILE: True} if keys.is_key_document(key) or is_key_name(f.name, text)
                    or known and known.get(_KEY_FILE) else {}),
                 **_brought_by(known if known else {_BY: sender, _LIMITED: limited}),
+                **(whose if whose == _file_of(owners, key) else {}),
             }
             (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
@@ -635,7 +654,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
                 "key_files_kept_for_owner": kept_for_owner,
-                "stay_out": sorted(keys.stay_out), **told}
+                "stay_out": sorted(keys.stay_out),
+                **({"localm_files_left": True} if keys.localm_left else {}), **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it
@@ -726,8 +746,10 @@ class _CollectionIndexing(_CollectionLeftOut):
         transcribe = _checked(transcribe_audio_fn, say)
         docs = self._meta.get("docs") or {}
         ready: dict = {}
+        owners = data_file_owners()
         for n, f in enumerate(todo, 1):
             key = str(f)
+            whose = _file_of(owners, key)
             try:
                 stat = f.stat()
                 if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:
@@ -750,7 +772,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                     key, f.name, digest, None, only, f.read_bytes,
                     lambda choice, data, f=f: _extract(f, data, choice, describe,
                                                        transcribe, say))
-            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome, choice)
+            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome, choice, whose)
         return ready
 
     def _prepare_model_uploads(self, uploads: list, *, describe_image_fn=None,

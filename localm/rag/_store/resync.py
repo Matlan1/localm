@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Optional
 from localm.rag import store as _st
 
 from .confine import (ConfinementError, _network_drives_allowed_fresh, _path_within, by_owner,
-                      floor_refusal, is_credential_path)
+                      floor_refusal, is_credential_path, is_senders_own)
 from .leftout import _CollectionLeftOut
 from .types import ProgressFn
 
@@ -122,7 +122,9 @@ class _CollectionResync(_CollectionLeftOut):
         if self._forget_tried_gone(skipped_roots):
             self._save_meta()
 
-        owner_only = set() if by_owner(policy) else self.owner_only()
+        owner_only = set() if by_owner(policy) else self.hidden_from(sender or "")
+        shown = {} if by_owner(policy) else {"shown": set(self._meta.get("docs", {})) - owner_only | {
+            i["path"] for i in (*result["failed"], *result["not_indexed"]) if is_senders_own(i["path"], policy)}}
         missing, restored, pruned = self._reconcile_missing(
             skipped_roots, was_missing=was_missing,
             prune_missing=prune_missing, say=say)
@@ -145,8 +147,9 @@ class _CollectionResync(_CollectionLeftOut):
                 if isinstance(e, dict) and e.get("missing") and k not in missing),
             "restored": restored,
             "pruned": pruned,
-            # For a run that is not the owner's: the documents only the owner is told of.
-            "owner_only": owner_only,
+            # For a run that is not the owner's: the documents only the owner is told of, and
+            # what of localm's own files the key is told of.
+            "owner_only": owner_only, **shown,
             "missing_total": sum(
                 1 for e in docs.values()
                 if isinstance(e, dict) and e.get("missing")),

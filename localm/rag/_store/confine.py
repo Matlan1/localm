@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-import functools
 import os
 from pathlib import Path
 from typing import Optional
 
+from localm.models_folder import below, data_parts
 from localm.pathsafe import (is_mapped_network_drive, is_unc_or_device_path,
                              resolve_keeping_mapped_drive)
 
@@ -34,30 +34,6 @@ def is_credential_path(p) -> bool:
     return any(part.lower() in _SENSITIVE_NAMES for part in Path(p).parts)
 
 
-@functools.lru_cache(maxsize=4096)
-def _is_folder(path: str, dev: int, ino: int) -> bool:
-    """Whether *path* is the folder with this device and file number."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return (st.st_dev, st.st_ino) == (dev, ino)
-
-
-def below(path, folder) -> Optional[str]:
-    """*path* (resolved, or below no link) relative to *folder*, "" for the folder
-    itself, however the folder is spelled; None when it does not lie in it."""
-    try:
-        top = os.stat(folder)
-    except OSError:
-        return None
-    for d in (Path(path), *Path(path).parents):
-        if _is_folder(str(d), top.st_dev, top.st_ino):
-            rel = os.path.relpath(path, d)
-            return "" if rel == "." else rel
-    return None
-
-
 def is_own_secret(path) -> bool:
     """Whether *path* is one of localm's own files with keys, settings or jobs in its
     data folder (``models_folder.is_secret_entry``)."""
@@ -67,17 +43,33 @@ def is_own_secret(path) -> bool:
     return bool(rel) and is_secret_entry(rel)
 
 
-def is_update_copy(path) -> bool:
-    """Whether *path* lies in a copy of the data folder made before a downgrade, or in
-    the folder an update keeps its files in, in the install folder."""
+def is_localm_file(path) -> bool:
+    """Whether *path* is something localm wrote for itself: an entry of its data folder
+    (``models_folder.data_parts``), or in the folder an update keeps its files in, in the
+    install folder."""
     from localm.config import home_dir
-    from localm.models_folder import in_data_copy
     from localm.runtime_location import install_root
     from localm.update_mechanism import mover
-    rel = below(path, home_dir())
-    if rel and in_data_copy(rel):
-        return True
-    return bool(below(path, install_root() / mover.FOLDER))
+    return bool(data_parts(path, home_dir())) or bool(below(path, install_root() / mover.FOLDER))
+
+
+def owned_parts(path, top: Optional[os.stat_result] = None) -> tuple:
+    """``data_parts`` of a file that can be a key's own; empty for any other, also one in a
+    copy an update keeps. *top*: see ``data_parts``."""
+    from localm.config import home_dir
+    from localm.models_folder import in_data_copy
+    parts = data_parts(path, home_dir(), top)
+    return () if in_data_copy("/".join(parts)) else parts
+
+
+def is_senders_own(path, policy: dict) -> bool:
+    """Whether the localm file *path* (``is_localm_file``) is one of the key of *policy* now:
+    in what it may use (``DataFileOwners.reaches``) or made by it."""
+    sender, owners = policy.get("sender"), policy.get("owners")
+    if not sender or owners is None or owners.reach(sender) is None:
+        return False
+    parts = owned_parts(path)
+    return bool(parts) and (owners.reaches(sender, parts) or owners.maker(parts) == sender)
 
 
 def in_index_dir(p) -> bool:
@@ -126,7 +118,7 @@ def by_owner(policy: Optional[dict]) -> bool:
 
 def indexing_policy(cfg: Optional[dict] = None,
                     key_roots: Optional[list] = None, *,
-                    owner: bool = False) -> dict:
+                    owner: bool = False, sender: Optional[str] = None) -> dict:
     """The current RAG indexing confinement policy, read from config.
 
     ``mode`` is ``whitelist`` (index only your home folder, the working directory,
@@ -148,8 +140,11 @@ def indexing_policy(cfg: Optional[dict] = None,
     this exactly as it does for the global policy; only the whitelist SET changes.
 
     *owner* marks the caller as the owner (``caller_is_operator``), who may name
-    a key or password file; for any other caller such a file is refused.
+    a key or password file; for any other caller such a file is refused, and so is one
+    localm wrote for itself, unless it is that of the key *sender* (``is_senders_own``).
     """
+    from localm.models_folder import data_file_owners
+    own = {"sender": sender, "owners": data_file_owners()} if sender else {}
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
     if cfg is None:
@@ -172,7 +167,7 @@ def indexing_policy(cfg: Optional[dict] = None,
             except (OSError, ValueError):
                 continue
         return {"mode": "whitelist", "allowed": resolved, "denied": [],
-                "key_scoped": True,
+                "key_scoped": True, **own,
                 "allow_network_drives": bool(cfg.get("allow_network_drives", True))}
     mode = cfg.get("rag_indexing_mode", "whitelist")
     if mode not in _INDEX_MODES:
@@ -199,7 +194,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode, **({"owner": True} if owner else {}),
+    return {"mode": mode, **({"owner": True} if owner else {}), **own,
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.
@@ -281,7 +276,9 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
     caller kind, but only when the ``allow_network_drives`` config setting is
     off (default on).
 
-    The localm data directory (LOCALM_HOME) is NOT refused, at all.
+    What localm wrote for itself, in its data directory (LOCALM_HOME) or for an update
+    (``is_localm_file``), is refused to every caller but the owner, with
+    ``reason='secret_file'``, unless it is the caller's own (``is_senders_own``).
 
     With a *policy* (the HTTP API passes ``indexing_policy()``):
       - ``whitelist``: *p* must be within your home folder, the working directory,
@@ -318,15 +315,16 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
-    if not by_owner(policy) and not rp.is_dir() and is_update_copy(rp):
-        raise ConfinementError(
-            f"{rp.name} was not added: only the owner can add the files that LocaLM "
-            f"keeps for an update.",
-            path=rp, reason="secret_file")
     if not by_owner(policy) and in_index_dir(rp):
         raise ConfinementError(
             f"Only the owner can index the folder of the collections: {p}",
             path=rp, reason="index_dir")
+    if (not by_owner(policy) and not rp.is_dir() and is_localm_file(rp)
+            and not is_senders_own(rp, policy)):
+        raise ConfinementError(
+            f"{rp.name} was not added: only the owner can add files that LocaLM "
+            f"keeps for itself.",
+            path=rp, reason="secret_file")
     # A non-secret binary/media file (UNINDEXABLE_SUFFIXES: .mp4, .db, .7z, model
     # weights, ...) does NOT raise here. _add_paths_locked reports it as an
     # individual per-file failure instead, still BEFORE reading the bytes.

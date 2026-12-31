@@ -950,6 +950,8 @@ def _push_index_summary(job, result: dict, owner: bool = True, name_of: Callable
         + (f" - {_counted(result['chunks'], 'chunk')} total" if owner else ""))})
     _push_not_indexed(job, [{**i, "path": name_of(i["path"])} for i in not_indexed])
     _push_left_out_keys(job, result)
+    if result.get("localm_files_left"):
+        job.push({"type": "line", "text": "  LocaLM's own files were left out."})
     for f in result.get("saved_as") or []:
         job.push({"type": "saved_as", **f})
     if n := len(result.get("stay_out") or []):
@@ -1143,7 +1145,7 @@ async def rag_detail(name: str, request: Request):
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
     for doc in peeked["docs"] if sender is None else ():
-        for mark in ("by", "limited"):
+        for mark in ("by", "limited", "file_of"):
             doc.pop(mark, None)
         if "sent_by" in doc:
             doc["sent_by"] = len(doc["sent_by"])
@@ -1278,7 +1280,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     if who["limited"] and not key_roots:
         raise HTTPException(403, "This key can upload files. It has no folders on the "
                                  "computer LocaLM runs on.")
-    policy = indexing_policy(key_roots=key_roots, owner=owner)
+    policy = indexing_policy(key_roots=key_roots, owner=owner, sender=who["sender"])
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
@@ -1679,13 +1681,16 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
     from localm.rag._store.leftout import only_owner_is_told
     import localm.inference.http_server as _hs
     owner = _hs.caller_is_operator(request)
-    policy = None if owner else indexing_policy(key_roots=effective_rag_roots(request))
+    policy = None if owner else indexing_policy(
+        key_roots=effective_rag_roots(request), sender=_caller(request)["sender"])
     owner_only = coll.hidden_from(_caller(request)["sender"])
 
-    def told(path: str) -> bool:
-        return owner or not only_owner_is_told(path, owner_only)
-
     docs = coll.documents()
+    shown = set(docs) - owner_only
+
+    def told(path: str) -> bool:
+        return owner or not only_owner_is_told(path, owner_only, shown)
+
     if owner_only.issuperset(docs):
         detail = (f"'{name}' index is corrupt and has no indexed documents to "
                    "rebuild from." if coll.corrupt else
