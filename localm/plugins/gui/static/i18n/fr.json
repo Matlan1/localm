@@ -2633,7 +2633,7 @@
   "settings.bug.happenedPlaceholder": "Que s'est-il réellement passé ?",
   "settings.bug.help": "Décrivez le problème. LocaLM enregistre un rapport dans votre dossier de données : système d'exploitation, carte graphique, moteur, modèle, une partie des paramètres, versions des paquets, derniers événements et blocages, et erreurs de la page. Il n'y met ni clés ni conversations. Avant l'envoi, vous voyez tout et pouvez le modifier.",
   "settings.bug.help.short": "Décrivez le problème ; vous voyez tout avant l'envoi.",
-  "settings.bug.includeLogLabel": "Joindre le journal de ce démarrage, s'il y en a un (sans conversations)",
+  "settings.bug.includeLogLabel": "Joindre le journal de ce démarrage et, après une mise à jour échouée, ce que l'installeur de paquets a affiché (sans conversations)",
   "settings.bug.maintainerSuffix": "  -  envoyez-le par e-mail ({maintainer})",
   "settings.bug.notSent": "Non envoyé. Le rapport est enregistré : {where}",
   "settings.bug.previewLabel": "Rapport de bug à envoyer",
