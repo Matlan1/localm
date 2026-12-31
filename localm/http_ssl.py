@@ -316,12 +316,12 @@ class _WayHTTPSConnection(http.client.HTTPSConnection):
             sock = hub.connect(self.host, self.port, self.timeout)
         except hub.WayUnknown as exc:
             raise OSError(str(exc)) from exc
-        self.sock = getattr(self, "_context").wrap_socket(sock, server_hostname=self.host)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)   # type: ignore[attr-defined]
 
 
 class _HTTPSByWay(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_WayHTTPSConnection, req, context=getattr(self, "_context"))
+        return self.do_open(_WayHTTPSConnection, req, context=self._context)   # type: ignore[attr-defined]
 
 
 class _HTTPByWay(urllib.request.ProxyHandler):
