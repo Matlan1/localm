@@ -133,12 +133,7 @@ def register(app: FastAPI, ctx) -> None:
         held = caller                      # None => open mode / full access
         def granted(required: str) -> bool:
             return caller_grants(request, required)
-        core = {
-            "chat":     granted(scopes.CHAT),
-            "models":   granted(scopes.MODELS_READ),
-            "plugins":  granted(scopes.PLUGINS_READ),
-            "settings": granted(scopes.CONFIG_READ),
-        }
+        core = scopes.core_reads(granted)
         mgr = getattr(app.state, "plugin_manager", None)
         plugins, suggest = [], True
         if mgr is not None:

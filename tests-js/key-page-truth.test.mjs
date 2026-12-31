@@ -17,11 +17,13 @@ const NEEDS = [[/^\/api\/(load-notices|setup-card|gpus|vram-estimate|media\/runt
   [/^\/v1\/(config\/schema|media|plugins|comfy)/, "config:read"], [/^\/v1\/keys/, "keys:admin"],
   [/^\/api\/pairing/, "admin"], [/^\/api\/companion/, "config:read"],
   [/^\/api\/(image|imagine)\//, "image"], [/^\/api\/music\//, "music"], [/^\/api\/video\//, "video"],
+  [/^\/api\/conversations/, "chat"], [/^\/api\/models(\?|$)/, "chat|models:read"], [/^\/v1\/config$/, "chat|config:read"],
   [/^\/api\/voice\//, "voice"], [/^\/api\/memory/, "memory"], [/^\/api\/rag\//, "rag"]];
 const PLUGINS = ["chat", "image", "music", "video", "web", "memory", "voice", "rag"];
 
 async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, answers = true, models = {}, view = "" } = {}) {
-  const owner = rights === "owner", has = (r) => owner || rights.includes(r);
+  const owner = rights === "owner", has = (r) => owner || r.split("|").some((one) => rights.includes(one));
+  const core = { chat: has("chat"), models: has("models:read"), plugins: has("plugins:read"), settings: has("config:read") };
   const refused = [], asked = [];
   const J = (data, status = 200) => ({ ok: status < 400, status, statusText: "", json: async () => data,
     text: async () => "", headers: { get: () => null } });
@@ -31,11 +33,12 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
     if (u.startsWith("/i18n/")) return J(u.includes("/de.") ? DE : {});
     const need = method === "PATCH" && u === "/v1/config" ? "config:write" : NEEDS.find(([re]) => re.test(u))?.[1];
     if (need && !has(need)) { refused.push(u); return J({ detail: `Key lacks required scope: ${need}` }, 403); }
+    if (u === "/api/session") return J({ authed: true, required: true, csrf: "c", core });
     if (u === "/api/capabilities") {
       if (answers === "never") return new Promise(() => {});
       const late = answers === "late" && asked.filter((a) => a.endsWith("/capabilities")).length < 4;
       return late || !answers ? J({}, 503) : J({ plugins: PLUGINS.filter(has).map((name) => ({ name, active: true, commands: [], builtin: true })),
-        core: { chat: has("chat"), models: has("models:read"), plugins: has("plugins:read"), settings: has("config:read") },
+        core,
         may: { owner, settings: has("config:write"), models: has("models:write"), web: has("web"), keys: has("keys:admin"), plugins: owner },
         update_available: true });
     }
@@ -57,8 +60,8 @@ async function open(rights, { config = {}, languages = ["en-GB"], stored = {}, a
   return { window, refused, asked, wait, $, menu, choose, lang: () => window.document.documentElement.lang };
 }
 
-for (const rights of [["chat"], ["chat", "models:read"], ["chat", "config:read"], ["chat", "plugins:read", "image"]]) {
-  test(`a key with ${rights} asks for nothing it may not have, at the start and in another language`, async () => {
+for (const rights of [["image"], ["models:read"], ["config:read"], ["rag"], [], ["chat"], ["chat", "models:read"], ["chat", "config:read"], ["chat", "plugins:read", "image"]]) {
+  test(`a key with ${rights.join() || "no right"} asks for nothing it may not have, at the start and in another language`, async () => {
     const { window, refused, asked, $, choose, lang } = await open(rights);
     assert.deepEqual(refused, []);
     await choose("key-lang-select", "de");
@@ -74,6 +77,17 @@ for (const rights of [["chat"], ["chat", "models:read"], ["chat", "config:read"]
     assert.equal(asked.some((a) => a.startsWith("PATCH")), false);
   });
 }
+
+test("a key that gets the right to chat while its page is open sees chats and models then", async () => {
+  const rights = ["image"];
+  const { window, refused, asked } = await open(rights);
+  const read = () => ["/api/conversations", "/api/models?type=llm", "/v1/config"].map((u) => asked.some((a) => a.startsWith(`GET ${u}`)));
+  assert.deepEqual([read(), refused], [[false, false, false], []]);
+  rights.push("chat");
+  await window.refreshPluginCommands();
+  await wait(100);
+  assert.deepEqual([read(), refused], [[true, true, true], []]);
+});
 
 test("the owner's page asks for all of it and has no second language list", async () => {
   const { asked, $ } = await open("owner");
