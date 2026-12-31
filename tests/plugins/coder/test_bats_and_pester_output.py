@@ -70,6 +70,8 @@ PESTER3_FAIL = ("Describing Calc\n [+] adds 318ms\n [-] is wrong 89ms\n   Expect
     ('pwsh -c "Invoke-Pester" | findstr Passed', "pester"),
     ('pwsh -c "Get-Command Invoke-Pester"', None),
     ('git commit -m "run Invoke-Pester"', None),
+    ('ssh box "Invoke-Pester"', "pester"),
+    ('pwsh -c "Invoke-Pester; pytest"', "pester"),
 ])
 def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     assert judged_by(command) == program
@@ -95,6 +97,7 @@ def test_a_command_that_runs_bats_or_pester_is_known(command, program):
     ("Invoke-Pester", "", (UNSURE, "it showed no output")),
     ("Import-Module Pester; Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
     ("timeout 300 cmd /c pwsh -c Invoke-Pester", PESTER_FAIL, (FAILED, "the project's build lets failing tests pass")),
+    ('pwsh -c "Invoke-Pester" && pytest', PESTER_FAIL + "1 passed in 0.10s\n", (FAILED, "the project's build lets failing tests pass")),
 ])
 def test_a_run_that_ends_with_exit_code_0(command, output, state):
     assert read_run(command, output) == state
@@ -312,4 +315,13 @@ def test_bats_without_r_covers_no_test_file_of_a_subfolder(tmp_path, monkeypatch
 def test_pester_takes_a_path_joined_by_a_colon(tmp_path, monkeypatch):
     project = _Project(tmp_path, monkeypatch, "A.Tests.ps1")
     project.run(PESTER_GOOD, command='pwsh -c "Invoke-Pester -Path:A.Tests.ps1"')
+    assert project.proven()
+
+
+@pytest.mark.parametrize("command", ['bash -c "bats test -r"', "bats -tr test"])
+def test_bats_told_to_go_below_is_read_in_quotes_and_in_a_group_of_letters(tmp_path, monkeypatch, command):
+    (tmp_path / "test" / "deep").mkdir(parents=True)
+    project = _Project(tmp_path, monkeypatch, "test/a.bats", **{"test/deep/b.bats": "old"})
+    (tmp_path / "test" / "deep" / "b.bats").write_text("changed too")
+    project.run("1..2\nok 1 adds\nok 2 more\n", command=command)
     assert project.proven()

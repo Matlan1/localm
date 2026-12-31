@@ -904,8 +904,9 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
             and (st["result"] or {}).get("exit_code") is not None):
         out, err, _dropped = job.output()
         result.test_command, result.test_output = command, _job_text(out, err)
-        from ..testresults import judged_by, read_run
-        if st["result"]["exit_code"] == 0 and judged_by(command) == "pester":       # its exit code says nothing
+        from ..testcalls import runs_pester
+        from ..testresults import read_run
+        if st["result"]["exit_code"] == 0 and runs_pester(command):       # its exit code says nothing
             result.tests_state = read_run(command, result.test_output)[0]
         result.test_started = float(st.get("started_at") or 0)
         result.test_took = float(st.get("elapsed") or 0)

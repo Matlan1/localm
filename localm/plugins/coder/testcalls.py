@@ -434,7 +434,7 @@ _BATS_SHOWS = frozenset({"-t", "--tap", "-p", "--pretty", "-T", "--timing", "--p
                          "--show-output-of-passing-tests", "--verbose-run"})
 # Options of bats whose next word is how it runs or prints, never which tests; and those that take in the folders below.
 _BATS_SHOWS_VALUE = frozenset({"-j", "--jobs", "-F", "--formatter", "--report-formatter", "-o", "--output"})
-_BATS_RECURSES = frozenset({"-r", "--recursive"})
+_BATS_RECURSES = re.compile(r"--recursive|-[A-Za-z]*r[A-Za-z]*")
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
@@ -594,7 +594,7 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         unsure += [] if same else [word.strip("\"'")]
         skip = 0 if skip or word not in _TAKES_WORD else 1 if shows else 2
     if call.runner == "bats":
-        unsure = [w for w in unsure if w not in _BATS_RECURSES]
+        unsure = [w for w in unsure if not _BATS_RECURSES.fullmatch(w)]
     return kept, unsure
 
 
@@ -676,6 +676,21 @@ def runs_tests(command: str) -> bool:
     """True when any part of the shell *command* runs tests, also when its exit
     code need not be the runner's (``pytest | tail``)."""
     return runner_call(command) is not None
+
+
+def runs_pester(command: str) -> bool:
+    """True when any part of the shell *command* runs Pester: also a part of the command that a shell or ``ssh`` is given."""
+    if len(command) > _COMMAND_MAX:
+        return False
+    for part in _split(_closer(command.strip()))[0]:
+        words = _WORD.findall(part)
+        given = next((text for i, w in enumerate(words) if _name(w) in _SHELLS and (text := _shell_text(_name(w), words[i + 1:]))), "")
+        if given and len(given) < len(command):
+            if runs_pester(given):
+                return True
+        elif (call := _part_call(part)) and call.runner in ("pester", "invoke-pester") and not call.asks_only:
+            return True
+    return False
 
 
 def may_run_tests(command: str) -> bool:

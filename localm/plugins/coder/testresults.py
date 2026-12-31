@@ -56,11 +56,10 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
 def judged_by(command: Union[list, tuple, str, None]) -> Optional[str]:
     """:func:`test_program`, and ``pester`` for a typed line in which Pester runs anywhere, also behind other commands, a
     shell or a pipe: its exit code says nothing about its tests, so its output is read."""
-    from .testcalls import _name, runner_call
+    from .testcalls import _name, runs_pester
     program = test_program(command)
     if program is None and command and (isinstance(command, str) or _name(str(command[0])) in ("powershell", "pwsh")):
-        call = runner_call(command if isinstance(command, str) else " ".join(map(str, command)))
-        return "pester" if call and call.runner == "pester" and not call.asks_only else None
+        return "pester" if runs_pester(command if isinstance(command, str) else " ".join(map(str, command))) else None
     return program
 
 
@@ -500,13 +499,15 @@ def read_run(command: Union[list, tuple, str], output: str, cwd: Optional[Path] 
     """:func:`read_tests` for *command*, an argument list or a typed command line
     that ended with exit code 0 in the folder *cwd*; ``unsure`` too when an option of
     make takes the meaning from its exit code."""
-    from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
+    from .testcalls import RED, _MAKES, _WORD, _name, _split, all_skipped, runs_pester, started, verdict
     typed, command = command, started(command)
     program = test_program(command) or judged_by(typed)         # typed: what a starter such as timeout runs stays seen
     if why := _only_lists(program, command, cwd):
         return NONE, why
     state, why = read_tests(program, output)
     text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    if program != "pester" and isinstance(typed, str) and runs_pester(typed) and verdict(text, "pester") == RED:
+        return FAILED, _ALLOWED                     # Pester in front of another test run
     if program is None and (_JS_NONE.search(text) and _js(text)[0] == NONE or _ALL_SKIPPED.search(text) and all_skipped(text)):
         return NONE, SKIPPED if all_skipped(text) else _js(text)[1]
     if state in (RAN, UNREAD) and "--test-name-pattern" in str(command) and (names := _NODE_PASSED.findall(text)) and all(

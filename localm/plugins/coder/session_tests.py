@@ -138,7 +138,8 @@ class TestRun:
 
     def leaves_out_below(self, path: Path) -> bool:
         """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
-        return self.runner == "bats" and path.suffix.lower() == ".bats" and not _BATS_RECURSES & set(str(self.args.get("command") or "").split())
+        return self.runner == "bats" and path.suffix.lower() == ".bats" and not any(
+            _BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
@@ -869,7 +870,7 @@ class SessionTests:
             picks = bool(_CHOOSES.fullmatch(word)) and "=" not in word
         new.part, new.picked = new.part or bool(asked), new.picked | asked
         if new.folders and not (new.files or new.part) and runner in ("bats", "pester") and self._holds_all(
-                new.folders, runner, runner == "pester" or bool(_BATS_RECURSES & set(kept))):
+                new.folders, runner, runner == "pester" or any(map(_BATS_RECURSES.fullmatch, kept))):
             new.all_tests = True
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
