@@ -87,7 +87,10 @@ _RE_WORD = re.compile(r"[a-z']+")
 # One written word with all its signs, and what makes it a name.
 _RE_NAME_PART = re.compile(r"[^\s\"()]+")
 _RE_IN_NAME = re.compile(r"_|\\|\w\.\w")
-_TOOL_LEADS = frozenset({"use", "using", "call", "with"})
+# What stands before a tool's name or a single quoted verb that is an order ("" for the start of a clause).
+_ORDER_LEADS = frozenset({"", "use", "using", "call", "with", "run", "please", "now", "then", "just"})
+# A sentence that begins right behind the full stop of the one before.
+_RE_NO_BLANK = re.compile(r"(?<=[\w)`])\.(?=[A-Z][a-z]+\s+(?:the|an?|it|its|this|that|these|those|all|every|my|our|some)\b)")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
     r"|please|pls|kindly|let'?s|go\s+ahead\s+and|go\s+and|try\s+to|be\s+sure\s+to"
@@ -438,14 +441,17 @@ def _is_prose_output(clause: str, tokens: list[re.Match], k: int) -> bool:
 
 
 def _words_in_names(clause: str) -> set[int]:
-    """Where the words begin that are part of a name in *clause*: a file, a path, an identifier with an underscore or a
-    single word in backticks. The name of a tool that writes, behind "use", "using", "call" or "with", is none."""
+    """Where the words begin that are part of a name in *clause*: a file, a path, an identifier with an underscore, a
+    called function or a single word in backticks. Verbs with slashes between them are none, and neither is a single word in
+    backticks or the name of a tool that writes behind one of ``_ORDER_LEADS``."""
     found: set[int] = set()
     before = ""
     for part in _RE_NAME_PART.finditer(clause):
         name = part.group()
-        if ((_RE_IN_NAME.search(name) or name[:1] == name[-1:] == "`" or name.count("/") > 1)
-                and not (name.strip("`.") in _PATCH_MODE_ELIGIBLE_TOOLS and before in _TOOL_LEADS)):
+        bare, called = name.strip("`."), clause.startswith("()", part.end())
+        path = name.count("/") > 1 and not all(map(_change_base, name.split("/")))
+        if ((called or path or _RE_IN_NAME.search(name) or name[:1] == name[-1:] == "`")
+                and not (before in _ORDER_LEADS and (bare in _PATCH_MODE_ELIGIBLE_TOOLS or bare.isalpha() and not called))):
             found.update(word.start() for word in _RE_WORD.finditer(clause, part.start(), part.end()))
         before = name
     return found
@@ -472,7 +478,7 @@ def asks_for_change(text: str) -> bool:
     a change request: "read a.py, then fix b.py; do not touch c.py" is one.
 
     Pure and module-level, so it can be tested directly on request strings."""
-    lowered = (text or "").lower()
+    lowered = _RE_NO_BLANK.sub(". ", text or "").lower()
     if not lowered.strip():
         return False
     for m in _RE_POLITE_VERB.finditer(lowered):
