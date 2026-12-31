@@ -147,18 +147,24 @@ def misses_nothing_telling(stored: str, new: str) -> bool:
 
 def _names(text: str, words: list[str]) -> list[str]:
     """The numbers and names among *words*, those of *text*."""
-    german, person = language(text) == "de", _told(text)[0]
+    person, spelled = _told(text)[0], [w.strip(".,;:!?()\"") for w in text.split()]
+    nouns = {noun for before, noun in zip(spelled, spelled[1:], strict=False)
+             if before.lower() in _BEFORE_A_NOUN} if language(text) == "de" else set()
     return [word for n, word in enumerate(words) if not word.isalpha() or (
-        word[0].isupper() and not (german and words[n - 1].lower() in _BEFORE_A_NOUN) if n
+        word[0].isupper() and word not in nouns if n
         else person is None and not any(word in small for small in SMALL_WORDS.values()))]
 
 
 def another_thing(stored: str, new: str) -> bool:
     """True when *new* has a number or a name that *stored* has nowhere, by its first letters,
-    or when it has none and only one of them is about a person of the user's."""
+    and does not say all that *stored* says, or when it has none and only one of them is about
+    a person of the user's."""
     def begins(words: list[str], every: bool) -> set:
         pieces = [(piece, every or word.isalpha()) for word in words for piece in re.findall(r"\d+|[^\W\d_]+", word)]
         return {_COUNTED.get(plain, plain) for piece, counts in pieces if counts or not piece.islower()
                 for plain in [piece if piece.isdigit() else without_accents(piece.lower())[:STEM_CHARS]]}
-    names = begins(_names(new, _told(new)[1]), False)
-    return not names <= begins(_words(stored), True) or not names and names_a_person(new) != names_a_person(stored)
+    asked, held = _told(new)[1], begins(_told(stored)[1], True)
+    names = begins(_names(new, asked), False)
+    if names and not names <= held:
+        return not held <= begins(asked, True)
+    return not names and names_a_person(new) != names_a_person(stored)

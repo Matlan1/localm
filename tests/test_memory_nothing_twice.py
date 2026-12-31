@@ -96,6 +96,15 @@ def test_the_same_names_and_numbers_in_other_words_are_the_same(home, stored, ne
 
 
 @pytest.mark.parametrize("stored, new", [
+    ("User lives in Linz", "User lives in Linz in Austria"), ("User has a dog", "User has a dog named Bella"),
+    ("Der Nutzer hat einen Hund", "Der Nutzer hat einen Dackel als Hund"), ("Der Nutzer spielt Cello", "Der Nutzer spielt seit 12 Jahren Cello in Bern")])
+def test_a_sentence_that_says_more_of_the_same_thing_is_the_same(home, stored, new):
+    _add(home, stored)
+    _learn(home, new, {"number": 1, "answer": "same"})
+    assert _held(home) == {new: [stored]}
+
+
+@pytest.mark.parametrize("stored, new", [
     (("User lives in Bern", "User plays chess"), "User plays chess and lives in Bern."),
     (("L'utilisateur travaille dans une librairie", "L'utilisateur d\u00e9teste les champignons."), "L'utilisateur travaille dans une librairie et d\u00e9teste les champignons"),
     (("Der Nutzer wohnt in Kiel", "Der Nutzer trinkt nur Tee"), "Der Nutzer wohnt in Kiel und trinkt nur Tee"),

@@ -82,7 +82,8 @@ class _Run:
         return self.dice.choice([json.dumps({"answer": answer, **({} if number is None else {"number": number})})] * 9 + ["Hm."])
 
     def _person(self) -> None:
-        store, act = self.store(), self.dice.choice(["delete", "edit", "both", "accept", "reject", "type"])
+        store = self.store()
+        act = self.dice.choice(["delete", "edit", "both", "type", *["accept", "reject"] * (2 if store._load_corrections() else 0)])
         records, before = store.all(), _texts(store)
         if act == "type":
             text = self.sentences(1)[0]

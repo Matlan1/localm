@@ -76,7 +76,7 @@ def test_parse_json_object_balanced_span_fallback():
     # Prose with stray braces around the object: first-{-to-last-} fails, the
     # balanced-span fallback must still find the real JSON (last span wins).
     raw = 'Note {this} is chatter. {"number": 1, "answer": "same"} ok {'
-    assert _parse_json_object(raw)["decision"] == "same"
+    assert _parse_json_object(raw)["answer"] == "same"
 
 
 def test_parse_json_object_strips_think_itself():

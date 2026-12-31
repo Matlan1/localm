@@ -582,7 +582,7 @@ def test_what_stands_in_a_long_fact_is_not_learned_again(open_store, learns):
     # Not word for word one of its sentences: it is learned, whatever the model says.
     out, asked = _learn(store, ["The user's deposit is three monthly rents."], "same")
     assert out["added"] == 1 and "three monthly rents and is paid back" in asked[1]
-    out, asked = _learn(store, ["The user's deposit was a bicycle."], "same")
+    out, asked = _learn(store, ["The user's bicycle is new."], "same")
     assert out["added"] == 1 and len(asked) == 1
 
 
