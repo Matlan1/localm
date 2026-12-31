@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import os
 import pytest
 
 from localm.inference.backends.base import UnsupportedInputError
@@ -186,6 +187,34 @@ def test_the_image_sampler_is_built_with_the_grammar(monkeypatch):
                                  grammar_triggers=["t"], sampling={"min_p": 0.2}))
     assert built["grammar"] == 'root ::= "x"' and built["min_p"] == 0.2
     assert built["grammar_lazy"] is True and built["grammar_triggers"] == ["t"]
+
+
+def test_a_grammar_line_of_the_image_loop_stays_off_the_console(monkeypatch, capfd):
+    """llama.cpp writes to fd 2 while it samples; the picture and audio loop
+    folds those lines as the text loop does."""
+    def sample(sampler, ctx, idx):
+        os.write(2, b"Grammar still awaiting trigger after token 7 (`word`)\n")
+        os.write(2, b"another native line\n")
+        return 7
+    monkeypatch.setattr(L, "_build_sampler", lambda **kw: object())
+    monkeypatch.setattr(L, "_sample_token", sample)
+    monkeypatch.setattr(L.pretokenizer_guard, "check_text", lambda *a: None)
+    monkeypatch.setattr(L.api, "llama_decode", lambda *a: 0)
+    monkeypatch.setattr(L.api, "llama_batch_free", lambda *a: None)
+    llm = _llm(monkeypatch)
+    llm._mtmd = MagicMock(marker="<image>", encode_count=0)
+    llm._mtmd.tokenize.return_value = MagicMock(n_tokens=8, chunks=[])
+    llm._tokenizer.is_eog = lambda token: False
+    monkeypatch.setattr(llm, "_fit_generation_budget", lambda n, m: m)
+    monkeypatch.setattr(llm, "_prefill_vision", lambda *a: (8, 0))
+    monkeypatch.setattr(llm, "_say_kv_ram", lambda on_status: None)
+    monkeypatch.setattr(llm, "_create_batch", lambda *a, **k: object())
+    got = list(llm._generate_image([{"role": "user", "content": "x"}], max_new_tokens=3,
+                                   temperature=0.7, top_k=40, top_p=0.9, repeat_penalty=1.0))
+    shown = capfd.readouterr().err
+    assert got == [7, 7, 7]
+    assert "another native line" in shown
+    assert "awaiting trigger after token" not in shown
 
 
 # ------------------------------------------------------------------ backends and engine

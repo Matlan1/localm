@@ -3842,9 +3842,8 @@ class LlamaCpp:
         "vision" tag on every line distinguishes it from _generate's in a shared
         debug log.
 
-        Structural note: unlike _generate's single contiguous scope, this
-        method's _ctx()/dedup_native_stderr usage is re-entered per native call
-        - see the comment at that call site before restructuring it.
+        The decode loop runs in one stderr scope (``_stderr_ctx_for_generate``),
+        so native lines are folded as for a text reply.
 
         While the model and its projector are loaded, the images and audio
         clips are decoded before the model is taken, so other replies keep
@@ -3921,17 +3920,7 @@ class LlamaCpp:
                 # text path gets in _Tokenizer.encode.
                 self._loaded_tokenizer().check(prompt)
 
-                # Stays on _quiet_stderr rather than _generate()'s
-                # dedup_native_stderr: below, _ctx() is entered once for the mtmd
-                # prefill AND AGAIN INSIDE THE PER-TOKEN LOOP (the llama_decode
-                # call further down), never hoisted to one contiguous scope the
-                # way _generate() is. dedup_native_stderr spins up a background
-                # reader thread per entry, so re-entering it per token would both
-                # reset its dedup grouping on every token (defeating it) and pay
-                # real thread-creation cost per token, which is the anti-pattern
-                # dedup_native_stderr's own docstring warns against. Widening this
-                # path needs the same per-call-not-per-token restructuring
-                # _generate() has.
+                # The prefill's native output is kept off the console whole.
                 _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
                 with self._gen_lock:
                     if self._stop.is_set() or self._ctx_ptr is None:
@@ -4016,47 +4005,48 @@ class LlamaCpp:
                 # nothing" instead, which used to make a vision reply end
                 # silently with zero tokens whenever max_tokens was set to
                 # unlimited.
-                while max_new_tokens <= 0 or tokens_generated < max_new_tokens:
-                    with self._gen_lock:
-                        if self._stop.is_set() or self._ctx_ptr is None:
-                            self.last_finish_reason = "error"
+                # One stderr scope for the whole loop, as in _generate().
+                with _stderr_ctx_for_generate(self._verbose)():
+                    while max_new_tokens <= 0 or tokens_generated < max_new_tokens:
+                        with self._gen_lock:
+                            if self._stop.is_set() or self._ctx_ptr is None:
+                                self.last_finish_reason = "error"
+                                break
+                            # No explicit accept: llama_sampler_sample() accepts
+                            # internally (see the note in _generate).
+                            token = _sample_token(sampler, self._ctx_ptr, -1)
+                            eog = self._tokenizer.is_eog(token)
+                            emit = (token if scorer is None or eog
+                                    else scorer.score(self._ctx_ptr, -1, token))
+                        if eog:
                             break
-                        # No explicit accept: llama_sampler_sample() accepts
-                        # internally (see the note in _generate).
-                        token = _sample_token(sampler, self._ctx_ptr, -1)
-                        eog = self._tokenizer.is_eog(token)
-                        emit = (token if scorer is None or eog
-                                else scorer.score(self._ctx_ptr, -1, token))
-                    if eog:
-                        break
-                    yield emit
-                    with self._gen_lock:
-                        if self._stop.is_set() or self._ctx_ptr is None:
-                            self.last_finish_reason = "error"
-                            break
-                        batch = self._create_batch([token], pos, logits_at_last_only=True)
-                        with _ctx():
+                        yield emit
+                        with self._gen_lock:
+                            if self._stop.is_set() or self._ctx_ptr is None:
+                                self.last_finish_reason = "error"
+                                break
+                            batch = self._create_batch([token], pos, logits_at_last_only=True)
                             ret = api.llama_decode(self._ctx_ptr, batch)
-                        if ret != 0:
-                            self.last_finish_reason = "length"
-                            self._vision_kv = None
+                            if ret != 0:
+                                self.last_finish_reason = "length"
+                                self._vision_kv = None
+                                api.llama_batch_free(batch)
+                                break
                             api.llama_batch_free(batch)
+                            pos += 1
+                            tokens_generated += 1
+                        # Coarse heartbeat - DEBUG not INFO, see _DECODE_PROGRESS_INTERVAL.
+                        if (tokens_generated
+                                and tokens_generated % _DECODE_PROGRESS_INTERVAL == 0):
+                            logger.debug(
+                                "gguf generate (vision): decode progress, %d "
+                                "token(s) in %.2fs",
+                                tokens_generated, time.monotonic() - _decode_t0)
+                        if max_new_tokens > 0 and tokens_generated >= max_new_tokens:
+                            self.last_finish_reason = "length"
+                            self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
+                                                 budget_cut)
                             break
-                        api.llama_batch_free(batch)
-                        pos += 1
-                        tokens_generated += 1
-                    # Coarse heartbeat - DEBUG not INFO, see _DECODE_PROGRESS_INTERVAL.
-                    if (tokens_generated
-                            and tokens_generated % _DECODE_PROGRESS_INTERVAL == 0):
-                        logger.debug(
-                            "gguf generate (vision): decode progress, %d "
-                            "token(s) in %.2fs",
-                            tokens_generated, time.monotonic() - _decode_t0)
-                    if max_new_tokens > 0 and tokens_generated >= max_new_tokens:
-                        self.last_finish_reason = "length"
-                        self._say_budget_cut(on_status, tokens_generated, max_new_tokens,
-                                             budget_cut)
-                        break
                 logger.info(
                     "gguf generate (vision): complete, %d token(s) in %.2fs, "
                     "finish_reason=%s", tokens_generated,
