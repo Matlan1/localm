@@ -1167,6 +1167,7 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         line = _perf_line(engine.count_tokens(full), t0, first_at, end)
         if line:
             console.print(f"[dim]{line}[/dim]")
+        _say_repeated(engine)
         unused = unused_line(reported(engine, before, given))
         if unused:
             console.print(f"[dim]({escape(unused)})[/dim]")
@@ -1176,6 +1177,18 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         if said:
             console.print(f"[dim]({escape(said)})[/dim]")
     return full
+
+
+def _repeated(engine) -> bool:
+    """True when the last reply of *engine* was ended because it only repeated itself."""
+    return getattr(engine, "last_repeating", False) is True
+
+
+def _say_repeated(engine) -> None:
+    """Print the line under a reply that was ended because it only repeated itself."""
+    if _repeated(engine):
+        from localm.inference.protocol import REPEATED_NOTE
+        console.print(f"[dim]({REPEATED_NOTE})[/dim]")
 
 
 def _answered_by(router, engine) -> str:
@@ -1373,6 +1386,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
             line = _perf_line(engine.count_tokens(response), t0, first_at, end)
             if line:
                 console.print(f"[dim]{line}[/dim]")
+            _say_repeated(engine)
             note = router.note(engine)
             if note:
                 console.print(f"[dim]({escape(note)})[/dim]")
@@ -1393,8 +1407,10 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
             # INTERNAL consumer of model output must run before storing").
             # transcript.exchange is exempt - it splits `response` itself and
             # keeps the reasoning in a collapsed block.
-            from ..textnorm import strip_think
+            from ..textnorm import first_round, strip_think
             visible = strip_think(response)
+            if not interrupted and _repeated(engine):
+                visible = first_round(visible)
             if interrupted:
                 visible = f"{visible}{_INTERRUPTED_MARK}"
                 response = f"{response}{_INTERRUPTED_MARK}"

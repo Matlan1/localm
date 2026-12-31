@@ -55,6 +55,15 @@ The list **Thinking** under the message box decides for this chat whether the mo
 **Settings > Model**. If a reply did not go as chosen, a line under it says so. While nothing
 changes it comes only once: again after another choice, another model, or a reply that did go as chosen.
 
+A small model can get stuck and write the same text again and again. LocaLM ends such a reply, and a line under it says so:
+
+- While the model thinks, once the text stands there five times and fills 1,000 characters or more.
+- In the answer, once its last 20,000 characters are one text over and over. A reply that reaches **Max tokens per reply** first
+  (4,096 as delivered) ends there as always.
+
+If the model was thinking, the button **Answer without thinking** asks once more without it. The first reply stays beside the
+new one.
+
 The search box above the chat list finds chats by title and text. Point at a chat to pin it or move it to a folder.
 
 ### Attach pictures, sound and documents

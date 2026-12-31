@@ -320,6 +320,7 @@ def run_job(job: Job, *, engine=None) -> dict:
     owned_engine = None
     routing_notes: list[str] = []
     search_notes: list[dict] = []
+    repeats: list[str] = []
     live = None
     finished = None
     status = "error"
@@ -365,7 +366,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         # A stop that arrived while the model loaded ends the run here.
         _raise_if_revoked()
         if job.task_kind == "chat":
-            output = _run_chat(job, engine=eng, search_notes=search_notes)
+            output = _run_chat(job, engine=eng, search_notes=search_notes, repeats=repeats)
         elif job.task_kind == "coder":
             output = _run_coder(job, engine=engine)
         elif job.task_kind == "memory":
@@ -386,6 +387,8 @@ def run_job(job: Job, *, engine=None) -> dict:
         if search_notes:
             record["web_search"] = " ".join(n["text"] for n in search_notes)
             record["web_notices"] = search_notes
+        if repeats:
+            record["repeated"] = repeats[-1]
         if job.task_kind == "chat":
             from localm.plugins.builtin.jobs.webtool import web_enabled
             if web_enabled() and not _may_use_web(job):
@@ -513,7 +516,8 @@ def _uses_web(job: Job) -> bool:
     return web_enabled() and _may_use_web(job)
 
 
-def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> str:
+def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None,
+              repeats: Optional[list] = None) -> str:
     """Run the prompt through the inference engine and return the reply text.
 
     Scheduled chat jobs get the same web-search tool the interactive chat has; the
@@ -521,7 +525,7 @@ def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> 
     leaves no session trace of its own (no audit or transcript writes here), so it
     is privacy-safe regardless of mode; the explicit result is saved by the store
     like any other generated artifact. *search_notes* receives who answered the
-    run's web searches."""
+    run's web searches, *repeats* what came of a reply that only repeated itself."""
     eng = engine
     if eng is None:
         raise JobError(_NO_MODEL)
@@ -533,6 +537,7 @@ def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> 
     with driving_engine(eng):
         return webtool.run_chat_with_web(
             eng, job.prompt, check=_raise_if_revoked, notes=search_notes, allowed=_may_use_web(job),
+            repeats=repeats,
             stop_requested=None if live is None else live.stop_event.is_set)
 
 

@@ -10,7 +10,7 @@ from typing import Optional
 from .. import server as _srv
 from ..server import (EngineCache, ModelEvictedError, ModelLoadSkipped, _quiet_stdout,
                       _text_result)
-from localm.inference.protocol import CUT_SHORT_NOTE, status_code_of
+from localm.inference.protocol import CUT_SHORT_NOTE, REPEATED_NOTE, status_code_of
 from ._common import MODEL_PARAM
 
 # Largest image file the chat tool reads from disk.
@@ -216,6 +216,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
             with engines.serving(engine):
                 for piece in engine.chat_stream(messages, on_status=_on_status, **gen):
                     pieces.append(piece)
+                if getattr(engine, "last_repeating", False) is True:
+                    cut[:0] = [f"({REPEATED_NOTE})"]
             return "".join(pieces), cut[:1]
 
         (text, notes), decision = answer_with(engines, decision, _run)

@@ -449,6 +449,12 @@ class TestFailures:
         assert r.status_code == 502 and "cut off at 37 tokens" in detail
         assert str(audio_model.REPLY_TOKEN_CEILING) not in detail
 
+    def test_a_transcript_that_only_repeats_itself_is_not_called_too_long(self, client, state):
+        state.engine = _Engine(finish="length")
+        state.engine.last_repeating = True
+        detail = _post(client).json()["detail"]
+        assert "again and again" in detail and "shorter clip" not in detail
+
     def test_the_cut_off_message_names_the_requested_budget_when_tokens_cannot_be_counted(
             self, client, state):
         state.engine = _Engine(finish="length", capacity=4096, tokens=96)

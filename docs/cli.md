@@ -146,6 +146,7 @@ The model can also be a path to a `.gguf` file or a Hugging Face model folder.
 - If your model cannot read a picture or recording, another installed model may answer that message. A line then says which one.
   `--pin-model` prevents this. The setting `model_autoswitch` changes when it happens.
 - The background server keeps the `--mode` you gave.
+- A reply that only repeats itself is ended, and a line under it says so. See [the chat page](gui.md#chat).
 - The names for `--sampler` are `dry`, `xtc`, `min_p`, `dynatemp`, `typical`, `top_n_sigma`, `mirostat` and `adaptive`. Type
   `/sampler` in the chat to see what each one does.
 

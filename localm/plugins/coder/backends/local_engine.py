@@ -55,6 +55,12 @@ def _engine_grammar_dropped(engine) -> bool:
     return getattr(engine, "last_grammar_dropped", False) is True
 
 
+def engine_repeating(engine) -> bool:
+    """True when *engine*'s most recent generation on this thread was ended because it
+    only repeated itself (``Engine.last_repeating``)."""
+    return getattr(engine, "last_repeating", False) is True
+
+
 def _exit_marker(gen: dict):
     """The think-split exit marker for these engine kwargs (see
     ``gbnf.think_exit_marker``): a call the lazy tool grammar forced inside an
@@ -69,6 +75,7 @@ class LocalEngineBackend(BaseLLMBackend):
     first chat() loads them."""
 
     clamps_reply_limit = True
+    is_localm = True
 
     def __init__(self, model_path: str, *, device: str = "cpu",
                  n_gpu_layers: int = 0, display_name=None) -> None:
@@ -167,11 +174,12 @@ class LocalEngineBackend(BaseLLMBackend):
         self._ensure_loaded()
         self._last_reasoning = ""
         self.last_finish_reason = ""
-        self.last_grammar_dropped = False
+        self.last_grammar_dropped = self.last_repeating = False
         gen = self._gen(kwargs)
         text = "".join(self._engine.chat_stream(messages, **gen))
         self.last_finish_reason = _engine_finish(self._engine)
         self.last_grammar_dropped = _engine_grammar_dropped(self._engine)
+        self.last_repeating = engine_repeating(self._engine)
         answer, reasoning = split_think(text, exit_marker=_exit_marker(gen))
         self._last_reasoning = reasoning
         return answer
@@ -185,7 +193,7 @@ class LocalEngineBackend(BaseLLMBackend):
         self._ensure_loaded()
         self._last_reasoning = ""
         self.last_finish_reason = ""
-        self.last_grammar_dropped = False
+        self.last_grammar_dropped = self.last_repeating = False
         gen = self._gen(kwargs)
         if on_status is not None:
             gen["on_status"] = engine_status_relay(on_status)
@@ -206,6 +214,7 @@ class LocalEngineBackend(BaseLLMBackend):
                     yield content
             self.last_finish_reason = _engine_finish(self._engine)
             self.last_grammar_dropped = _engine_grammar_dropped(self._engine)
+            self.last_repeating = engine_repeating(self._engine)
             content, reasoning = splitter.flush()
             _route(reasoning)
             if content:

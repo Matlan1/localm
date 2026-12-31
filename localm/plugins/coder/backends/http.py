@@ -791,6 +791,7 @@ class HTTPBackend(BaseLLMBackend):
         _last_reasoning: str
         last_finish_reason: str
         last_grammar_dropped: bool
+        last_repeating: bool
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
@@ -798,6 +799,12 @@ class HTTPBackend(BaseLLMBackend):
         _last_reasoning = _PerThread("")
         last_finish_reason = _PerThread("")
         last_grammar_dropped = _PerThread(False)
+        last_repeating = _PerThread(False)
+
+    @property
+    def is_localm(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Whether the server is a localm that is spoken to in the OpenAI form."""
+        return self._is_local_server and not self.anthropic
 
     def __init__(
         self,
@@ -2078,7 +2085,7 @@ class HTTPBackend(BaseLLMBackend):
         self._last_usage = {}
         self._last_reasoning = ""
         self.last_finish_reason = ""
-        self.last_grammar_dropped = False
+        self.last_grammar_dropped = self.last_repeating = False
         self.last_reply_compacted = False
         if self.record_api is not None:
             kwargs.pop("on_status", None)
@@ -2096,7 +2103,7 @@ class HTTPBackend(BaseLLMBackend):
         self._note_routing(getattr(resp, "headers", None))
         self.last_reply_compacted = (
             _header(getattr(resp, "headers", None), "X-Localm-Context-Compacted") == "1")
-        from localm.inference.protocol import grammar_dropped_in
+        from localm.inference.protocol import grammar_dropped_in, repeating_in
         from localm.jsonreply import response_json
         data = response_json(resp)
         if self.anthropic:
@@ -2109,6 +2116,7 @@ class HTTPBackend(BaseLLMBackend):
         finish = data["choices"][0].get("finish_reason")
         self.last_finish_reason = finish if isinstance(finish, str) else ""
         self.last_grammar_dropped = grammar_dropped_in(data)
+        self.last_repeating = repeating_in(data)
         message = data["choices"][0]["message"]
         text    = message.get("content") or ""
         # The server splits a thinking model's reasoning into its own
@@ -2138,6 +2146,7 @@ class HTTPBackend(BaseLLMBackend):
         it finished preparing delivers its routing header in a
         ``localm_headers`` chunk and a refusal as ``localm_error``, raised as
         ``CoderServerError`` with the same message an HTTP error would carry."""
+        self.last_repeating = False
         if self.record_api is not None:
             self._last_usage, self._last_reasoning, self.last_finish_reason = {}, "", ""
             self.last_reply_compacted = False
@@ -2150,7 +2159,7 @@ class HTTPBackend(BaseLLMBackend):
             return
         import json as _json
 
-        from localm.inference.protocol import grammar_dropped_in
+        from localm.inference.protocol import grammar_dropped_in, repeating_in
         self._last_usage = {}
         self._last_reasoning = ""
         self.last_finish_reason = ""
@@ -2222,6 +2231,8 @@ class HTTPBackend(BaseLLMBackend):
                     self.last_finish_reason = finish
                 if grammar_dropped_in(chunk):
                     self.last_grammar_dropped = True
+                if repeating_in(chunk):
+                    self.last_repeating = True
                 delta = choice.get("delta")
                 parts += bool(chunk.get("choices"))
                 # A server that does not stream sends the whole message at once.

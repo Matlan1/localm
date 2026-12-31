@@ -28,6 +28,7 @@ for (const [name, end, tests, expected] of [
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
   ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],
   ["a question without an answer", "not finished", { answer: "empty" }, "warning | Task ended, there is no final answer"],
+  ["a reply that only repeated itself", "not finished", { repeating: true }, "warning | Task ended, the model only repeated itself"],
   ["green, the text cut off", "finished", { passed: true, answer: "held" }, "warning | Task finished, tests pass, the answer broke off"],
   ["red, the text cut off", "tests fail", { red: [red(["test_add"])], answer: "error" }, "close | Tests fail: test_add, the answer broke off"],
   ["program missing", "finished", { why: why("missing", ["pytest"]) },

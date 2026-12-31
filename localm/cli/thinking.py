@@ -4,15 +4,12 @@ the line under a reply that did not go as chosen."""
 
 from __future__ import annotations
 
-import re
 from typing import Optional
+
+from localm.textnorm import has_thinking
 
 CHOICES = ("on", "off", "auto")
 _WORDS = {"on": "on", "off": "off", "auto": "as the model does by itself"}
-# A reasoning block at the start of a reply in marks that scrub_text leaves as they are.
-_OTHER_THINKING = re.compile(r"\s*(?:\[THINK\].*\[/THINK\]|<\|START_THINKING\|>.*<\|END_THINKING\|>"
-                             r"|\u25c1think\u25b7.*\u25c1/think\u25b7)", re.IGNORECASE | re.DOTALL)
-_OTHER_OPENING = re.compile(r"\s*(?:\[THINK\]|<\|START_THINKING\|>|\u25c1think\u25b7)", re.IGNORECASE)
 
 
 def saved() -> str:
@@ -38,16 +35,6 @@ def listing(chosen: Optional[str]) -> str:
     """The answer of ``/thinking`` alone: what holds in this chat. *chosen* is the
     chat's own choice, or None."""
     return f"thinking: {_WORDS[chosen]}" if chosen else f"thinking: as in Settings ({_WORDS[saved()]})"
-
-
-def has_thinking(text: str) -> Optional[bool]:
-    """Whether the raw reply *text* has a reasoning block in it. None when it starts with
-    an opening mark that never ends."""
-    from localm.textnorm import lone_think_end, scrub_text, split_think
-    answer, reasoning = split_think(scrub_text(text))
-    if reasoning.strip() or lone_think_end(answer) or _OTHER_THINKING.match(text):
-        return True
-    return None if _OTHER_OPENING.match(text) else False
 
 
 def note(told: dict, asked: Optional[str], reply: str, model: str, *,

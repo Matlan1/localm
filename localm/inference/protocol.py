@@ -561,6 +561,10 @@ WINDOW_SHORT_STATUS = ("The context window could not grow: it holds {have} token
 CUT_SHORT_NOTE = ("(This answer was cut short: there was not enough free memory for a "
                   "larger context window.)")
 
+# Follows a reply that was ended because it only repeated itself, in the terminal and where
+# the client gets the answer as plain text only.
+REPEATED_NOTE = "stopped - the same text came again and again"
+
 
 def load_degraded_status(model: str, offloaded, total,
                          read_gb: Optional[float] = None,
@@ -836,6 +840,25 @@ def grammar_dropped_in(body: Any) -> bool:
     """True when the response object or chunk *body* says its reply was
     generated without its grammar (:data:`GRAMMAR_FIELD`)."""
     return isinstance(body, dict) and body.get(GRAMMAR_FIELD) == GRAMMAR_DROPPED
+
+
+# On the last chunk or the body of a reply that was ended because it only repeated itself:
+# how many characters of its answer stand before the second round.
+REPEATING_FIELD = "localm_repeating"
+
+
+def repeating_field(answer: Optional[str]) -> dict[str, int]:
+    """The field for a reply with *answer* that only repeated itself, ``{}`` for None."""
+    if answer is None:
+        return {}
+    from localm.textnorm import first_round
+    return {REPEATING_FIELD: len(first_round(answer))}
+
+
+def repeating_in(body: Any) -> bool:
+    """True when the response object or chunk *body* says its reply was ended because it
+    only repeated itself (:data:`REPEATING_FIELD`)."""
+    return isinstance(body, dict) and isinstance(body.get(REPEATING_FIELD), int)
 
 
 def is_user_written(message: dict) -> bool:

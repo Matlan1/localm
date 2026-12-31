@@ -171,6 +171,10 @@ async def transcribe(request: Request, model: str, data: bytes, label: str, *,
                 502, "Transcription failed: "
                      f"{_hs.path_formatter(request)(scrub_paths(str(e)))}") from e
         finish = (timing.get("outcome") or {}).get("finish_reason")
+        if finish == "length" and (timing.get("outcome") or {}).get("repeating"):
+            raise HTTPException(
+                502, f"'{engine.display_name}' wrote the same text again and again, so it was "
+                     "stopped and there is no whole transcript.")
         if finish == "length":
             generated = await loop.run_in_executor(None, _generated_tokens, engine, text, budget)
             raise HTTPException(

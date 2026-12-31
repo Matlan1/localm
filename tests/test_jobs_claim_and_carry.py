@@ -262,7 +262,7 @@ def test_runner_skips_a_job_whose_creator_key_is_gone(home):
     called = []
     orig = runner._run_chat
     runner._run_chat = (
-        lambda j, engine=None, search_notes=None: called.append(j) or "ran")
+        lambda j, engine=None, search_notes=None, repeats=None: called.append(j) or "ran")
     try:
         assert runner.run_job(job, engine=object())["status"] == "ok"
         auth.revoke_key(key.get("id") or key["name"]) if hasattr(

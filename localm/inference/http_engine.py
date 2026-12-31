@@ -26,7 +26,7 @@ from typing import Callable, Iterator, Optional
 from localm import typedtext
 from localm.inference.backends.base import (ContextCapacityExceededError,
                                             UnsupportedInputError, stall_limits_apply)
-from localm.inference.protocol import StatusText
+from localm.inference.protocol import StatusText, repeating_in
 
 _CHAT_TIMEOUT_S = 300
 
@@ -89,6 +89,8 @@ class HttpEngine:
         # The capability-routing object of the most recent request's refusal.
         self.refusal_routing: Optional[dict] = None
         self.sampler_report: Optional[dict] = None
+        # True when the server ended the most recent reply because it only repeated itself.
+        self.last_repeating = False
 
     # --- lifecycle (no-ops: the server owns the model) ---------------------- #
     @property
@@ -202,7 +204,8 @@ class HttpEngine:
         ``sampler_report``, None when it reported nothing. *sampler_options* is sent
         as it is (``protocol.SamplerOptions``). ``thinking_in_force`` is then "on", "off"
         or "auto", what the server says held for the reply, or None when it says nothing;
-        ``last_finish_reason`` is why the reply ended, "stop" when the server did not say.
+        ``last_finish_reason`` is why the reply ended, "stop" when the server did not say,
+        and ``last_repeating`` True when it ended because it only repeated itself.
 
         Raises :class:`UnsupportedInputError` when the server refuses image input on
         a text-only model (so the REPL shows the same vision guidance as in-process),
@@ -244,6 +247,7 @@ class HttpEngine:
         self.sampler_report = None
         self.thinking_in_force: Optional[str] = None
         self.last_finish_reason = "stop"
+        self.last_repeating = False
 
         try:
             headers = self._headers()
@@ -317,6 +321,7 @@ class HttpEngine:
                     raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
                 raise RuntimeError(f"server error (HTTP {code}): {detail}")
             self.last_finish_reason = (choices[0] or {}).get("finish_reason") or self.last_finish_reason
+            self.last_repeating = self.last_repeating or repeating_in(chunk)
             if (choices[0] or {}).get("finish_reason") == "error":
                 raise RuntimeError(
                     f"server error: {last_piece.strip() or 'generation failed'}")

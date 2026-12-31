@@ -46,8 +46,8 @@ def background_complete(engine, prompt: str, *, yield_to_foreground: bool = Fals
     chats, and at most *max_tokens* tokens. With
     *yield_to_foreground*, raises :class:`BackgroundYield` before starting, or
     between two tokens, once a request is waiting for the model; the generation is
-    cancelled and the model is free for that request. A reply cut at *max_tokens*
-    is logged as a warning and returned as it stands. Once *stop_requested*
+    cancelled and the model is free for that request. A reply cut at *max_tokens*, or
+    ended because it only repeated itself, is logged as a warning and returned as it stands. Once *stop_requested*
     (a function returning a bool) returns True, the generation is cancelled and
     what was written is returned.
     """
@@ -73,6 +73,9 @@ def background_complete(engine, prompt: str, *, yield_to_foreground: bool = Fals
                 close()
     if getattr(engine, "last_finish_reason", "stop") == "length":
         from localm.debuglog import logger
-        logger.warning("background model call hit its %d-token limit; the reply is "
-                       "cut short", max_tokens)
+        if getattr(engine, "last_repeating", False) is True:
+            logger.warning("background model call only repeated itself; it was ended")
+        else:
+            logger.warning("background model call hit its %d-token limit; the reply is "
+                           "cut short", max_tokens)
     return "".join(parts)

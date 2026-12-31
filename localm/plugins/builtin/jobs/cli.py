@@ -33,6 +33,12 @@ import click
 
 #: Said beside the result of a chat job whose key may not use the web.
 NO_WEB_RIGHT = "answered without the web: the key of this job may not use it"
+#: Said beside the result of a chat job whose reply only repeated itself.
+REPEATED = {
+    "quiet": "the first answer only repeated itself and was stopped; this one was made without thinking",
+    "again": "the first answer only repeated itself and was stopped; this is the second",
+    "ended": "stopped - the same text came again and again",
+}
 
 
 def _safe_echo(message: object = "", **kwargs) -> None:
@@ -554,14 +560,16 @@ def job_run(job_id):
 
 
 def _echo_routing(result: dict) -> None:
-    """Print a run's model-routing note and who answered its web searches to
-    stderr, when it has them."""
+    """Print a run's model-routing note, who answered its web searches and what came of a
+    reply that only repeated itself to stderr, when it has them."""
     if result.get("routing"):
         _safe_echo(f"(model routing: {result['routing']})", err=True)
     if result.get("web_search"):
         _safe_echo(f"(web search: {result['web_search']})", err=True)
     if result.get("no_web"):
         _safe_echo(f"({NO_WEB_RIGHT})", err=True)
+    if result.get("repeated") in REPEATED:
+        _safe_echo(f"({REPEATED[result['repeated']]})", err=True)
 
 
 @main.command("results")
@@ -600,6 +608,8 @@ def job_results(job_id, limit, offset):
             _safe_echo(f"    (web search: {r['web_search']})")
         if r.get("no_web"):
             _safe_echo(f"    ({NO_WEB_RIGHT})")
+        if r.get("repeated") in REPEATED:
+            _safe_echo(f"    ({REPEATED[r['repeated']]})")
         click.echo()
 
 
