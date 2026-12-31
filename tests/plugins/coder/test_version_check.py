@@ -375,3 +375,29 @@ def test_a_macro_of_the_compile_command_that_names_a_share_stops_the_check(tmp_p
     note = versioncheck.version_note("cpp", tmp_path / "a.cpp", "#include H\n", ctx)
 
     assert not calls and "(\\\\localhost\\no-such-share)" in note, note
+
+
+@pytest.mark.parametrize("source", [
+    '#define H "near.h"\n#include H\n',
+    "#define H <far.h>\n#include H\n",
+    '#define H "near.h"\n#include/**/H\n',
+    '#include "names.h"\n#include NEAR\n',
+    "#define S(x) <x>\n#include S(\\\\host\\share\\x.h)\n",
+    "#define S(x) <x>\n#define P \\\\host\\share\\x.h\n#include S(P)\n",
+    "#define S(x) #x\n#include S(near.h)\n",
+])
+def test_an_include_that_a_macro_names_is_followed_to_another_computer(tmp_path, source):
+    (tmp_path / "near.h").write_text('#include "//host/share/x.h"\n', encoding="utf-8")
+    (tmp_path / "names.h").write_text('#define NEAR "near.h"\n', encoding="utf-8")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc" / "far.h").write_text('#include <\\\\host\\share\\x.h>\n', encoding="utf-8")
+
+    assert versioncheck._shares_reached([source], tmp_path, [tmp_path / "inc"], tmp_path, True)
+
+
+def test_strings_of_macros_beside_a_macro_include_do_not_stop_the_check(tmp_path):
+    (tmp_path / "near.h").write_text('#define SEP "\\\\"\n#define SLASHES "//"\n#define TEXT "a b?*"\n', encoding="utf-8")
+    source = ('#define H "near.h"\n#include H\n#define PATH "C:\\\\dir\\\\x"\n'
+              '#define ASK "\\\\\\\\host\\\\share is typed like this"\n#define CONFIG_H <cfg/absent.h>\n#include CONFIG_H\n')
+
+    assert versioncheck._shares_reached([source], tmp_path, [], tmp_path, True) == set()

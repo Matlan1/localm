@@ -378,6 +378,11 @@ _HAS_FILE = re.compile(r"__has_(?:include(?:_next)?|embed)\s*\(\s*(.*)")
 _FILE_NAME = re.compile(r'"([^"]*+)"|<([^<>]*+)>')
 # Two slashes, a host and a share, quoted or in angle brackets.
 _NAMES_SHARE = re.compile(r'["<][ \t]*([\\/]{2}[^\\/\s"<>]+[\\/][^\\/\s"<>]*)')
+# Two backslashes, a host and a share with no quote before them, as a macro's argument or
+# value can hold them; looked for outside string and character literals (_LITERAL).
+_BARE_SHARE = re.compile(r'(?<![\\/])\\\\[^\\/\s"<>(),#]+[\\/][^\\/\s"<>(),]*')
+_LITERAL = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""")
+_INCLUDE_WORDS = ("include", "include_next", "import", "embed")
 
 
 def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
@@ -412,10 +417,13 @@ def _code_lines(text: str, cpp: bool) -> Optional[list[str]]:
     return [*done, line]
 
 
-def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str]]]:
-    """``(files, shares)``: the files *text* has a compiler open or look for and the network
-    shares its directives name, as ``\\\\server\\share``; None when they cannot be told from the
-    text. A file that a macro names is not among them."""
+def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str], set[str], bool]]:
+    """``(files, shares, macro_files, by_macro)``: the files *text* has a compiler open or
+    look for, the network shares its directives name, as ``\\\\server\\share``, the file
+    names a macro could give an include (those quoted or in angle brackets in a
+    ``#define``, and the arguments of a macro that an include calls), and whether an
+    include in *text* is named by a macro. None when the files cannot be told from the
+    text."""
     lines = _code_lines(text, cpp)
     if lines is None:
         return None
@@ -423,14 +431,23 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str]]]:
         return None
     names: list[str] = []
     shares: set[str] = set()
+    macro_files: set[str] = set()
+    by_macro = False
     for line in lines:
         directive = _DIRECTIVE.match(line)
         if directive is None:
             continue
         word, rest = directive.group(1), directive.group(2).strip()
         here = {share_of(named) for named in _NAMES_SHARE.findall(rest)}
+        if word == "define" or word in _INCLUDE_WORDS:
+            here |= {share_of(named) for named in _BARE_SHARE.findall(_LITERAL.sub(" ", rest))}
         shares |= here
-        asked = [rest] if word in ("include", "include_next", "import", "embed") else _HAS_FILE.findall(rest)
+        if word == "define":
+            macro_files.update(quoted or angled for quoted, angled in _FILE_NAME.findall(rest))
+        if word in _INCLUDE_WORDS and rest and not _FILE_NAME.match(rest):
+            by_macro = True
+            macro_files.update(one.strip() for one in re.findall(r"\(([^()\"<>]+)\)", rest))
+        asked = [rest] if word in _INCLUDE_WORDS else _HAS_FILE.findall(rest)
         if word == "pragma" and "dependency" in rest:
             asked = [rest.split("dependency", 1)[1].strip()]
         for one in asked:
@@ -441,7 +458,8 @@ def _included(text: str, cpp: bool) -> Optional[tuple[list[str], set[str]]]:
             if re.match(r"[ \t]*[\\/]{2}", named) and not here:
                 return None
             names.append(named)
-    return names, shares
+    # A name that starts with two slashes is a share's or a string that is no file name.
+    return names, shares, {one for one in macro_files if one and not re.match(r"[ \t]*[\\/]{2}", one)}, by_macro
 
 
 def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: Path, cpp: bool,
@@ -453,33 +471,41 @@ def _shares_reached(texts: list[str], folder: Path, includes: list[Path], root: 
     pending = [(text, folder) for text in texts]
     seen: set[str] = set()
     found: set[str] = set()
+    macro_files: set[str] = set()
+    by_macro: set[Path] = set()         # folders of the files with an include a macro names
     while pending:
         source, here = pending.pop()
         said = _included(source, cpp)
         if said is None:
             return None
-        names, shares = said
+        names, shares, more, macro = said
         found |= shares
-        for name in names:
-            for base in (here, *includes):
-                target = os.path.join(base, name)
-                if target in seen:
-                    continue
-                seen.add(target)
-                real, away = follow_links(target, str(root), allowed)
-                if real is None:
-                    far = share_of(away or "")
-                    if not far:
-                        return None
+        macro_files |= more
+        if macro:
+            by_macro.add(here)
+        targets = [(os.path.join(base, name), True) for name in names for base in (here, *includes)]
+        if not pending and by_macro:
+            # What a macro may name is looked for from every file that includes by one.
+            targets += [(os.path.join(base, name), False) for name in macro_files for base in (*by_macro, *includes)]
+        for target, included in targets:
+            if target in seen:
+                continue
+            seen.add(target)
+            real, away = follow_links(target, str(root), allowed)
+            if real is None:
+                far = share_of(away or "")
+                if far:
                     found.add(far)
-                    continue
-                try:
-                    if os.path.isfile(real):
-                        pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
-                                        Path(real).parent))
-                except OSError as e:
-                    # The compiler cannot read it either.
-                    logger.debug("version check: %s is not readable (%s)", real, e)
+                elif included:
+                    return None
+                continue
+            try:
+                if os.path.isfile(real):
+                    pending.append((Path(real).read_text(encoding="utf-8-sig", errors="replace"),
+                                    Path(real).parent))
+            except (OSError, ValueError) as e:
+                # The compiler cannot read it either.
+                logger.debug("version check: %s is not readable (%s)", real, e)
     return {share for share in found if share.lower() not in allowed}
 
 
