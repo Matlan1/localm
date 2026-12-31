@@ -281,14 +281,19 @@ def test_only_the_whole_name_counts(text, ending, name, lines):
 
 
 @pytest.mark.parametrize("text, ending, name, lines", [
-    ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]), ("get-total\nGet-Totals\n", ".ps1", "Get-Total", [1]),
-    ("GET-TOTAL\n", ".psm1", "Get-Total", [1]),
+    ("SELECT TOTAL(1);\nselect subtotal(1);\n", ".sql", "total", [1]),
     ("say \u201ctotal\u201d\n\u2192total()\n\u8c03\u7528total\u51fd\u6570\ntotal\uc744\n\u00dctotal\ntotalit\u00e4t\ntotal\u0301\n", ".txt", "total", [1, 2, 3, 4]),
     ("B\u1ea3ng\nHi\u1ec3ng\n\u10d0ng\n\u0e01ng\n\u30abng\nng\n", ".txt", "ng", [4, 5, 6]),
     ("\u8c03\u7528\u5408\u8ba1\n\u5408\u8ba1\n", ".md", "\u5408\u8ba1", [1, 2])])
 def test_only_the_whole_name_counts_in_a_file_read_as_text(text, ending, name, lines):
     found, code = uses.find(text.encode("utf-8"), ending, name, lambda: False, 5)
     assert not code and [use.line for use in found] == lines
+
+
+@pytest.mark.parametrize("text, ending", [("get-total\nGet-Totals\n", ".ps1"), ("GET-TOTAL\n", ".psm1")])
+def test_a_powershell_name_counts_in_capital_and_small_letters(text, ending):
+    found, code = uses.find(text.encode("utf-8"), ending, "Get-Total", lambda: False, 5)
+    assert code and [(use.line, use.kind) for use in found] == [(1, "called")]
 
 
 def test_places_that_do_not_count_never_hide_that_there_are_too_many(monkeypatch):
