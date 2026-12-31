@@ -12,8 +12,9 @@ from typing import Callable, Optional
 from ..debuglog import logger
 from . import gguf_repack
 
-# Registry keys that describe one file's contents or origin, not carried to a copy.
-_FILE_KEYS = ("sha256", "integrity", "integrity_ack", "copy_of", "mmproj")
+# Registry keys that describe one file's contents, origin or adapter attachment, not
+# carried to a copy.
+_FILE_KEYS = ("sha256", "integrity", "integrity_ack", "copy_of", "mmproj", "base", "scale")
 # Read from the chat template, which a sanitized copy can replace.
 TEMPLATE_KEYS = ("tool_use", "context_length")
 
@@ -144,7 +145,10 @@ def write_sanitized_copy(source: Path, chat_template: Optional[str],
                          replace_template: bool) -> Path:
     """Write the sanitized copy of the single-file GGUF *source* where localm may write,
     under the first name no file and no listed model has, note it as localm's and return
-    its path. Raises what :func:`~.gguf.write_gguf_sanitized` raises."""
+    its path. A sanitized copy of it that is already there, or beside *source*, with the
+    same content is returned instead. Raises what :func:`~.gguf.write_gguf_sanitized`
+    raises."""
+    import filecmp
     import os
 
     import localm.model_manager as _mm
@@ -163,6 +167,7 @@ def write_sanitized_copy(source: Path, chat_template: Optional[str],
         target = sanitized_copy_path(source, folder, number)
         if gguf_repack._is_taken(target, listed):
             continue
+        gguf_repack._remove_unfinished(folder, [target.name])
         try:
             write_gguf_sanitized(source, target, chat_template=chat_template,
                                  replace_template=replace_template)
@@ -170,5 +175,15 @@ def write_sanitized_copy(source: Path, chat_template: Optional[str],
             if os.path.lexists(target):
                 continue
             raise
+        earlier = [sanitized_copy_path(source, folder, n) for n in range(1, number)]
+        if folder.resolve() != source.parent.resolve():
+            n = 1
+            while (beside := sanitized_copy_path(source, source.parent, n)).is_file():
+                earlier.append(beside)
+                n += 1
+        for copy in earlier:
+            if copy.is_file() and filecmp.cmp(copy, target, shallow=False):
+                target.unlink()
+                return copy
         placing.note_own(target)
         return target

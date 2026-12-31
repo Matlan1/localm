@@ -911,7 +911,7 @@ def test_the_sanitizer_refuses_a_file_with_an_unusable_alignment(tmp_path):
     dst = tmp_path / "al-clean.gguf"
     with pytest.raises(ValueError, match="general.alignment") as caught:
         write_gguf_sanitized(src, dst, chat_template=None, replace_template=False)
-    assert not dst.exists() and not list(tmp_path.glob("*.partial")), caught.value
+    assert not dst.exists() and not list(tmp_path.glob("*.converting")), caught.value
 
 
 def test_a_tensor_that_cannot_be_sized_is_named_as_such(tmp_path):

@@ -1678,7 +1678,7 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
     every chat template (GGUF metadata, or a Hugging Face folder's
     tokenizer_config.json and chat_template.jinja) for commands, downloads, file
     access, decompression and injected directives. Nothing is changed unless
-    --sanitize is given, and then only a new file is written. --keep-anyway
+    --sanitize is given, and then a new file is written and added to the list. --keep-anyway
     keeps a registered model with findings as it is: they are shown as
     acknowledged, not as clean, until the file changes.
 
@@ -1846,7 +1846,7 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
             console.print(f"[red]Not enough free space in {escape(str(folder))} for the "
                           "copy.[/red]")
             return False
-        console.print(f"Writing {escape(str(convert.sanitized_copy_path(src, folder)))} ...")
+        console.print(f"Writing a cleaned copy into {escape(str(folder))} ...")
         dst = convert.write_sanitized_copy(src, template, replace_template)
         copy_name = convert.register_copy(
             src, dst, "sanitized", name,
@@ -1863,7 +1863,7 @@ def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[st
         console.print(f"[red]The copy did not scan clean; it is on the list as "
                       f"{escape(copy_name)} for inspection, at {escape(str(dst))}.[/red]")
         return False
-    console.print(f"[green]✓[/green] Sanitized copy written: {escape(str(dst))}\n"
+    console.print(f"[green]✓[/green] Sanitized copy: {escape(str(dst))}\n"
                   f"  on the list as: {escape(copy_name)}\n"
                   f"  remove the old: localm rm {escape(name)}")
     return True

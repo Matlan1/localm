@@ -216,3 +216,36 @@ def test_a_vision_file_already_beside_the_model_is_used_where_it_is(own, theirs,
     assert fetched == []
     assert _same(load_registry()["main"]["mmproj"], theirs / "mmproj-main-f16.gguf")
     assert _files(theirs) == ["main.gguf", "mmproj-main-f16.gguf"]
+
+
+def test_a_cleaned_copy_of_an_attached_adapter_is_not_attached(own, theirs):
+    src = write_gguf(theirs / "adp.gguf", basic_tensors(), trailing=b"MZ" + b"\x03" * 64)
+    update_registry(lambda reg: reg.update(
+        {"adp": {"path": str(src.resolve()), "source": "local", "model_type": "lora",
+                 "base": "b", "scale": 0.8}}))
+    copy = convert.write_sanitized_copy(src, None, False)
+    name = convert.register_copy(src, copy, "sanitized", "adp")
+    entry = load_registry()[name]
+    assert entry["model_type"] == "lora" and "base" not in entry and "scale" not in entry
+
+
+@pytest.mark.parametrize("earlier", ["in the models folder", "beside the model"])
+def test_cleaning_again_uses_the_identical_copy_that_is_there(own, theirs, earlier):
+    src = write_gguf(theirs / "t.gguf", basic_tensors(), trailing=b"MZ" + b"\x03" * 64)
+    if earlier == "beside the model":
+        first = theirs / "t.sanitized.gguf"
+        first.write_bytes(convert.write_sanitized_copy(src, None, False).read_bytes())
+        (own / "t.sanitized.gguf").unlink()
+    else:
+        first = convert.write_sanitized_copy(src, None, False)
+    before = sorted(_files(own))
+    assert _same(convert.write_sanitized_copy(src, None, False), first)
+    assert sorted(_files(own)) == before
+
+
+def test_the_unfinished_file_of_a_dead_process_is_removed_when_cleaning_again(own, theirs):
+    src = write_gguf(theirs / "t.gguf", basic_tensors())
+    left = own / "t.sanitized.gguf.999999999.1.converting"
+    left.write_bytes(b"half")
+    convert.write_sanitized_copy(src, None, False)
+    assert _files(own) == ["t.sanitized.gguf"]
