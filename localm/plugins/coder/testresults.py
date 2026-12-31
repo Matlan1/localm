@@ -115,7 +115,8 @@ _BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
 def narrows(program: Optional[str], extra_args: str) -> bool:
     """True when *extra_args* limits a run of *program* to some of its tests: a
     filter option, or for cargo and meson a test's name."""
-    tool, words = _BY_NAME.get(program or ""), (extra_args or "").split()
+    from .tools.shell import extra_words
+    tool, words = _BY_NAME.get(program or ""), extra_words(extra_args)
     values = tool.value_options if tool else None
     option = re.compile(rf"(?:{tool.picks if tool and tool.picks else '(?!)'})(?:=|$)")
     return any(option.match(w) or (values is not None and not w.startswith("-")

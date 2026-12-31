@@ -52,8 +52,9 @@ def _needs_shell(command: str) -> bool:
     return False
 
 
-def _split_command(command: str) -> list[str]:
+def _split_command(command: str, escapes: Optional[bool] = None) -> list[str]:
     """Split *command* into an argument list, with the quote characters REMOVED.
+    A backslash takes the meaning from the character behind it only with *escapes*, by default everywhere but on Windows.
 
     A quoted path is the normal way to pass a path containing spaces, and what
     must reach the process is the path, not the quotes around it. Posix mode is
@@ -80,9 +81,25 @@ def _split_command(command: str) -> list[str]:
     lex = shlex.shlex(command, posix=True)
     lex.whitespace_split = True
     lex.commenters = ""
-    if sys.platform == "win32":
+    if not (sys.platform != "win32" if escapes is None else escapes):
         lex.escape = ""
     return list(lex)
+
+
+def extra_words(extra_args: str) -> list[str]:
+    """The arguments *extra_args* holds: what is in quotes is one of them, without
+    the quotes; a backslash stays as it is. With a quote that is never closed, every
+    space separates."""
+    try:
+        return _split_command(extra_args or "", escapes=False)
+    except ValueError:
+        return extra_args.split()
+
+
+def join_words(words: Sequence[str]) -> str:
+    """The text that :func:`extra_words` takes apart into *words*."""
+    import shlex
+    return " ".join(shlex.quote(word) if not word or re.search(r"[\s'\"]", word) else word for word in words)
 
 
 def _shell_argv(command: str) -> list[str] | str:
@@ -1554,7 +1571,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
     building: dict = {}    # a value of the reason while the tests themselves have not begun
     for index, (label, argv) in enumerate(plan.steps):
         building = {"building": True} if index != last else {}
-        cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
+        cmd = list(argv) + (extra_words(extra_args) if index == last else [])
         try:
             launch = _launch_form(cmd)
         except CommandNotRunnable as e:
@@ -1691,7 +1708,8 @@ _TEST_SETTINGS = re.compile(
 
 def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
     """Raise ``ValueError`` when *path* or a word of *extra_args*, but none after a settings
-    option, names a file or folder outside the project *cwd* or leads there with ``..``."""
+    option, names a file or folder outside the project *cwd* or leads there with ``..``. Of an
+    argument with spaces or ``=`` each piece counts as a word too."""
     def check(folder: Path, word: str) -> None:
         place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
         named = os.path.abspath(folder / place)
@@ -1700,10 +1718,14 @@ def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
 
     check(cwd, path or ".")
     part, before = _part_of(cwd, path), ""
-    for word in (extra_args or "").replace("=", " ").split():
-        if not word.startswith("-") and not _TEST_SETTINGS.fullmatch(before):
-            check(part[0] if part else cwd, word)
-        before = word
+    for word in extra_words(extra_args):
+        option = re.split(r"[=\s]", word, maxsplit=1)[0] if word.startswith("-") else ""
+        value = word[len(option):].lstrip("= \t")
+        pieces = [piece for piece in re.split(r"[=\s]+", value) if piece]
+        for piece in pieces[1:] if _TEST_SETTINGS.fullmatch(option or before) else dict.fromkeys([value, *pieces]):
+            if piece:
+                check(part[0] if part else cwd, piece)
+        before = option if option == word else ""
 
 
 _JEST_FILTER = str(Path(__file__).with_name("jest_filter.cjs"))
@@ -1929,7 +1951,8 @@ def tool_run_tests(
     path:
         Subdirectory or file to limit the test run (default: whole project).
     extra_args:
-        Additional arguments appended verbatim to the test command (for npm,
+        Additional arguments appended to the test command, split as a shell does
+        it: a value of several words stands in quotes (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
     tests:
         ``failed`` for the tests that failed in this task and did not pass since
@@ -2054,8 +2077,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             return ToolResult.error(str(e))
     elif path and path != ".":
         caller_args.append(path)
-    if extra_args:
-        caller_args += extra_args.split()
+    caller_args += extra_words(extra_args)
     if names:
         from ..testrunners import NotRunnable
         caller_args = [word for word in caller_args if word not in ("-q", "--quiet", "--exact")]      # the run names what ran

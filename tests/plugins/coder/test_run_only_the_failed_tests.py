@@ -570,6 +570,8 @@ def test_a_command_left_to_repeat_is_not_a_green_answer(tmp_path, monkeypatch):
 @pytest.mark.parametrize("program, extra, kept", [
     (None, "-k add -W error", "-W error"), ("go", "-tags=integration -run TestA", "-tags=integration"),
     ("maven", "-Pintegration -Dtest=ATest", "-Pintegration"), ("cargo", "--features strict parse", "--features strict"),
+    (None, '-k "add or sub" -v', "-v"), (None, "-m 'not slow' --rootdir \"a b\"", "--rootdir 'a b'"),
+    ("cargo", '--features "a b" parse', "--features 'a b'"),
 ])
 def test_only_what_picks_tests_leaves_the_options(program, extra, kept):
     assert _without_picks(program, extra) == kept
