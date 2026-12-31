@@ -509,3 +509,26 @@ class TestVideoGalleryOwnership:
             assert any(it["name"] == name for it in
                       c.get("/api/video/history", headers=_h(a)).json()["videos"])
             assert c.get(f"/api/video/file/{name}", headers=_h(a)).status_code == 200
+
+
+def test_a_settings_file_is_not_moved_beside_another_keys_file(tmp_path, monkeypatch):
+    app = _gallery_app(tmp_path, monkeypatch, "image")
+    a, b = _mk_keys(["image"], ["image"])
+    with TestClient(app) as c:
+        name = TestImageGalleryOwnership._generate(c, monkeypatch, b)
+        settings = _settings_of(name).name
+        from localm.config import home_dir
+
+        videos = home_dir() / "gui_video"
+        videos.mkdir(parents=True, exist_ok=True)
+        clip = videos / name.removesuffix(".png")
+        clip = clip.with_suffix(".mp4")
+        clip.write_bytes(b"clip")
+        renamed = c.post(f"/api/imagine/file/{settings}/rename", headers=_h(b),
+                         json={"new_name": clip.name + ".json"})
+        assert renamed.status_code == 200, renamed.text
+
+        moved = c.post(f"/api/imagine/file/{clip.name}.json/move", headers=_h(b), json={"dest": str(videos)})
+
+        assert not (videos / (clip.name + ".json")).exists()
+        assert moved.status_code == 409, moved.text

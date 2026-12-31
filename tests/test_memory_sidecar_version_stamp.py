@@ -51,7 +51,7 @@ def test_forgotten_sidecar_is_stamped(tmp_path):
 def test_dismissed_sidecar_is_stamped(tmp_path):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s._dismissed_file().parent.mkdir(parents=True, exist_ok=True)
-    s._save_dismissed({("t1", "update", "x")})
+    s._save_dismissed({("t1", "update", "x"): None})
     data = json.loads(s._dismissed_file().read_text(encoding="utf-8"))
     assert data["v"] == FORMAT_VERSION
     assert data["keys"] == [["t1", "update", "x"]]
@@ -96,7 +96,7 @@ def test_unstamped_dismissed_bare_array_still_loads(tmp_path):
     s._dismissed_file().parent.mkdir(parents=True, exist_ok=True)
     s._dismissed_file().write_text(json.dumps([["t1", "update", "x"]]),
                                    encoding="utf-8")
-    assert s._load_dismissed() == {("t1", "update", "x")}
+    assert list(s._load_dismissed()) == [("t1", "update", "x")]
 
 
 if __name__ == "__main__":

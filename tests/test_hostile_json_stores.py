@@ -66,7 +66,7 @@ def test_memory_pending_corrections_skip_a_hostile_line(doc, memory):
 def test_memory_dismissed_set_that_is_hostile_reads_as_empty(doc, memory):
     memory._dismissed_file().parent.mkdir(parents=True, exist_ok=True)
     memory._dismissed_file().write_text(doc, encoding="utf-8")
-    assert memory._load_dismissed() == set()
+    assert memory._load_dismissed() == {}
 
 
 # ---------------------------------------------------------------- episodes

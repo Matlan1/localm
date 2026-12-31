@@ -104,9 +104,12 @@ def register(app: FastAPI, ctx) -> None:
         from localm import auth
         from localm.auth import create_key
         from localm.config import ConfigLockTimeout, ConfigUnreadable
+        from localm.jobmanager import JobManager
         # Capture BEFORE minting: True only when this is the very first key on an
         # otherwise-keyless install (the open -> protected transition).
         was_open = not auth.any_key_configured()
+        if not isinstance(body.get("name") or "", str):
+            raise HTTPException(400, "'name' must be a text")
         scope_list = body.get("scopes", [])
         if not isinstance(scope_list, list):
             raise HTTPException(400, "'scopes' must be a list of scope strings")
@@ -178,7 +181,8 @@ def register(app: FastAPI, ctx) -> None:
                                  allow_privileged=is_owner, expires=expires,
                                  fs_access=fs_access, rag_roots=rag_roots or None,
                                  plugin_scopes=_plugin_scopes(mgr),
-                                 owner_provider_keys=owner_keys, memory=memory)
+                                 owner_provider_keys=owner_keys, memory=memory,
+                                 by=JobManager._revocable_key(_hs.principal_id(request)))
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
         except ValueError as e:

@@ -88,13 +88,23 @@ def media_file(kind: str, gallery: Path, name: str, noun: str) -> Path:
     return _pathsafe.confined_file(gallery, name, noun)
 
 
+def refuse_settings_beside_media(target: Path, folders: list[Path]) -> None:
+    """Raise a 409 when *target* is named as the settings file
+    (``<media name>.json``) of a file in one of *folders*."""
+    from fastapi import HTTPException
+    if target.suffix.lower() == ".json" and any((d / target.stem).exists() for d in folders):
+        raise HTTPException(409, f"Already exists: {target.stem}, and a settings file is not put beside it on its own")
+
+
 def rename_target(kind: str, path: Path, new_name: str) -> Path:
     """The path *path* becomes when renamed to *new_name* in its own folder. An
-    unsafe name is a 400, a name a held or gallery file already has a 409."""
+    unsafe name is a 400; a name a held or gallery file already has, and the
+    settings file name of such a file, are a 409."""
     from fastapi import HTTPException
     target = _pathsafe.confined_name(path.parent, new_name)
     if any((d / target.name).exists() for d in media_dirs(kind)):
         raise HTTPException(409, f"Already exists: {new_name}")
+    refuse_settings_beside_media(target, media_dirs(kind))
     return target
 
 
