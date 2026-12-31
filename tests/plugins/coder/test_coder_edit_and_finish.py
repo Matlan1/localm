@@ -490,6 +490,11 @@ def test_an_empty_decline_on_an_imperative_request_keeps_climbing(tmp_path):
 # --------------------------------------------------------------------------- #
 
 _READ_REQUESTS = (
+    "Look at apply_diff and explain it.",
+    "Summarize update_record.",
+    "Explain what build.py does, then describe src/add/items.py and `add`.",
+    "Describe write_file and edit_file.",
+    "Explain the function __add__ and what changed_files should return",
     "Show me where users are deleted",
     "Why was the check removed?",
     "Show me how drag and drop works in ui.js",
@@ -532,6 +537,11 @@ _READ_REQUESTS = (
 )
 
 _CHANGE_REQUESTS = (
+    "Look at apply_diff and make it faster",
+    "update_record: add a check",
+    "In build.py, add a retry.",
+    "Use edit_file on a.py",
+    "fix/update the docs",
     "implement add and sub in calc.py",
     "delete the old helper in utils.py",
     "please remove the print in calc.py",

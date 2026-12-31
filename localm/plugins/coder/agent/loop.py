@@ -52,7 +52,7 @@ from ..run_end import Order
 from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
-    _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
+    _NON_FILE_SUFFIXES, _PATCH_MODE_ELIGIBLE_TOOLS, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
     _REPEAT_HISTORY_MAX, _REPEAT_RESPONSE_ABORT, _REPEAT_SIMILARITY,
     _BROWSER_TOOLS, _SKILL_STATE_TOOLS, confirm_forced,
     _AMOUNT_WORDS, _EXPLAINING_VERBS, _OUTCOME_WORDS, _SUBJECT_LINKS, _SUBJECT_WORDS,
@@ -84,6 +84,10 @@ _SHORTER_ANSWER = ("Give a shorter answer. An answer in words stays here in the 
 # The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
 _RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
+# One written word with all its signs, and what makes it a name.
+_RE_NAME_PART = re.compile(r"[^\s\"()]+")
+_RE_IN_NAME = re.compile(r"_|\\|\w\.\w")
+_TOOL_LEADS = frozenset({"use", "using", "call", "with"})
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
     r"|please|pls|kindly|let'?s|go\s+ahead\s+and|go\s+and|try\s+to|be\s+sure\s+to"
@@ -433,6 +437,20 @@ def _is_prose_output(clause: str, tokens: list[re.Match], k: int) -> bool:
     return False
 
 
+def _words_in_names(clause: str) -> set[int]:
+    """Where the words begin that are part of a name in *clause*: a file, a path, an identifier with an underscore or a
+    single word in backticks. The name of a tool that writes, behind "use", "using", "call" or "with", is none."""
+    found: set[int] = set()
+    before = ""
+    for part in _RE_NAME_PART.finditer(clause):
+        name = part.group()
+        if ((_RE_IN_NAME.search(name) or name[:1] == name[-1:] == "`" or name.count("/") > 1)
+                and not (name.strip("`.") in _PATCH_MODE_ELIGIBLE_TOOLS and before in _TOOL_LEADS)):
+            found.update(word.start() for word in _RE_WORD.finditer(clause, part.start(), part.end()))
+        before = name
+    return found
+
+
 def asks_for_change(text: str) -> bool:
     """True when *text* tells the agent to change the project: a change verb
     (``implement``, ``write``, ``add``, ``fix``, ...) that is not used as a noun
@@ -444,7 +462,8 @@ def asks_for_change(text: str) -> bool:
     was added") asks to read, and so does a participle with none of those
     leads. A change verb after any other word does not: "Open utils.py and in
     the retry function add a backoff" asks for a change. A noun-like change
-    word ("code") counts only when it opens a clause.
+    word ("code") counts only when it opens a clause. A word inside a name
+    ("apply_diff", "build.py", see :func:`_words_in_names`) is no verb.
 
     A negated change word never counts ("do not edit anything", "don't change
     it", "make no changes", see :func:`_is_negated_change`), and neither does a
@@ -473,8 +492,11 @@ def asks_for_change(text: str) -> bool:
         first = next((k for k, w in enumerate(words) if w not in _IMPERATIVE_LEADS),
                      len(words))
         negated_last = False
+        in_names = _words_in_names(clause)
         for k, word in enumerate(words):
             prev = words[k - 1] if k else ""
+            if tokens[k].start() in in_names:
+                continue
             if _is_change_verb(word):
                 if _is_negated_change(words, k, carry):
                     negated_last = k == len(words) - 1
