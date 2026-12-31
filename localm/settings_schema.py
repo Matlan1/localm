@@ -1980,6 +1980,10 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_background_value(key, val)
         if key == "user_name":
             return _validate_user_name(key, val)
+        if key == "llama_runtime_history":
+            if not isinstance(val, list) or not all(isinstance(entry, dict) for entry in val):
+                raise ValueError(f"{key}: expected a list of objects")
+            return val
         # plugins_enabled (list) / plugins (dict): managed by the engine, not the
         # settings form, but accepted with the right container type for the
         # GET->PATCH round-trip the GUI does.
@@ -2876,6 +2880,49 @@ def tts_admin_only_fields() -> set:
     """Block keys a non-owner ``config:write`` key must not set, and must not
     see the resolved value of either (see tts_schema_json's *is_owner*)."""
     return {f.key for f in TTS_FIELDS if f.admin_only}
+
+
+def _without_paths(block: dict, paths: list, withheld: Optional[str]) -> dict:
+    """A copy of *block* without the values at *paths*, each a tuple of nested
+    keys, or with *withheld* in their place."""
+    out = dict(block)
+    for *parents, leaf in paths:
+        node = out
+        for part in parents:
+            child = node.get(part)
+            if not isinstance(child, dict):
+                break
+            node[part] = node = dict(child)
+        else:
+            if leaf in node:
+                if withheld is None:
+                    del node[leaf]
+                else:
+                    node[leaf] = withheld
+    return out
+
+
+def shown_plugin_blocks(plugins: dict, loaded_secrets: dict, *,
+                        withheld: Optional[str] = None) -> dict:
+    """*plugins* (``config["plugins"]``) as a settings answer may hold it for any
+    caller: the block of each plugin whose setting fields are known, without the
+    values of its SECRET fields, or with *withheld* in their place. Fields are
+    known from localm's own lists (picture, music, video and speech, switched
+    off or not) and, for a loaded plugin, from *loaded_secrets*
+    (``PluginManager.secret_setting_keys``). No other plugin's block is in the
+    result."""
+    out: dict = {}
+    for name, block in plugins.items():
+        paths = [(key,) for key in loaded_secrets.get(name, ())]
+        if name == TTS_PLUGIN:
+            paths += [(f.key,) for f in TTS_FIELDS if f.widget == Widget.SECRET]
+        elif name in MEDIA_PLUGINS:
+            paths += [f.block_path for f in media_fields_for(name) if f.widget == Widget.SECRET]
+        elif name not in loaded_secrets:
+            continue
+        if isinstance(block, dict):
+            out[name] = _without_paths(block, paths, withheld)
+    return out
 
 
 def _tts_options(f: TtsField) -> Optional[list]:
