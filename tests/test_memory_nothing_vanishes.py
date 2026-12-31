@@ -161,6 +161,7 @@ def test_no_name_number_or_not_of_a_learned_sentence_vanishes(tmp_path, monkeypa
             run.read(run.sentences(run.dice.randint(1, 5)), again=run.dice.random() < 0.3,
                      said=run.dice.choice([None, (run.now, run.now)]))
             run.check()
+    print(f"steps {dict(steps)} acts {dict(acts)}")
     assert {("new", "added"), ("same", "noop"), ("changed", "updated"), ("changed", "added"), ("changed", "card"),
             ("below", "updated")} <= steps.keys(), f"{steps}"
     assert acts.keys() >= {"delete", "edit", "both", "accept", "reject", "type"}, f"{acts}"

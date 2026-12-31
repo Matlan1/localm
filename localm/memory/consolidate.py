@@ -42,7 +42,7 @@ from localm.textlang import SMALL_WORDS, foreign_language, telling_words
 from localm.textnorm import strip_think
 
 from .clauses import names_a_person, self_statement_stems, split_foreign, stems
-from .compare import misses_nothing_telling, says_more, says_the_same
+from .compare import misses_nothing_telling, says_it_too, says_more, says_the_same
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import SYNTH_IMP_CAP, MemoryRecord, _new_id, synth_importance
@@ -747,7 +747,7 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
             step = step._replace(kind="same")
         elif target is None or len(target.text) > SHORT_TEXT_LEN:
             pass
-        elif target.source in TRUSTED_SOURCES:
+        elif target.source in TRUSTED_SOURCES and step.kind == "changed":
             cards.append(PendingCorrection(target_id=target.id, action="update", proposed_text=step.text,
                                            target_text=target.text, confidence=step.sure))
             return "noop"
@@ -755,7 +755,8 @@ def _land(records: list, step: _Step, now: float, cards: list) -> str:
                      if SPLIT in target.meta):
             if (put_below(target, step.text, now) if step.kind == "below"
                     else put_on_top(target, step.text, now, step.said)):
-                target.importance = min(SYNTH_IMP_CAP, max(target.importance, synth_importance(step.confidence)))
+                if target.source not in TRUSTED_SOURCES:
+                    target.importance = min(SYNTH_IMP_CAP, max(target.importance, synth_importance(step.confidence)))
                 return "updated"
     if step.kind != "same":
         same = next((r for r in _facts(records) if same_words(r.text, step.text)), None)
@@ -832,17 +833,19 @@ def _judge(store: MemoryStore, facts: list, text: str, complete: Complete, embed
         trusted = matched.source in TRUSTED_SOURCES
         decision, sure = _decide(complete, text, matched.text, unread="ADD")
         if decision == "NO_OP":
-            whole = (misses_nothing_telling(matched.text, text) if trusted
-                     else any(says_the_same(held, text) for held in (matched.text, *(w.text for w in earlier(matched)))))
-            return "same" if whole else "below" if says_more(matched.text, text) else "changed", matched, sure
+            # What the model calls nothing new is only dropped when it stands there word for word.
+            says = says_it_too if trusted else says_the_same
+            whole = any(says(held, text) for held in (matched.text, *(w.text for w in earlier(matched))))
+            part = (misses_nothing_telling if trusted else says_more)(matched.text, text)
+            return "same" if whole else "below" if part else "changed", matched, sure
         if decision != "ADD" and sure >= (SUPERSEDE_MIN_CONF if trusted else UPDATE_MIN_CONF):
             # Read once more, nobody knows which of the two was said later.
-            below = again and (earlier(matched) or says_more(matched.text, text))
+            below = again and not trusted and (earlier(matched) or says_more(matched.text, text))
             return "below" if below else "changed", matched, sure
 
     passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD)
     if (passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP"
-            and misses_nothing_telling(passage, text, turned=False)):
+            and says_it_too(passage, text)):
         # It stands in a long fact already. No other answer changes a long fact.
         return "same", None, 1.0
     return "new", matched, 1.0

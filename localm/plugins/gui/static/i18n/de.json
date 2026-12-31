@@ -3009,7 +3009,7 @@
   "memory.window.proposed.one": "Es gibt {count} neuen Vorschlag.",
   "memory.window.proposed.other": "Es gibt {count} neue Vorschläge.",
   "memory.window.changedMeanwhile": "Diese Erinnerung wurde inzwischen woanders geändert. Sie lautet jetzt: {text} - Drücken Sie noch einmal auf Speichern, um das durch Ihren Text zu ersetzen.",
-  "memory.window.changedSince": "Diese Erinnerung wurde inzwischen geändert. Ihr Klick hat nichts verändert.",
+  "memory.window.changedSince": "Diese Erinnerung wurde inzwischen geändert. Der Vorschlag wurde nicht übernommen.",
   "memory.window.noModel": "Laden Sie zuerst ein Modell, dann kann LocaLM aus Ihren Unterhaltungen lernen.",
   "memory.window.notRead": "Die Erinnerungen ließen sich nicht lesen. Schließen Sie das Fenster und öffnen Sie es noch einmal.",
   "memory.window.none": "Noch keine Erinnerungen",

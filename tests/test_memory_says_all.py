@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm.memory.compare import misses_nothing_telling, says_more, says_the_same
+from localm.memory.compare import misses_nothing_telling, says_it_too, says_more, says_the_same
 from localm.memory.wordings import same_words
 
 # (what is stored, the new sentence, whether the stored one says all of it)
@@ -105,6 +105,18 @@ def test_a_word_no_list_knows_never_makes_two_sentences_the_same(word, stored, n
 ])
 def test_numbers_names_and_nots_have_to_stand_in_a_typed_fact(stored, new, whole):
     assert misses_nothing_telling(stored, new) is whole
+
+
+@pytest.mark.parametrize("stored, new, too", [
+    ("I live in Linz", "User lives in Linz", True), ("I'm allergic to nuts.", "User is allergic to nuts", True), ("I have 2 cats", "User has 2 cats", True),
+    ("My dog is called Rex", "User's dog is called Rex", True), ("I moved. I eat meat.", "User eats meat", True),
+    ("Ich wohne in Kiel", "Der Nutzer wohnt in Kiel", True), ("J'habite \u00e0 Lyon", "L'utilisateur habite \u00e0 Lyon", True), ("Vivo en Sevilla", "El usuario vive en Sevilla", True),
+    ("I scarcely eat meat", "User eats meat", False), ("I eat meat, allegedly", "User eats meat", False), ("I eat meat", "User scarcely eats meat", False),
+    ("I was a nurse", "User is a nurse", False), ("I have a nurse", "User is a nurse", False), ("I liked tea", "User likes tea", False),
+    ("I should eat meat", "User eats meat", False), ("My wife is a nurse", "User is a nurse", False), ("Tengo un hijo", "El usuario tiene una hija", False),
+    ("I like Anna", "Anna likes the user", False), ("I live in Linz with Tom", "User lives in Linz", False)])
+def test_a_typed_text_says_a_sentence_only_in_the_same_words(stored, new, too):
+    assert says_it_too(stored, new) is too
 
 
 @pytest.mark.parametrize("one, other, same", [

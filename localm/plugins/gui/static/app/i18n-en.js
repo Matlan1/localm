@@ -2978,7 +2978,7 @@ export const I18N_EN = {
   "memory.window.proposed.one": "There is {count} new suggestion.",
   "memory.window.proposed.other": "There are {count} new suggestions.",
   "memory.window.changedMeanwhile": "This memory was changed elsewhere meanwhile. It now says: {text} - Press Save again to replace that with your text.",
-  "memory.window.changedSince": "This memory was changed meanwhile. Nothing was changed now.",
+  "memory.window.changedSince": "This memory was changed meanwhile. The suggestion was not applied.",
   "memory.window.noModel": "Load a model first, then LocaLM can learn from your conversations.",
   "memory.window.notRead": "The memory could not be read. Close the window and open it again.",
   "memory.window.none": "No memories yet",

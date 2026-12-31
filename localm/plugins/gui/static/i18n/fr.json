@@ -3223,7 +3223,7 @@
   "memory.window.proposed.one": "Il y a {count} nouvelle suggestion.",
   "memory.window.proposed.other": "Il y a {count} nouvelles suggestions.",
   "memory.window.changedMeanwhile": "Ce souvenir a été modifié ailleurs entre-temps. Il dit maintenant : {text} - Appuyez encore une fois sur Enregistrer pour le remplacer par votre texte.",
-  "memory.window.changedSince": "Ce souvenir a été modifié entre-temps. Rien n'a été modifié cette fois.",
+  "memory.window.changedSince": "Ce souvenir a été modifié entre-temps. La suggestion n'a pas été appliquée.",
   "memory.window.noModel": "Chargez d'abord un modèle : LocaLM pourra ensuite apprendre de vos conversations.",
   "memory.window.notRead": "Les souvenirs n'ont pas pu être lus. Fermez la fenêtre et ouvrez-la à nouveau.",
   "memory.window.none": "Pas encore de souvenirs",

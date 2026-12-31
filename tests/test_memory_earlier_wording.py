@@ -165,6 +165,15 @@ def test_read_again_another_sentence_goes_below_and_leaves_the_top(home):
     assert _held(home) == {"User lives in Munich": ["User lives in Berlin", "User lives in Graz"]}
 
 
+@pytest.mark.parametrize("typed, new", [("I scarcely eat meat at home", "User eats meat at home"), ("I eat meat at home", "User scarcely eats meat at home"),
+                                        ("I like to work in a shop", "User likes to work in a bakery")])
+def test_nothing_new_about_a_typed_fact_keeps_the_sentence_and_the_typed_text(home, monkeypatch, typed, new):
+    monkeypatch.setattr("localm.memory.consolidate.MATCH_THRESHOLD", 0.5)
+    _add(home, typed, source="user")
+    assert _learn(home, new, "NO_OP")["proposed"] == 0
+    assert _held(home) == {typed: [new]}
+
+
 # ---- at the same time -------------------------------------------------------- #
 
 def test_the_person_deletes_the_fact_while_the_model_decides(home):

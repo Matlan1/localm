@@ -8,6 +8,7 @@ below makes a sentence count as different, never as the same."""
 from __future__ import annotations
 
 import re
+from os.path import commonprefix
 
 from localm.textlang import SMALL_WORDS, without_accents
 
@@ -37,8 +38,14 @@ _BEFORE_A_NOUN = frozenset(
 _NEGATED = re.compile(r"n['\u2019]t\b", re.IGNORECASE)
 _CAPITAL = re.compile(r"(?<![\w'\u2019-])(?!\w['\u2019])[^\W\d_a-z\u00df-\u00ff][\w-]*")
 _SENTENCE_BEGINS = re.compile(r"(?:^|[.!?:]\s)\W*$")
-#: The person themselves, in a fact, and "I".
-_THE_USER = frozenset("i user users nutzer nutzers nutzerin benutzer benutzers benutzerin utilisateur utilisatrice usuario usuaria".split())
+#: The person themselves, in a fact and in their own words.
+_THE_USER = frozenset("i user users nutzer nutzers nutzerin benutzer benutzers benutzerin utilisateur utilisatrice usuario usuaria ich je j l yo".split())
+_THEIRS = frozenset("my s mein meine meinen meinem meiner mon ma mes mi mis".split())
+_AS_THIRD = {"am": "is", "m": "is", "have": "has", "ve": "has", "bin": "ist", "habe": "hat", "suis": "est", "ai": "a",
+             "soy": "es", "tengo": "tiene"}
+#: What the first and the third person of a verb end with.
+_VERB_ENDINGS = frozenset(["", "s", "es", "e", "t", "o", "a"])
+_SENTENCE_ENDS = re.compile(r"(?<=[.!?;])\s+|\n")
 
 
 def _words(text: str) -> list[str]:
@@ -92,13 +99,28 @@ def _names(text: str) -> set[str]:
     return out
 
 
-def misses_nothing_telling(stored: str, new: str, *, turned: bool = True) -> bool:
-    """True when every number, name and "not" of *new* stands in *stored*, and, with *turned*,
-    the numbers and names in the same order and no "not" in *stored* that *new* lacks."""
+def misses_nothing_telling(stored: str, new: str) -> bool:
+    """True when every number and name of *new* stands in *stored* in the same order, and both
+    have the same known words for "not"."""
     held, asked, names = _words(stored), _words(new), _names(new)
-    nots, own = {w for w in asked if w in _TURNING}, {w for w in held if w in _TURNING}
-    if not nots <= own or (turned and nots != own):
+    if {w for w in asked if w in _TURNING} != {w for w in held if w in _TURNING}:
         return False
-    telling = [w for w in asked if w in names or not w.isalpha()]
     rest = iter(held)
-    return all(w in rest for w in telling) if turned else set(telling) <= set(held)
+    return all(w in rest for w in asked if w in names or not w.isalpha())
+
+
+def _told(text: str) -> list[str]:
+    """The words of *text* without the person it is about, their verbs in the third person."""
+    return [_AS_THIRD.get(w, w) for w in _words(text) if w not in _THE_USER and w not in _THEIRS]
+
+
+def says_it_too(stored: str, new: str) -> bool:
+    """True when one sentence of *stored* says *new* in the same words, except for the person and
+    the ending of the first word: "I live in Linz." and "User lives in Linz"."""
+    asked = _told(new)
+    for held in map(_told, _SENTENCE_ENDS.split(stored)):
+        if asked and held[1:] == asked[1:] and len(held) == len(asked):
+            same = len(commonprefix([held[0], asked[0]]))
+            if held[0] == asked[0] or (same >= 3 and {held[0][same:], asked[0][same:]} <= _VERB_ENDINGS):
+                return True
+    return False

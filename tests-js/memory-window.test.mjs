@@ -148,7 +148,7 @@ test("a suggestion for a memory that was changed meanwhile says that nothing was
   p.s.refuse["POST /api/memory/corrections/k1/accept"] = [{ detail: "changed" }, 409];
   await p.press("Change");
   assert.deepEqual(p.sent.at(-1).slice(1, 3), ["/api/memory/corrections/k1/accept", { base: "Works as a nurse." }]);
-  assert.equal(p.note(), "This memory was changed meanwhile. Nothing was changed now.");
+  assert.equal(p.note(), "This memory was changed meanwhile. The suggestion was not applied.");
 });
 
 test("the text of a memory is never read as HTML", async () => {
