@@ -419,16 +419,18 @@ def test_a_listing_and_a_search_say_what_they_left_out(traced):
     assert not refused.ok and "another computer" in refused.output
 
 
-@pytest.mark.parametrize("on_page", [False, True])
-def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page):
+@pytest.mark.parametrize("on_page, file", [(False, "sub/local.py"), (True, "sub/local.py"), (True, "a/b/local.py")])
+def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page, file):
     proj, trace = traced
     away = tmp_path / "elsewhere" / "undo_target.txt"
     away.write_text("on the other computer\n", encoding="utf-8")
-    (proj / "sub" / "local.py").write_text("before\n", encoding="utf-8")
+    target = proj.joinpath(*file.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("before\n", encoding="utf-8")
     agent = _agent(proj)
-    _run(agent, "write it", [_call("write_file", path="sub/local.py", content="after\n")])
-    os.remove(proj / "sub" / "local.py")
-    _link(proj / "sub" / "local.py", away)
+    _run(agent, "write it", [_call("write_file", path=file, content="after\n")])
+    os.remove(target)
+    _link(target, away)
     trace.hits.clear()
 
     if on_page:
@@ -440,11 +442,13 @@ def test_undo_writes_nothing_onto_the_other_computer(traced, tmp_path, on_page):
     said = agent.undo()
 
     assert "another computer" in diff and "on the other computer" not in diff
-    assert [(one["path"], one["added"]) for one in stats] == [("sub/local.py", None)] and not held
+    assert [(one["path"], one["added"]) for one in stats] == [(file, None)] and not held
 
     named = data_guard.YES_ON_PAGE if on_page else data_guard.YES_IN_TERMINAL
-    assert "another computer" in said and named in said
-    assert ("--trust-hooks" in said) is not on_page and ("hooks card" in said) is on_page
+    # The question looks one folder deep: a yes for a link below that is offered nowhere.
+    offered = file.count("/") == 1
+    assert "another computer" in said and (named in said) is offered
+    assert ("--trust-hooks" in said) is (offered and not on_page) and ("hooks card" in said) is (offered and on_page)
     assert not trace.hits, trace.found()
     assert away.read_text(encoding="utf-8") == "on the other computer\n"
 
