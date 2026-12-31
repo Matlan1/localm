@@ -1388,6 +1388,20 @@ test("text the last page could not save is shown as unsaved after a reload, and 
   assert.ok(await waitFor(() => !win.document.getElementById("conv-browser-only")));
 });
 
+for (const [what, more] of [["nothing in it", {}], ["only a setting", { params: { temperature: "0.7" } }]]) {
+  test(`a new chat with ${what} is not shown as unsaved after a reload`, async () => {
+    const server = makeServer();
+    server.put("c1", { title: "One", updated_at: 1, messages: [user("a")] });
+    const win = await boot(server, { cached: [{ id: "n1", title: "New chat", updated_at: 5, unsaved: true, messages: [], ...more }] });
+    assert.ok(conv(win, "New chat"), "it is still there");
+    assert.equal(win.document.getElementById("conv-browser-only"), null);
+    assert.ok(win.document.getElementById("persist-hint"));
+    server.failPut = 500;
+    say(win, conv(win, "New chat"), "hello");
+    assert.ok(await waitFor(() => win.document.getElementById("conv-browser-only")), "a refused save is still shown");
+  });
+}
+
 test("another page's unsaved turn stays in the cache after this page saved the copy it read from it", async () => {
   const server = makeServer();
   server.put("c1", { title: "One", updated_at: 1, messages: [user("a")] });
