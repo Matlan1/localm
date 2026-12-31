@@ -3850,7 +3850,8 @@ export function openSessionControls() {
     showFound(info);
     vCard.appendChild(vFound);
     body.appendChild(vCard);
-    if (info.which_tests) body.appendChild(testsCard(s, info.which_tests));
+    let tCard = info.which_tests ? testsCard(s, info.which_tests) : null;
+    if (tCard) body.appendChild(tCard);
 
     /* --- working directory (the REPL's /cd) --- */
     const cdCard = el("div", "card");
@@ -3881,6 +3882,11 @@ export function openSessionControls() {
         showVerifyReason(d);
         showFound(d);
         showChecksAnswer(d);
+        if (tCard && d.which_tests) {
+          const now = testsCard(s, d.which_tests);
+          tCard.replaceWith(now);
+          tCard = now;
+        }
         if (s.info.id === coder.activeId) $("coder-cwd").textContent = d.cwd;
         renderSessionSelect();
         toast(t("coder.controls.cwdSetToast") + d.cwd);

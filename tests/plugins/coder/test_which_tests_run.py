@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Which tests run after a change: those of the changed files in a project with many test files, all, or none, as the
+person chose. Whole sessions over real pytest runs, only the replies of the model are scripted."""
+
+import json
+from collections import Counter
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from localm import config
+from localm.plugins.coder import change_tests, project_checks, which_tests
+from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.cli import repl
+from localm.plugins.coder.session_tests import SessionTests
+from localm.plugins.coder.verify import detect_verify_command
+from localm.plugins.coder.which_tests import AT_END, FEW_TEST_FILES, WORKING
+
+MANY = FEW_TEST_FILES + 1
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted", lambda cwd: True)
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+
+
+def _project(tmp_path, count=MANY):
+    root = tmp_path / "p"
+    (root / "tests").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\npythonpath = .\n", encoding="utf-8")
+    for n in range(count):
+        (root / f"mod{n}.py").write_text(f"def value():\n    return {n}\n", encoding="utf-8")
+        (root / f"tests/test_mod{n}.py").write_text(
+            f"import mod{n}\nfrom pathlib import Path\n\n\ndef test_value():\n"
+            f"    with open(Path(__file__).parent.parent / 'ran.txt', 'a') as f:\n        f.write('mod{n}\\n')\n"
+            f"    assert mod{n}.value() == {n}\n", encoding="utf-8")
+    return root
+
+
+def _ran(root):
+    kept = root / "ran.txt"
+    return Counter(kept.read_text().split()) if kept.exists() else Counter()
+
+
+def _call(name, **args):
+    return "<tool_call>\n" + json.dumps({"name": name, "args": args}) + "\n</tool_call>\n"
+
+
+def _change(rel="mod3.py", old="    return 3", new="    x = 3\n    return x"):
+    return _call("read_file", path=rel) + _call("edit_file", path=rel, old=old, new=new)
+
+
+def _agent(root, page=True, **kwargs):
+    backend = MagicMock()
+    backend.model_id, backend.native_tools = "test-model", False
+    check = {"verify_cmd": detect_verify_command(root)} if page else {}
+    return Agent(backend=backend, cwd=root, auto_approve=True, self_verify=False, **{**check, **kwargs})
+
+
+def _run(agent, *calls):
+    replies, read = iter([*calls, "Done."]), []
+
+    def reply(*_a, **_k):
+        read.append(str(agent._messages[-1]["content"]))
+        return next(replies, "Done.")
+    with patch.object(agent, "_call_llm", side_effect=reply):
+        return agent.run_task("make mod3 longer"), "\n".join(read)
+
+
+ONE, ALL_OF_THEM = Counter({"mod3": 1}), Counter({f"mod{n}": 1 for n in range(MANY)})
+PASS_ONE = f"[tests of the changed files pass: tests/test_mod3.py; {MANY - 1} other test files did not run]"
+
+
+@pytest.mark.parametrize("args", [{}, {"path": "."}, {"path": "tests/"}, {"extra_args": "-x"}, {"runner": "pytest"}])
+def test_after_a_change_the_tests_of_the_changed_files_run(tmp_path, args):
+    root = _project(tmp_path)
+    answer, read = _run(_agent(root, page=False), _change(), _call("run_tests", **args))
+    assert _ran(root) == ONE
+    assert f'Ran the tests of the changed files: tests/test_mod3.py (1 of {MANY} test files). tests="all" runs every test.' in read
+    assert PASS_ONE in answer
+
+
+@pytest.mark.parametrize("args, ran", [
+    ({"tests": "all"}, ALL_OF_THEM), ({"tests": ["ALL "]}, ALL_OF_THEM), ({"path": "tests/", "tests": "all"}, ALL_OF_THEM),
+    ({"path": "tests/test_mod7.py"}, Counter({"mod7": 1, "mod3": 1})), ({"extra_args": "tests/test_mod7.py"}, Counter({"mod7": 1, "mod3": 1})),
+    ({"extra_args": "-k mod3"}, Counter({"mod3": 2}))])
+def test_a_call_that_says_which_tests_gets_these(tmp_path, args, ran):
+    root = _project(tmp_path)
+    answer, _ = _run(_agent(root, page=False), _change(), _call("run_tests", **args))
+    assert _ran(root) == ran
+    assert ("[tests pass]" in answer) is (ran == ALL_OF_THEM)
+
+
+def test_with_few_test_files_and_before_a_change_all_run(tmp_path):
+    root = _project(tmp_path, FEW_TEST_FILES)
+    answer, _ = _run(_agent(root), _change(), _call("run_tests"))
+    assert set(_ran(root)) == {f"mod{n}" for n in range(FEW_TEST_FILES)}
+    assert "[tests pass]" in answer
+    many = _project(tmp_path / "b")
+    _run(_agent(many, page=False), _call("run_tests"))
+    assert _ran(many) == ALL_OF_THEM
+
+
+def test_the_setting_all_tests_while_the_coder_works(tmp_path):
+    root = _project(tmp_path)
+    which_tests.choose(root, WORKING, "all")
+    _run(_agent(root, page=False), _change(), _call("run_tests"))
+    assert _ran(root) == ALL_OF_THEM
+
+
+def test_a_red_test_of_the_change_goes_back_to_the_model(tmp_path):
+    root = _project(tmp_path)
+    answer, read = _run(_agent(root), _change(new="    return 4"), _call("run_tests"),
+                        _call("edit_file", path="mod3.py", old="    return 4", new="    return 3"))
+    assert "<status>failed" in read and "assert 4 == 3" in read
+    assert _ran(root) == Counter({"mod3": 2})
+    assert PASS_ONE in answer
+
+
+def test_a_change_without_a_test_starts_nothing_and_says_so(tmp_path):
+    root = _project(tmp_path)
+    (root / "lonely.py").write_text("X = 1\n", encoding="utf-8")
+    answer, read = _run(_agent(root), _change("lonely.py", "X = 1", "X = 2"), _call("run_tests"))
+    assert not _ran(root)
+    assert "No test file belongs to the changed files (lonely.py). Nothing ran." in read
+    assert "[not tested: no test found for lonely.py]" in answer
+
+
+@pytest.mark.parametrize("name, before, after, every", [
+    ("conftest.py", "", "X = 1\n", True), ("pytest.ini", "[pytest]\npythonpath = .\n", "[pytest]\npythonpath = . tests\n", True),
+    ("pyproject.toml", "[project]\nname = 'a'\n", "[project]\nname = 'b'\n", False),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = ''\n", "[tool.pytest.ini_options]\naddopts = '-q'\n", True),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "jest"}, "version": "2"}', False),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "vitest"}}', True)])
+def test_a_file_that_every_test_may_depend_on(tmp_path, name, before, after, every):
+    root = _project(tmp_path)
+    (root / name).write_text(before, encoding="utf-8")
+    tests = SessionTests(root)
+    tests.begin()
+    for rel in (name, "mod3.py"):
+        tests.keep(rel)
+    (root / name).write_text(after, encoding="utf-8")
+    (root / "mod3.py").write_text("def value():\n    return 1 + 2\n", encoding="utf-8")
+    tests.look()
+    assert (change_tests.of_the_change(tests) is None) is every
+
+
+@pytest.mark.parametrize("choice, page, ran, said", [
+    (None, True, ONE, PASS_ONE), (None, False, ONE, PASS_ONE), ("all", True, ALL_OF_THEM, "[tests pass]"),
+    ("all", False, ALL_OF_THEM, "[tests pass]"), ("none", True, Counter(), "[not tested: no tests ran at the end]"),
+    ("none", False, Counter(), "[not tested: no tests ran at the end]")])
+def test_the_choice_for_the_end_of_a_task(tmp_path, choice, page, ran, said):
+    root = _project(tmp_path)
+    which_tests.choose(root, AT_END, choice)
+    answer, _ = _run(_agent(root, page), _change())
+    assert _ran(root) == ran
+    assert said in answer
+
+
+def test_none_holds_in_a_small_project_and_a_run_of_the_coder_counts(tmp_path):
+    root = _project(tmp_path, 3)
+    config.update_config(lambda c: c.update(coder_tests_at_end="none"))
+    answer, _ = _run(_agent(root), _change("mod2.py", "    return 2", "    return 1 + 1"))
+    assert not _ran(root) and "[not tested: no tests ran at the end]" in answer
+    answer, _ = _run(_agent(root), _change("mod2.py", "    return 1 + 1", "    return 2 + 0"), _call("run_tests"))
+    assert _ran(root) == Counter({"mod0": 1, "mod1": 1, "mod2": 1}) and "[tests pass]" in answer
+
+
+@pytest.mark.parametrize("choice", [None, "none"])
+def test_a_command_the_person_typed_always_runs(tmp_path, choice):
+    root = _project(tmp_path)
+    which_tests.choose(root, AT_END, choice)
+    agent = _agent(root, verify_cmd="python -c pass")
+    agent.typed_verify = "python -c pass"
+    _run(agent, _change())
+    assert agent._last_verify_state == "passed"
+    assert project_checks.tests_said(agent) == ""
+
+
+def test_all_tests_run_once_on_a_click(tmp_path):
+    root = _project(tmp_path)
+    agent = _agent(root)
+    _run(agent, _change())
+    assert agent.may_run_all_tests()
+    answer = agent.run_all_tests_now()
+    assert _ran(root) == ONE + ALL_OF_THEM
+    assert "[tests pass]" in answer and not agent.may_run_all_tests()
+    assert agent.tests_at_end().value == "changed"
+
+
+def test_a_red_whole_run_from_before_the_change_is_repeated_whole(tmp_path):
+    root = _project(tmp_path)
+    (root / "mod9.py").write_text("def value():\n    return 0\n", encoding="utf-8")
+    answer, _ = _run(_agent(root, page=False), _call("run_tests"), _change("mod9.py", "    return 0", "    return 9"))
+    assert _ran(root) == ALL_OF_THEM + ALL_OF_THEM
+    assert "tests fail" not in answer
+
+
+def test_a_project_has_its_own_choice_and_loses_it_again(tmp_path):
+    root = _project(tmp_path, 1)
+    assert which_tests.choice(root, AT_END) == ("changed", False)
+    config.update_config(lambda c: c.update(coder_tests_at_end="all"))
+    assert which_tests.choice(root, AT_END) == ("all", False)
+    which_tests.choose(root, AT_END, "none")
+    which_tests.choose(root, WORKING, "all")
+    assert which_tests.choice(root, AT_END) == ("none", True) and which_tests.choice(tmp_path, AT_END) == ("all", False)
+    which_tests.choose(root, AT_END, None)
+    assert which_tests.choice(root, AT_END) == ("all", False) and which_tests.choice(root, WORKING) == ("all", True)
+    with pytest.raises(ValueError):
+        which_tests.choose(root, WORKING, "none")
+
+
+def test_a_damaged_file_of_choices_is_not_written_over(tmp_path):
+    kept = tmp_path / "home" / "coder-test-choices.json"
+    kept.parent.mkdir(exist_ok=True)
+    kept.write_text("{damaged", encoding="utf-8")
+    assert which_tests.choice(tmp_path, AT_END) == ("changed", False)
+    with pytest.raises(OSError):
+        which_tests.choose(tmp_path, AT_END, "all")
+    assert kept.read_text(encoding="utf-8") == "{damaged"
+
+
+def test_the_terminal_says_and_keeps_the_choice(tmp_path):
+    root = _project(tmp_path)
+    assert repl._choose_tests(root, "end", "none") == "Tests at the end of a task: none (set for this project)."
+    assert project_checks.tests_said(_agent(root)) == "Tests at the end of a task: none (set for this project)."
+    assert repl._choose_tests(root, "end", "default") == "Tests at the end of a task: those of the changed files (from the settings)."
+    assert repl._choose_tests(root, "tests", "none").startswith("Not changed: ")
