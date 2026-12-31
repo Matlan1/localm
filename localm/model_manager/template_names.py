@@ -194,6 +194,10 @@ class _Reader:
         self.refs[name] = (node, params)
         return frozenset([name])
 
+    def _ended(self, before: Optional[frozenset], *ends: Optional[frozenset]) -> Optional[frozenset]:
+        """What can stand printed after one of the *ends*, or *before* without any; None when nobody asks."""
+        return None if before is None else self._all(before, *(end for end in ends if end is not None))
+
     def _printed(self, body) -> frozenset:
         """What the statements *body* can print."""
         return self._print(body, _EMPTY) or _NONE
@@ -219,7 +223,7 @@ class _Reader:
             elif kind is n.If:
                 self._value(s.test)
                 ends = [self._print(part, before) for part in (s.body, s.elif_, s.else_)]
-                before = None if before is None else self._all(before, *ends)
+                before = self._ended(before, *ends)
             elif kind is n.For:
                 texts = self._each(self._value(s.iter))
                 self._assign(s.target, texts)
@@ -234,7 +238,7 @@ class _Reader:
                     turn = self._all(turn, more)
                     if not any(t in _PIECES for t in more - _EMPTY if _is_text(t)):
                         break
-                before = None if before is None or turn is None else self._all(before, turn, *(end for end in ends if end is not None))
+                before = self._ended(before, turn, *ends)
             elif kind in (n.Macro, n.CallBlock, n.Block):
                 params, defaults = ([], []) if kind is n.Block else (s.args, s.defaults)
                 for param, default in zip(params[len(params) - len(defaults):], defaults, strict=True):
