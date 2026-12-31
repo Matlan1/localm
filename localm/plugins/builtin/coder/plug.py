@@ -2037,8 +2037,10 @@ def _with_zone(row: dict) -> dict:
     the one of its ``alternative``, in the form that names the time zone: a browser
     reads a time without one as its own. A time that cannot be read stays as it is."""
     row = dict(row)
-    with contextlib.suppress(TypeError, ValueError, OSError, OverflowError):
-        row["interrupted_at"] = datetime.fromisoformat(row.get("interrupted_at")).astimezone().isoformat()
+    stamp = row.get("interrupted_at")
+    if isinstance(stamp, str):
+        with contextlib.suppress(ValueError, OSError, OverflowError):
+            row["interrupted_at"] = datetime.fromisoformat(stamp).astimezone().isoformat()
     if row.get("alternative"):
         row["alternative"] = _with_zone(row["alternative"])
     return row
