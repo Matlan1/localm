@@ -1338,13 +1338,28 @@ def _own_copy(info: Optional[dict], src: Path) -> Optional[Path]:
         return None
 
 
+def _delete_venv_copy(copy: Path, venv: Path) -> None:
+    """Delete *copy*, a copy of the venv *venv* made of hard links. On Windows a file a
+    running process has loaded cannot be deleted under any of its names: it is moved
+    into the folder :func:`_clear_moved_aside` empties. Raises OSError."""
+    aside = _long(_move_aside_dir(venv)) / uuid.uuid4().hex
+
+    def move_loaded(function, path, error) -> None:
+        if os.name != "nt" or function is not os.unlink or not isinstance(error, PermissionError):
+            raise error
+        aside.mkdir(parents=True, exist_ok=True)
+        os.replace(path, aside / f"{uuid.uuid4().hex}-{os.path.basename(path)}")
+
+    shutil.rmtree(_long(copy), onexc=move_loaded)
+
+
 def _clone_venv(venv: Path, copy: Path, owner: Path) -> None:
     """Recreate every file of *venv* in *copy* (replaced first) as a hard link,
     or a copy where a link cannot be made, and mark *copy* as belonging to the
     snapshot *owner*. Raises OSError."""
     venv, copy = _long(venv), _long(copy)
     if copy.exists():
-        shutil.rmtree(copy)
+        _delete_venv_copy(copy, venv)
     copy.mkdir(parents=True)
     (copy / COPY_MARKER).write_text(str(owner.resolve()), encoding="utf-8")
     for dirpath, _dirnames, filenames in os.walk(venv):
@@ -2317,8 +2332,9 @@ def _drop_one(src: Path, name: str, info: Optional[dict]) -> None:
     kept ComfyUI files. A venv copy that is not one it made is left alone."""
     copy = _own_copy(info, src)
     if copy is not None:
+        venv = copy.name[1:].removesuffix("-deps").removesuffix(f"-{src.name}")
         try:
-            shutil.rmtree(_long(copy))
+            _delete_venv_copy(copy, copy.parent / venv)
         except OSError as e:
             _warn("update: could not remove the kept venv copy %s: %s", copy, e)
     elif (info or {}).get("venv_copy"):
