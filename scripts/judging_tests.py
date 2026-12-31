@@ -31,6 +31,8 @@ JUDGES: dict[str, tuple[str, ...]] = {
     ),
     "tests/plugins/coder/test_step_table.py": (
         "test_every_reason_has_a_text",
+        "test_every_tool_has_a_line_in_the_table",
+        "test_the_table_reads_only_arguments_the_tools_have",
     ),
     "tests/plugins/coder/test_test_tool_table.py": (
         "test_no_second_list_of_test_tools",
