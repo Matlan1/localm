@@ -495,6 +495,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
 # while their result does not depend on what that folder holds, or is looked at another
 # way (the hygiene step of the pull request, the night), with how.
 _NOT_TREE_SCANNERS: dict[str, str] = {
+    "tests/test_ci_scope.py": "tries the choice of jobs; who names a file nothing reads is looked at in the night",
     "tests/test_affected_tests.py": "tries the choice of tests, partly on the checkout: what it finds there is looked at in the night",
     "tests/test_affected_tests_indirect_reach.py": "tries the choice of tests, partly on the checkout: what it finds there is looked at in the night",
     "tests/test_check_hygiene.py": "tries the hygiene check, which itself runs over every file on every pull request",
@@ -564,7 +565,6 @@ _TEXT_SCANS: dict[str, str] = {
     "tests/plugins/coder/test_step_table.py": "reads the text of localm/plugins/coder/*.py",
     "tests/test_bump_koboldcpp_pin.py": "reads the text of *",
     "tests/test_bump_sdcpp_pin.py": "reads the text of *",
-    "tests/test_check_llama_abi.py": "reads the text of localm/*.py",
     "tests/test_ci_schedule_split.py": "reads the text of .github/workflows/*",
     "tests/test_crash_watchdog_coder_jobs.py": "reads the text of localm/*.py",
     "tests/test_ctrlc_clean_stop.py": "reads the text of localm/*.py",
@@ -603,7 +603,6 @@ _TEXT_SCANS: dict[str, str] = {
     "tests/test_amx_weights_windows.py": "searches the text of localm/*.py",
     "tests/test_bugreport.py": "searches the text of docs/*",
     "tests/test_bugreport_live_lookups.py": "parses the text of tests/*.py and localm/bugreport/*.py",
-    "tests/test_check_hygiene_import_cycles.py": "parses the text of localm/*.py",
     "tests/test_config_reads_off_the_loop.py": "parses the text of localm/*.py",
     "tests/test_config_write.py": "parses the text of localm/plugins/*.py",
     "tests/test_doctor_exit_and_findings.py": "searches the text of localm/*.py",
@@ -2432,7 +2431,7 @@ def _by_file(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "
 
 
 def _is_doc(rel: str) -> bool:
-    return rel.startswith("docs/") or rel == "mkdocs.yml" or ("/" not in rel and rel.endswith(".md"))
+    return rel.startswith("docs/") or rel in ("mkdocs.yml", "LICENSE") or ("/" not in rel and rel.endswith(".md"))
 
 
 def tool_change(changed: list[str], graph: Graph) -> bool:

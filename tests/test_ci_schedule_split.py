@@ -288,7 +288,8 @@ def test_a_pull_request_starts_no_job_it_does_not_need():
     everything = _jobs_that_run(_scenario("pull_request"))
     assert SCOPED_JOBS <= everything
     assert "python-pr-gate-plan" in everything
-    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == {"mutation-scope", "merge-policy"}
+    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == (
+        everything - SCOPED_JOBS - {"python-pr-gate-plan", "python-pr-gate-shard"})
     for needed in ("", '["ubuntu-latest"]'):
         assert not {*SCOPED_JOBS, "python-pr-gate-plan"} & _jobs_that_run(_scenario("pull_request", needed=needed), failed="mutation-scope")
 

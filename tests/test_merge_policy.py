@@ -478,7 +478,7 @@ def _run(args, env_extra=None):
                               env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env_extra or {})})
 
 
-_SCOPE_ARGS = ["--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
+_SCOPE_ARGS = ["--result", "window-tests=skipped", "--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
                "--result", "optional-stacks=skipped", "--result", "real-update=skipped", "--scope", json.dumps(SCOPE)]
 _GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate-plan=success",
                           "--result", "python-pr-gate-shard=skipped",
@@ -583,7 +583,7 @@ def test_main_writes_the_summary_to_the_step_summary_file(tmp_path):
 def test_main_refuses_a_result_for_a_job_the_policy_does_not_know():
     proc = _run(["--full-ci", "false", "--result", "abi-check=success"])
     assert proc.returncode == 2
-    assert ("python-pr-gate-plan, python-pr-gate-shard, lint, gui-tests, proxy-tests, voice-stack, "
+    assert ("python-pr-gate-plan, python-pr-gate-shard, lint, window-tests, gui-tests, proxy-tests, voice-stack, "
             "optional-stacks, real-update, test, mutation-scope, mutation-test") in proc.stderr
 
 

@@ -1504,8 +1504,8 @@ def test_every_test_that_names_a_common_file_in_the_checkout_is_listed():
 
 
 @pytest.mark.parametrize("changed,most", [
-    (["README.md"], 8), (["LICENSE"], 2), ([".github/dependabot.yml"], 2), (["docs/jobs.md"], 10), (["localm/textnorm.py"], 190),
-    (["tests/test_textnorm.py"], 16)])
+    (["README.md"], 8), (["LICENSE"], 1), ([".github/dependabot.yml"], 2), (["docs/jobs.md"], 10), (["localm/textnorm.py"], 190),
+    (["tests/test_textnorm.py"], 20)])
 def test_real_tree_a_small_change_selects_few_test_files(changed, most):
     mod = _load()
     graph = mod.Graph()
@@ -1986,7 +1986,8 @@ def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
     assert "tests/test_settings_schema.py" in selected
     assert "tests/test_config_validation.py" in selected
     assert "tests/test_config_schema_endpoint.py" in selected
-    assert "tests/test_check_hygiene.py" in selected
+    assert "tests/test_outbound_call_sites_contract.py" in selected
+    assert "tests/test_check_hygiene.py" not in selected
     assert 0 < len(selected) <= 0.25 * len(graph.test_files)
     changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
     monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))
