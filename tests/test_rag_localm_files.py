@@ -423,7 +423,8 @@ def test_a_file_that_a_link_leads_to_is_hidden_wherever_the_link_lies(home):
         linked.add("today.log")
     except OSError:
         pass
-    collection, _ = _add("links", docs)
+    collection = Collection("links")
+    collection.add_paths([str(docs)], policy=_policy(home.parent, owner=True))
     assert {Path(d["path"]).name for d in collection.detail()["docs"]} == linked | {"note.txt"}
     key = _key(["rag"])
     assert _listed("links", key) == {"note.txt"} and _found("links", key) == {"palladium"}
@@ -450,12 +451,11 @@ def test_each_folder_is_looked_at_once(home, monkeypatch):
 def test_an_answer_is_not_kept_for_the_next_one(home):
     folder = home.parent / "docs"
     folder.mkdir()
-    (folder / "c1.json").write_text("x", encoding="utf-8")
-    before = LocalmFolders()
-    assert before.hold(folder / "c1.json") is False
+    (folder / "auth.json").write_text("x", encoding="utf-8")
+    assert LocalmFolders().hold(folder / "auth.json") is False
     shutil.rmtree(folder)
-    _link_folder(folder, home / "chats")
-    assert LocalmFolders().hold(folder / "c1.json") is True
+    _link_folder(folder, home)
+    assert LocalmFolders().hold(folder / "auth.json") is True
 
 
 def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
