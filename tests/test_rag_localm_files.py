@@ -478,7 +478,7 @@ def test_a_link_in_the_data_folder_that_leads_elsewhere_now_is_followed(home):
     assert Collection._hidden_in(meta, "a key") == {str(first / "m.md")}
     os.rmdir(middle) if sys.platform == "win32" else middle.unlink()
     _link_folder(middle, second)
-    assert Collection._hidden_in(meta, "a key") == {str(second / "m.md")}
+    assert Collection._hidden_in(meta, "a key") == {str(first / "m.md"), str(second / "m.md")}, "where it led before counts too"
 
 
 def test_without_a_document_it_is_shown_a_collection_is_not_there(home):
@@ -565,6 +565,29 @@ def test_a_key_adds_nothing_from_a_place_found_only_now(home, monkeypatch):
         confine_index_path(home / "chats" / "c1.json", _policy(home.parent, sender=key))
 
 
+@pytest.mark.parametrize("ask", [
+    lambda key: _found("shared", key) == {"palladium"}, lambda key: _listed("shared", key) == {"note.txt"},
+    lambda key: not Collection.is_there_for("chats", key)], ids=["search", "list", "there"])
+def test_each_question_of_a_key_finds_the_place_first(home, monkeypatch, ask):
+    key = _key(["rag"])
+    _add("shared", home)
+    _add("chats", home / "chats")
+    _as_before(home)
+    _move(home, monkeypatch)
+    assert ask(key)
+
+
+def test_a_way_is_kept_when_a_file_is_read_over_it(home, monkeypatch):
+    from localm.rag._store import confine
+    places.learn_places()
+    way = home.parent / "way"
+    _link_folder(way, home)
+    monkeypatch.setattr(confine, "resolve_keeping_mapped_drive", Path)
+    _add("shared", way / "chats")
+    assert Collection("shared").documents() == [str(way / "chats" / "c1.json")]
+    assert _kept(home) == {str(home): "", str(way): ""}
+
+
 def test_a_damaged_list_is_found_again(home, monkeypatch):
     key = _key(["rag"])
     _add("shared", home)
@@ -602,6 +625,7 @@ def test_another_way_to_the_data_folder_that_is_gone_stays_closed(home, when):
     if when == "read over it":
         places.note_ways([str(way / "chats" / "c1.json")])
     else:
+        places._learned.clear()
         assert _listed("shared", key) == {"note.txt"}
     assert _kept(home)[str(way)] == ""
     os.rmdir(way) if sys.platform == "win32" else way.unlink()
@@ -614,7 +638,7 @@ def test_other_documents_stay_open(home, monkeypatch, what):
     key = _key(["rag"])
     papers = home.parent / "papers"
     rel, text = {"there, the same chat": ("chats/c1.json", "Something about zirconium."),
-                 "gone, another chat": ("chats/c1.json", "A paper about zirconium"),
+                 "gone, another chat": ("chats/c1.json", "An essay about zirconium.."),
                  "gone, the same skill": ("skills/s.md", "Something about ruthenium.")}[what]
     for name, words in {"note.txt": "Something about palladium.", rel: text}.items():
         (papers / name).parent.mkdir(parents=True, exist_ok=True)
