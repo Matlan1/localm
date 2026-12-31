@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The languages a project is written in and the version each targets, read
-from the project's own files.
+from the project's own files. A folder without any build file has the languages
+of its source files, most files first and without a version.
 
 Detection only reads files; it never starts a process. Each language found is a
 :class:`ProjectLanguage` naming the file and key its version came from. The
-primary language comes first. A project with no signal yields an empty tuple,
-never a guess.
+primary language comes first. A project with no signal yields an empty tuple.
 
 Results are cached per project folder, keyed by the names and modification
 times of the build files in it (one directory listing per call), so a change to
@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
@@ -36,7 +37,8 @@ _ALIASES = languages.aliases()
 _EXTENSIONS = languages.by_ending("counted")
 _FILE_LANGUAGES = languages.by_ending("file")
 
-_COUNT_LIMIT = 2000
+_COUNT_LIMIT = 20_000
+_COUNT_FOLDERS = 500
 _COUNT_DEPTH = 8
 _READ_LIMIT = 512 * 1024
 
@@ -68,7 +70,9 @@ class ProjectLanguage:
     the Node version or ``Deno``; for JavaScript the Node version is ``version``.
     ``toolchain`` names the compiler or runtime the user set and the version
     it reports (``compiler g++ 13.2.0``), else the one the project's files ask
-    for (``toolchain go1.22.5``), "" for none; it is never the language version."""
+    for (``toolchain go1.22.5``), "" for none; it is never the language version.
+    ``files`` is None for a language a build file names; for one that only the
+    source files show it is their number, 0 when not all of them were counted."""
     name: str
     version: str = ""
     source: str = ""
@@ -77,6 +81,7 @@ class ProjectLanguage:
     runtime: str = ""
     target: str = ""
     toolchain: str = ""
+    files: Optional[int] = None
 
     def __post_init__(self) -> None:
         for name, limit in _FIELD_LIMITS.items():
@@ -551,30 +556,39 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
 #  Mixed projects: order by manifest, then by source file count                 #
 # --------------------------------------------------------------------------- #
 
-def _count_sources(root: Path) -> dict[str, int]:
+def _count_sources(root: Path) -> tuple[dict[str, int], bool]:
     """How many source files of each language sit in *root* (at most
-    ``_COUNT_LIMIT`` files and ``_COUNT_DEPTH`` folders deep, skipping the
-    folders the project map skips and the parts with build files of their
-    own)."""
+    ``_COUNT_LIMIT`` files in ``_COUNT_FOLDERS`` folders and ``_COUNT_DEPTH``
+    folders deep, the upper folders first, skipping links, the folders the project
+    map skips and the parts with build files of their own), and whether none of
+    these limits ended the count."""
     counts: dict[str, int] = {}
-    seen = 0
-    stack = [(root, 0)]
-    while stack and seen < _COUNT_LIMIT:
-        folder, depth = stack.pop()
+    seen = folders = 0
+    whole = True
+    queue = deque([(root, 0)])
+    while queue:
+        if seen >= _COUNT_LIMIT or folders >= _COUNT_FOLDERS:
+            return counts, False
+        folder, depth = queue.popleft()
+        folders += 1
         try:
             entries = list(os.scandir(folder))
         except OSError:
             continue
+        if depth and any(_is_build_file(entry.name) for entry in entries):
+            continue
         for entry in entries:
             if seen >= _COUNT_LIMIT:
-                break
+                return counts, False
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if (depth < _COUNT_DEPTH and entry.name not in _SKIP_DIRS
-                            and not entry.name.startswith(".")
-                            and entry.name not in PROJECT_VENV_NAMES
-                            and not has_build_file(Path(entry.path))):
-                        stack.append((Path(entry.path), depth + 1))
+                    if (entry.name in _SKIP_DIRS or entry.name.startswith(".")
+                            or entry.name in PROJECT_VENV_NAMES or entry.is_junction()):
+                        continue
+                    if depth >= _COUNT_DEPTH:
+                        whole = False
+                    else:
+                        queue.append((Path(entry.path), depth + 1))
                     continue
             except OSError:
                 continue
@@ -582,7 +596,24 @@ def _count_sources(root: Path) -> dict[str, int]:
             lang = _EXTENSIONS.get(os.path.splitext(entry.name)[1].lower())
             if lang:
                 counts[lang] = counts.get(lang, 0) + 1
-    return counts
+    return counts, whole
+
+
+def _of_loose_files(root: Path) -> tuple[ProjectLanguage, ...]:
+    """The languages of the source files in *root*, a folder without a build
+    file, most files first. Empty for a drive's root and the user's own folder."""
+    try:
+        home = near_path(Path.home())
+    except (OSError, RuntimeError):
+        home = None
+    root = near_path(os.path.abspath(root))
+    if root.parent == root or root == home:
+        return ()
+    counts, whole = _count_sources(root)
+    return tuple(
+        ProjectLanguage(name, files=n if whole else 0,
+                        source=f"{n} source file{'s' if n > 1 else ''}" if whole else "source files")
+        for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
 
 
 def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, ...]:
@@ -594,9 +625,11 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     python = _python(root, names)
     if python is not None:
         found.append(python)
+    if not found and not entries:
+        return _of_loose_files(root)
     if len(found) < 2:
         return tuple(found)
-    counts = _count_sources(root)
+    counts, _whole = _count_sources(root)
     c_family = [lang for lang in found if lang.name in ("c", "cpp")]
     if len(c_family) == 2 and any(counts.get(lang.name) for lang in c_family):
         found = [lang for lang in found
@@ -613,6 +646,10 @@ _cache: dict[str, tuple[tuple, tuple[ProjectLanguage, ...], float]] = {}
 _cache_lock = threading.Lock()
 
 
+def _is_build_file(name: str) -> bool:
+    return name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES)
+
+
 def _signature(root: Path) -> tuple[tuple, list[Path]]:
     """The cache key of *root* and its build-file entries."""
     root = near_path(root)
@@ -626,7 +663,7 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
         name = entry.name
         found = root / name
         try:
-            if name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES):
+            if _is_build_file(name):
                 st = found.stat()
                 entries.append(found)
                 key.append((name, st.st_mtime_ns, st.st_size))
@@ -816,8 +853,9 @@ def _find_subprojects(root: Path) -> list[str]:
 
 
 def detect_languages(cwd: Path) -> tuple[ProjectLanguage, ...]:
-    """The languages of the project in *cwd*, primary first; empty when the
-    folder gives no signal. Never raises; never starts a process."""
+    """The languages of the project in *cwd*, primary first: those its build
+    files name, or, without a build file, those of its source files. Empty when
+    the folder gives no signal. Never raises; never starts a process."""
     root = near_path(cwd)
     key, entries = _signature(root)
     cache_key = os.path.normcase(os.path.abspath(root))

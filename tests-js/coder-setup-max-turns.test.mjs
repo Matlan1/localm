@@ -65,6 +65,21 @@ test("a project whose settings cannot be read is named in the page's words, at t
   assert.doesNotMatch(doc.getElementById("toast").textContent, /silently drop/);
 });
 
+test("the form says from how many source files it has a language, in the page's language", async () => {
+  const detected = [{ name: "python", version: "", label: "Python", source: "2 source files", files: 2 },
+    { name: "go", version: "", label: "Go", source: "1 source file", files: 1 },
+    { name: "rust", version: "2021", label: "Rust (edition 2021)", source: "Cargo.toml edition", files: null },
+    { name: "java", version: "", label: "Java", source: "source files", files: 0 }];
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => ({
+    ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).startsWith("/api/coder/languages") ? { authorized: true, detected } : {}) }) });
+  win.document.getElementById("setup-cwd").value = "/loose";
+  await win.refreshLanguages();
+  const out = win.document.getElementById("setup-language-detected");
+  assert.equal(out.textContent,
+    "Detected: Python (2 source files); Go (1 source file); Rust (edition 2021) (Cargo.toml edition); Java (source files).");
+});
+
 test("the empty fields of the form show what the project's settings say", async () => {
   const project = { max_turns: 20, temperature: 0.3, seed: 0 };
   const { window: win } = loadAppWithPages({ fetchImpl: async (url) => ({
