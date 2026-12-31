@@ -17,9 +17,7 @@ from typing import Any, Callable, Iterator, Optional
 from localm import textfile
 
 from . import grammars, languages
-from .languages.powershell import POWERSHELL
 from .languages.queries import QUERIES
-from .languages.shell import SHELL
 
 # The kinds of a place, in the order an answer shows them.
 DECLARED, CALLED, OTHER, TEXT, UNREAD, COMMENT = "declared", "called", "other", "text", "unread", "comment"
@@ -122,8 +120,11 @@ def needle(name: str, ending: str) -> tuple[str, bool]:
     return short or whole, bool(_ANY_CASE.search(ending))
 
 
-# The endings of scripts, where a hyphen between letters goes on with a name (``Get-Item``, ``apt-get``).
-_SCRIPTS = frozenset((*SHELL.endings, *POWERSHELL.endings))
+# A hyphen between a letter and a name, before it or behind it, as in ``apt-get`` and ``Get-Item``.
+_HYPHEN_BEFORE = re.compile(rb"[A-Za-z0-9_]-")
+_HYPHEN_BEHIND = re.compile(rb"-[A-Za-z_]")
+# The kind of a place in a script that is only a part of a longer name, which is no use.
+_PART = "part"
 # What may stand in a node of a script's name before the name, and behind it.
 _BEFORE_NAME = re.compile(rb"(?:.*[$:\\/{])?", re.S)
 _BEHIND_NAME = re.compile(rb"\}?(?:\.(?:sh|bash|ps1|psm1))?")
@@ -132,15 +133,14 @@ _BEHIND_NAME = re.compile(rb"\}?(?:\.(?:sh|bash|ps1|psm1))?")
 def _pattern(name: str, ending: str) -> re.Pattern[bytes]:
     """*name* in UTF-8 text where no ASCII letter goes on with it, or behind ``\\n``, ``\\r`` or ``\\t``; ``save!`` and ``empty?`` end
     where they are written, and are other names than ``save`` in Ruby. ``$`` is a letter of a name in
-    JavaScript and TypeScript. In a script a hyphen between a letter and the name goes on with it."""
+    JavaScript and TypeScript."""
     whole, short = _written(name, ending)
     letter = rb"[\w" + (b"$" if ending in _DOLLAR else b"") + b"]"
     end = b""
     if whole[-1].isalnum() or whole[-1] in "_$":
-        end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + (rb"|-[A-Za-z_]" if ending in _SCRIPTS else b"") + b")"
+        end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + b")"
     words = b"|".join(re.escape(word.encode("utf-8")) for word in (whole, short) if word)
-    start = b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))" + (rb"(?<![A-Za-z0-9_]-)" if ending in _SCRIPTS else b"")
-    return re.compile(start + b"(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
+    return re.compile(b"(?:(?<!" + letter + rb")|(?<=\\[nrt]))(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
 
 
 # Letters of the scripts that put no space between a word and the next or what is added to it: Thai, Lao, Burmese, Khmer, Japanese,
@@ -393,8 +393,11 @@ def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callabl
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
             at = bisect_left(starts, name.start_byte) if name is not None else 0
-            if name is not None and at < len(hits) and hits[at][1] <= name.end_byte and (key not in ("bash", "powershell") or (
-                    _BEFORE_NAME.fullmatch(data, name.start_byte, hits[at][0]) and _BEHIND_NAME.fullmatch(data, hits[at][1], name.end_byte))):
+            if name is not None and key in ("bash", "powershell"):      # the whole name, not a word of a path or a longer name
+                while at < len(hits) and hits[at][1] <= name.end_byte and not (
+                        _BEFORE_NAME.fullmatch(data, name.start_byte, hits[at][0]) and _BEHIND_NAME.fullmatch(data, hits[at][1], name.end_byte)):
+                    at += 1
+            if name is not None and at < len(hits) and hits[at][1] <= name.end_byte:
                 if word != VALUE and declaration and key in ("c", "cpp") and _is_macro(declaration, name, data):
                     kinds[starts[at]] = OTHER, "macro"
                 else:
@@ -428,6 +431,9 @@ def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callabl
         kind, word = kinds.get(start) or _place(root, start, end, rows)
         names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
         node = root.descendant_for_byte_range(start, end) if kind == OTHER else None
+        if node is not None and key in ("bash", "powershell") and node.type not in ("variable", "variable_name") and (
+                _HYPHEN_BEFORE.fullmatch(data, max(0, start - 2), start) or _HYPHEN_BEHIND.fullmatch(data, end, min(len(data), end + 2))):
+            kind = _PART
         found.append((kind, word, ".".join(n for n in names[-2:] if n), _binds(node) if node is not None else ""))
     return found
 
@@ -508,7 +514,7 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         if before and before.group(2) and key not in _ARROWS:
             before = None
         kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
-        if only_text and kind not in (TEXT, COMMENT):
+        if kind == _PART or only_text and kind not in (TEXT, COMMENT):
             continue
         if kind == DECLARED and "selves" in QUERIES[key].traits:
             before = None

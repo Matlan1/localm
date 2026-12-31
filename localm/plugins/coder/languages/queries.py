@@ -189,7 +189,8 @@ QUERIES = {
 """, """
 (class_property_definition (variable) @name) @t
 (enum_member (simple_name) @name) @t
-(program (statement_list (pipeline (assignment_expression (left_assignment_expression) @name) @t)))
+((program (statement_list (pipeline (assignment_expression (left_assignment_expression) @name) @t)))
+  (#match? @name "^([^$=]*])?[$]([{][^}]*[}]|[A-Za-z0-9_:]+)$"))
 """, """
 (command (command_name) @f)
 (command (command_name_expr (command_name) @f))
