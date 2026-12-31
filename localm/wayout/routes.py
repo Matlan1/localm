@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import socket
 import threading
 import time
 import urllib.parse
@@ -35,7 +36,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 @dataclass(frozen=True)
 class Way:
     """One way out. *kind* is ``direct``, ``http``, ``https``, ``socks5`` or ``socks4``;
-    *source* says who named it: ``environment``, ``system`` or ``script``."""
+    *source* says who named it: ``environment``, ``system``, ``script`` or ``detected``."""
 
     kind: str = "direct"
     host: str = ""
@@ -160,6 +161,7 @@ def forget() -> None:
     with _lock:
         _kept.clear()
         _silent.clear()
+        _detected[:] = [None, 0.0]
 
 
 def did_not_answer(way: Way) -> None:
@@ -212,6 +214,48 @@ def _from_system(scheme: str, host: str, port: int) -> list:
     if isinstance(entry[0], WayUnknown):
         raise entry[0]
     return entry[0] or [DIRECT]
+
+
+#: How long the answer "is there a proxy script on this network" is used again.
+DETECTED_S = 600.0
+_OUTSIDE = ("github.com", 443)
+_OUTSIDE_TIMEOUT_S = 4.0
+_detecting = threading.Lock()
+_detected: list = [None, 0.0]
+
+
+def _outside_reached() -> bool:
+    """True when a host of LocaLM's own downloads answers directly: then only the address
+    asked for is out of reach, not the internet."""
+    try:
+        socket.create_connection(_OUTSIDE, _OUTSIDE_TIMEOUT_S).close()
+        return True
+    except OSError:
+        return False
+
+
+def detected(url: str) -> list:
+    """The ways a proxy script found on the network gives for *url*, for an address the
+    direct way did not reach; [] when there is none. Looks only when the system is set to,
+    no other proxy is set, and nothing outside answers directly. One look, found or not,
+    holds for ``DETECTED_S``."""
+    from localm.wayout import system
+    parts = urllib.parse.urlsplit(url)
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").rstrip(".")
+    port = parts.port or _DEFAULT_PORTS.get(scheme, 443)
+    with _detecting:
+        if _detected[1] < time.monotonic():
+            there = (_from_environment("https") is None and system.settings() is None
+                     and system.detects() and not _outside_reached())
+            _detected[:] = [there, time.monotonic() + DETECTED_S]
+        if not _detected[0]:
+            return []
+        try:
+            return system.detected_ways(scheme, host, port)
+        except WayUnknown as exc:
+            logger.debug("way out: %s", exc)
+            _detected[0] = False
+            return []
 
 
 def ways(url: str) -> list:

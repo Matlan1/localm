@@ -181,14 +181,49 @@ class _AddressFallbackMixin:
         raise last_exc
 
 
-class _PinnedHTTPConnection(_AddressFallbackMixin, HTTPConnection):
+class _RouteMixin(_AddressFallbackMixin):
+    """Connection that dials its pinned addresses, or asks ``_localm_route`` for its
+    socket. Where no address answers, ``_localm_otherwise()`` may name a route, or None.
+    An https connection lets its route judge the server after the TLS handshake, before
+    anything of a request is sent."""
+
+    _localm_route: Any = None
+    _localm_otherwise: Optional[Callable[[], Any]] = None
+
+    def _new_conn(self):
+        if self._localm_route is None:
+            try:
+                return super()._new_conn()
+            except (NewConnectionError, ConnectTimeoutError):
+                self._localm_route = self._localm_otherwise() if self._localm_otherwise else None
+                if self._localm_route is None:
+                    raise
+        timeout = self.timeout if isinstance(self.timeout, (int, float)) else None
+        return self._localm_route.open(self.port, timeout)
+
     def getresponse(self):
         return _read_head(self.sock, super().getresponse)
 
 
-class _PinnedHTTPSConnection(_AddressFallbackMixin, HTTPSConnection):
-    def getresponse(self):
-        return _read_head(self.sock, super().getresponse)
+class _PinnedHTTPConnection(_RouteMixin, HTTPConnection):
+    pass
+
+
+class _PinnedHTTPSConnection(_RouteMixin, HTTPSConnection):
+    def connect(self):
+        try:
+            super().connect()
+        except (OSError, UrllibSSLError) as exc:
+            if self._localm_route is not None:
+                self._localm_route.distrusted(exc)
+            raise
+        if self._localm_route is None:
+            return
+        try:
+            self._localm_route.judge(self.sock)
+        except BaseException:
+            self.close()
+            raise
 
 
 def _pool_ips(pool) -> tuple[str, ...]:
@@ -264,13 +299,17 @@ class PinnedIPAdapter(HTTPAdapter):
     the TCP connect to the previous one fails. Raises ``ValueError`` for an
     empty sequence."""
 
-    def __init__(self, pinned_ip: Union[str, Sequence[str]], **kwargs):
+    def __init__(self, pinned_ip: Union[str, Sequence[str]], *, context: Any = None,
+                 otherwise: Optional[Callable[[], Any]] = None, **kwargs):
         self._pinned_ip = _as_ip_tuple(pinned_ip)
+        self._context, self._otherwise = context, otherwise
         if not self._pinned_ip or not all(self._pinned_ip):
             raise ValueError("PinnedIPAdapter needs at least one address")
         super().__init__(**kwargs)
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        if self._context is not None:
+            pool_kwargs["ssl_context"] = self._context
         self.poolmanager = _PinnedPoolManager(
             self._pinned_ip,
             num_pools=connections,
@@ -278,6 +317,11 @@ class PinnedIPAdapter(HTTPAdapter):
             block=block,
             **pool_kwargs,
         )
+        if self._otherwise is not None:
+            otherwise = staticmethod(self._otherwise)
+            self.poolmanager.pool_classes_by_scheme = {
+                scheme: _with(pool, _localm_otherwise=otherwise)
+                for scheme, pool in self.poolmanager.pool_classes_by_scheme.items()}
 
 
 def _leave_redirect_body(resp: requests.Response, **_kwargs) -> None:
@@ -289,47 +333,16 @@ def _leave_redirect_body(resp: requests.Response, **_kwargs) -> None:
         resp._content, resp._content_consumed = b"", True
 
 
-class _RoutedMixin:
-    """Connection that asks ``_localm_route`` for its socket. An https one lets the route
-    judge the server after the TLS handshake, before anything of a request is sent."""
-
-    _localm_route: Any = None
-
-    def _new_conn(self):
-        timeout = self.timeout if isinstance(self.timeout, (int, float)) else None
-        return self._localm_route.open(self._dns_host, self.port, timeout)
-
-
-class _RoutedHTTPConnection(_RoutedMixin, _PinnedHTTPConnection):
-    pass
-
-
-class _RoutedHTTPSConnection(_RoutedMixin, _PinnedHTTPSConnection):
-    def connect(self):
-        try:
-            super().connect()
-        except (OSError, UrllibSSLError) as exc:
-            self._localm_route.distrusted(exc)
-            raise
-        try:
-            self._localm_route.judge(self.sock)
-        except BaseException:
-            self.close()
-            raise
-
-
-class _RoutedHTTPPool(HTTPConnectionPool):
-    ConnectionCls = _RoutedHTTPConnection
-
-
-class _RoutedHTTPSPool(HTTPSConnectionPool):
-    ConnectionCls = _RoutedHTTPSConnection
+def _with(pool: type, **attributes: Any) -> type:
+    """*pool* whose connections carry *attributes*."""
+    connection = type(pool.ConnectionCls.__name__, (pool.ConnectionCls,), attributes)   # type: ignore[attr-defined]
+    return type(pool.__name__, (pool,), {"ConnectionCls": connection})
 
 
 class RoutedAdapter(HTTPAdapter):
     """A ``requests`` transport adapter whose connections come from *route*:
-    ``route.open(host, port, timeout)`` returns a connected socket, ``route.judge(sock)``
-    raises when the server behind a finished TLS handshake is not to be used, and
+    ``route.open(port, timeout)`` returns a connected socket, ``route.judge(sock)`` raises
+    when the server behind a finished TLS handshake is not to be used, and
     ``route.distrusted(exc)`` may raise its own error for a failed one. *context* holds the
     certificates to trust."""
 
@@ -340,27 +353,27 @@ class RoutedAdapter(HTTPAdapter):
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
         manager = PoolManager(num_pools=connections, maxsize=maxsize, block=block,
                               ssl_context=self._context, **pool_kwargs)
-        route = self._route
         manager.pool_classes_by_scheme = {
-            scheme: type(pool.__name__, (pool,), {"ConnectionCls": type(
-                pool.ConnectionCls.__name__, (pool.ConnectionCls,), {"_localm_route": route})})
-            for scheme, pool in (("http", _RoutedHTTPPool), ("https", _RoutedHTTPSPool))}
+            "http": _with(_PinnedHTTPConnectionPool, _localm_route=self._route),
+            "https": _with(_PinnedHTTPSConnectionPool, _localm_route=self._route)}
         self.poolmanager = manager
 
 
 def routed_session(route: Any, context: Any) -> requests.Session:
     """A ``requests.Session`` whose http(s) traffic goes the way *route* opens (see
     ``RoutedAdapter``). ``trust_env`` is off as in ``pinned_session``: *route* alone
-    decides about proxies."""
+    decides about proxies. The body of a redirect is not read."""
     session = requests.Session()
     session.trust_env = False
+    session.hooks["response"].append(_leave_redirect_body)
     adapter = RoutedAdapter(route, context)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session
 
 
-def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:
+def pinned_session(pinned_ip: Union[str, Sequence[str]], *, context: Any = None,
+                   otherwise: Optional[Callable[[], Any]] = None) -> requests.Session:
     """A ``requests.Session`` whose http(s) traffic is pinned to
     ``pinned_ip``: one address, or a non-empty sequence of pre-validated
     addresses of the same host dialled in order, the next one only when the
@@ -379,11 +392,14 @@ def pinned_session(pinned_ip: Union[str, Sequence[str]]) -> requests.Session:
     ``_pinned_ip``), so the pin above is bypassed entirely rather than merely
     weakened. The same flag also stops ``requests`` from auto-attaching
     ``.netrc`` credentials to a request the caller never asked to authenticate.
+
+    *context* holds the certificates to trust, instead of the public list alone. When no
+    address answers, *otherwise* is asked for a route (see ``RoutedAdapter``) or None.
     """
     session = requests.Session()
     session.trust_env = False
     session.hooks["response"].append(_leave_redirect_body)
-    adapter = PinnedIPAdapter(pinned_ip)
+    adapter = PinnedIPAdapter(pinned_ip, context=context, otherwise=otherwise)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session

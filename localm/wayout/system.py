@@ -14,6 +14,7 @@ import queue
 import re
 import sys
 import threading
+from dataclasses import replace
 from typing import Any, Hashable, Optional
 
 from localm.wayout.routes import DIRECT, Way, WayUnknown, parse_proxy
@@ -157,12 +158,14 @@ def _windows_settings() -> Optional[tuple]:
 
 _ERROR, _DONE = 0x00200000, 0x01000000
 _ASYNC, _NO_PROXY, _SCRIPT = 0x10000000, 1, 2
+_DETECT, _DETECT_BOTH = 1, 3
 _SOCKS, _PENDING = 3, 997
 
 
-def _windows_script(script: str, url: str) -> list:
+def _windows_script(script: Optional[str], url: str) -> list:
+    """The ways *script* gives for *url*; None looks for a script on the network."""
     import ctypes as c
-    lib = _winhttp()
+    lib, name = _winhttp(), script or "of this network"
     done, failed = threading.Event(), []
 
     def called(_handle, _context, status, info, _length):
@@ -172,20 +175,21 @@ def _windows_script(script: str, url: str) -> list:
 
     session = lib.WinHttpOpen("LocaLM", _NO_PROXY, None, None, _ASYNC)
     if not session:
-        raise script_silent(script)
+        raise script_silent(name)
     resolver, keep = c.c_void_p(), lib.Callback(called)
     try:
         lib.WinHttpSetTimeouts(session, *[int(LIMIT_S * 1000)] * 4)
         lib.WinHttpSetStatusCallback(session, keep, _ERROR | _DONE, None)
         if lib.WinHttpCreateProxyResolver(session, c.byref(resolver)):
-            raise script_silent(script)
-        options = lib.Options(_SCRIPT, 0, script, None, 0, False)
+            raise script_silent(name)
+        options = (lib.Options(_SCRIPT, 0, script, None, 0, False) if script else
+                   lib.Options(_DETECT, _DETECT_BOTH, None, None, 0, False))
         code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), None)
         if code not in (0, _PENDING) or not done.wait(LIMIT_S) or failed:
-            raise script_silent(script)
+            raise script_silent(name)
         result = lib.Result()
         if lib.WinHttpGetProxyResult(resolver, c.byref(result)):
-            raise script_silent(script)
+            raise script_silent(name)
         try:
             found = []
             for entry in result.entries[:result.count]:
@@ -396,6 +400,31 @@ def _linux_ways(url: str) -> list:
 
 
 # --------------------------------------------------------------------------- #
+
+def detects() -> bool:
+    """True when the system is set to look for a proxy script on the network by itself. A
+    Linux desktop does that through libproxy already."""
+    if sys.platform == "win32":
+        import ctypes as c
+        lib = _winhttp()
+        found = lib.Settings()
+        if not lib.WinHttpGetIEProxyConfigForCurrentUser(c.byref(found)):
+            return False
+        free = c.WinDLL("kernel32").GlobalFree
+        free.argtypes, free.restype = [c.c_void_p], c.c_void_p
+        for pointer in (found.script, found.proxy, found.bypass):
+            if pointer:
+                free(pointer)
+        return bool(found.detect)
+    return False
+
+
+def detected_ways(scheme: str, host: str, port: int) -> list:
+    """The ways a script found on the network gives for an address, each with the source
+    ``detected``. Raises WayUnknown when the network offers none."""
+    return [way if way.direct else replace(way, source="detected")
+            for way in _windows_script(None, _url_for(scheme, host, port))]
+
 
 def settings() -> Optional[Hashable]:
     """What the system has set, as a value that changes with it; None when nothing is set

@@ -159,13 +159,14 @@ def issuer_shown(way: Way, host: str) -> str:
 
 
 def check(sock: Any, way: Way, host: str) -> None:
-    """Return when the server at the other end of *sock*, a TLS connection to *host*
-    through the proxy *way*, is the one asked for; else raise NotProven."""
+    """Return when the server at the other end of *sock*, a TLS connection to *host* by
+    *way*, is the one asked for; else raise NotProven. By the direct way only a certificate
+    of the public list counts."""
     chain = verified_chain(sock)
     if is_public(chain):
         return
     if not chain:
         raise NotProven(host, "unknown")
     key, issuer = _signer(chain)
-    if not _signs_with(way, key):
+    if way.direct or not _signs_with(way, key):
         raise NotProven(host, issuer)

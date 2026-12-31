@@ -27,7 +27,8 @@ _NAME_RE = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 
 _FROM = {"environment": "from the environment variables",
          "system": "from the settings of this computer",
-         "script": "from the proxy script of this computer"}
+         "script": "from the proxy script of this computer",
+         "detected": "found on this network"}
 
 
 class ProxyFault(OSError):

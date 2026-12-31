@@ -52,7 +52,7 @@ import os
 import re
 import socket
 import urllib.parse
-from typing import Optional
+from typing import Any, Optional
 
 from localm import __version__
 from localm.debuglog import logger
@@ -455,7 +455,7 @@ def check_url(url: str, *, allow_when_off: bool = False,
             raise NetworkPolicyError(_link_local_refusal(host))
     elif search_backend and is_search_backend_origin(url, cfg):
         _check_search_backend_address(host)
-    else:
+    elif not (url.lower().startswith("https:") and _placeholders(host)):
         _check_public_address(host)
 
 
@@ -647,6 +647,25 @@ def _literal_ip(host: str):
     except ValueError:
         return None
     return _embedded_ipv4(ip) or ip
+
+
+#: Addresses that VPN programs answer with for every name; the program knows the real one
+#: (RFC 2544 sets the range aside, no server has one).
+_PLACEHOLDER_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _placeholders(host: str) -> list[str]:
+    """The addresses of *host*, a name, when all of them are placeholders of a VPN program
+    (``_PLACEHOLDER_NET``), else []."""
+    if _literal_ip(host) is not None:
+        return []
+    try:
+        found = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
+        if found and all(ipaddress.ip_address(ip.partition("%")[0]) in _PLACEHOLDER_NET for ip in found):
+            return sorted(found)
+    except (OSError, ValueError):
+        pass                                   # the caller's own look-up says what is wrong
+    return []
 
 
 def _check_public_address(host: str) -> None:
@@ -910,6 +929,22 @@ def told(exc: BaseException) -> str:
     return plain
 
 
+def _refuse_odd_port(url: str) -> None:
+    """Refuse an address a model or a page chose when a proxy is on the way and its port
+    is not the usual one for http or https."""
+    from localm.wayout import routes
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.port in (None, 80, 443):
+        return
+    try:
+        if all(way.direct for way in routes.ways(url)):
+            return
+    except routes.WayUnknown:
+        return                                 # the session that follows says what is wrong
+    raise NotReached(f"{parsed.hostname}:{parsed.port} was not opened: behind the proxy LocaLM "
+                     "opens web pages at the ports 80 and 443 only.", _behind_proxy(parsed.hostname or ""))
+
+
 def _behind_proxy(host: str) -> str:
     return f"LocaLM could not open {host} through the proxy."
 
@@ -921,16 +956,18 @@ _OTHER_NAME = 62
 class _Route:
     """The connections of one session to one host when a proxy is on the way (see
     ``netpin.RoutedAdapter``). Each way is tried with its own check: the direct one dials
-    *pinned*, the addresses that may be dialled; a proxy is given the name for https,
-    whose server ``judge`` then checks, and for http one of the *looked_up* addresses."""
+    *pinned*, the addresses looked up and checked here; a proxy is given the name for
+    https, whose server ``judge`` then checks, and for http one of *pinned*. With
+    *placeholders* the direct addresses say nothing about where they lead, and the server
+    has to show a certificate of the public list."""
 
-    def __init__(self, scheme: str, host: str, ways: list, pinned: list, looked_up: list,
-                 inside_too: bool):
-        self.scheme, self.host, self.ways = scheme, host, ways
-        self.pinned, self.looked_up, self.inside_too = pinned, looked_up, inside_too
-        self._way = None
+    def __init__(self, scheme: str, host: str, ways: list, pinned: list, inside_too: bool,
+                 placeholders: bool = False):
+        self.scheme, self.host, self.ways, self.pinned = scheme, host, ways, pinned
+        self.inside_too, self.placeholders = inside_too, placeholders
+        self._way: Any = None
 
-    def open(self, _host: str, port: int, timeout):
+    def open(self, port: int, timeout):
         from localm.wayout import routes, tunnel
         failed = None
         for way in self.ways:
@@ -966,7 +1003,7 @@ class _Route:
         if self.scheme == "https":
             return tunnel.open_tunnel(way, self.host, port, timeout)
         failed: Optional[BaseException] = None
-        for address in self.looked_up:
+        for address in self.pinned:
             try:
                 return tunnel.open_tunnel(way, address, port, timeout)
             except (tunnel.ProxySilent, tunnel.ProxySignIn):
@@ -978,9 +1015,9 @@ class _Route:
             "the plain one leads, so it was not opened.", _behind_proxy(self.host)) from failed
 
     def judge(self, sock) -> None:
-        """Raise ServerNotProven when a proxy led to *sock* and its server does not show
-        that it is the one asked for."""
-        if self._way is None or self._way.direct or self.inside_too:
+        """Raise ServerNotProven when a proxy, or a placeholder address, led to *sock* and
+        its server does not show that it is the one asked for."""
+        if self._way is None or self.inside_too or (self._way.direct and not self.placeholders):
             return
         from localm.wayout import proof
         try:
@@ -1089,7 +1126,17 @@ def _route(scheme: str, host: str, ways: list, pinned: list) -> Optional[_Route]
         return None
     if not pinned:
         _refuse_inside_name(host, inside_too)
-    return _Route(scheme, host, ways, pinned, pinned, inside_too)
+    return _Route(scheme, host, ways, pinned, inside_too)
+
+
+def _found_on_the_network(url: str, host: str, pinned: list) -> Optional[_Route]:
+    """The route to *url* by a proxy found on the network, for an address the direct way
+    did not reach, or None."""
+    from localm.wayout import routes
+    found = routes.detected(url)
+    if all(way.direct for way in found):
+        return None
+    return _route(urllib.parse.urlsplit(url).scheme, host, found, pinned)
 
 
 def _session_for(url: str, *, search_backend: bool = False,
@@ -1121,23 +1168,35 @@ def _session_for(url: str, *, search_backend: bool = False,
     parsed = urllib.parse.urlparse(url)
     exempt = search_backend and is_search_backend_origin(url, _config())
     host = _canonical_host(parsed.hostname or "")
-    ips = _resolve_pinned_all(host, search_backend=True) if exempt else _resolve_pinned_all(host)
+    if exempt:
+        ips = _resolve_pinned_all(host, search_backend=True)
+    else:
+        ips = (_placeholders(host) if parsed.scheme == "https" else []) or _resolve_pinned_all(host)
     if ipv4_only:
         ips = [ip for ip in ips
                if ":" not in ip or ipaddress.ip_address(ip) in _NAT64_WELL_KNOWN_NET]
-    if not exempt:
-        from localm.wayout import proof, routes
-        try:
-            ways = routes.ways(url)
-        except routes.WayUnknown as exc:
-            raise NotReached(str(exc)) from exc
-        route = (_route(parsed.scheme, host, ways, ips)
-                 if any(not way.direct for way in ways) else None)
-        if route is not None:
-            return netpin.routed_session(route, proof.tls_context())
-    if not ips:
-        raise UnresolvableHost(_not_found(parsed.hostname or ""))
-    return netpin.pinned_session(ips)
+    if exempt:
+        if not ips:
+            raise UnresolvableHost(_not_found(parsed.hostname or ""))
+        return netpin.pinned_session(ips)
+    from localm.wayout import proof, routes
+    try:
+        ways = routes.ways(url)
+    except routes.WayUnknown as exc:
+        raise NotReached(str(exc)) from exc
+    standing_in = bool(ips) and all(ipaddress.ip_address(ip) in _PLACEHOLDER_NET for ip in ips)
+    route = (_route(parsed.scheme, host, ways, [] if standing_in else ips)
+             if any(not way.direct for way in ways) else None)
+    if route is None and standing_in:
+        route = _Route(parsed.scheme, host, ways, ips, False, placeholders=True)
+    if route is None and not ips:
+        route = _found_on_the_network(url, host, ips)
+        if route is None:
+            raise UnresolvableHost(_not_found(parsed.hostname or ""))
+    if route is not None:
+        return netpin.routed_session(route, proof.tls_context())
+    return netpin.pinned_session(ips, context=proof.tls_context(),
+                                 otherwise=lambda: _found_on_the_network(url, host, ips))
 
 
 class ResponseTooLarge(Exception):
@@ -1424,6 +1483,7 @@ def safe_fetch_bytes(
     for _ in range(_MAX_REDIRECTS + 1):
         check_cancelled(cancelled)
         check_url(current, allow_when_off=allow_when_off)
+        _refuse_odd_port(current)
         current = encrypted_first(current)
         parsed = urllib.parse.urlparse(current)
         hop_headers = (extra_headers if original_origin is not None
