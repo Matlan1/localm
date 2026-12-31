@@ -218,6 +218,9 @@ _DJANGO = {"manage.py": "", "requirements.txt": "", "app/tests.py": "", "spec/x_
 
 
 @pytest.mark.parametrize("files, kind", [
+    ({**_PEST, "package.json": "{}", **dict.fromkeys(("a.jsx", "b.jsx", "c.jsx", "d.jsx", "scripts/gen.py", "requirements.txt"), "")}, "pest"),
+    ({**_RAILS, "app/a.rb": "", "package.json": "{}", **dict.fromkeys(("a.js", "b.js", "c.js", "d.js", "scripts/gen.py"), "")}, "minitest"),
+    ({"gems.rb": "", "lib/a.rb": "", "a.js": "", "b.js": "", "c.js": "", "package.json": "{}", "spec/a_spec.rb": _SPEC}, "rspec"),
     (_DJANGO, "python"), ({**_DJANGO, "Gemfile": ""}, "python"), ({"Makefile": "all:\n", "a.c": "", "b.c": "", "test/test_x.rb": _MINI}, "none"),
     ({"Makefile": "all:\n", "lib/a.rb": "", "test/test_x.rb": _MINI}, "minitest"), ({"a.go": "", "b.go": "", "Gemfile": "", "spec/x_spec.rb": _SPEC}, "rspec"),
     ({**_PY, "spec/x_spec.rb": _SPEC}, "python"), ({**_PY, "composer.json": '{"scripts": {"test": "x"}}'}, "python"), ({**_PY, **_UNIT}, "phpunit"),

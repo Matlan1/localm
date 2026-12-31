@@ -132,6 +132,7 @@
   "composer.json": false,
   "deno.json": false,
   "deno.jsonc": false,
+  "gems.rb": false,
   "global.json": false,
   "go.mod": false,
   "makefile": true,

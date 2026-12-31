@@ -1264,7 +1264,7 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     Kinds are tried in ``testrunners.preferred_order``: the user's language
     choice first, then cargo, go, js, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest,
     python, cmake, meson, make. Where the project is first of another language, the kinds of PHP and Ruby count
-    only with a composer.json, a Gemfile or a gemspec, and after its own tests. A kind that cannot run falls through to the next. A
+    only with a composer.json, a Gemfile or a gemspec, and after the tests of the languages before them. A kind that cannot run falls through to the next. A
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
     Python language choice counts any Python evidence as strong."""
@@ -1279,7 +1279,8 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
         python = "strong"
     blocked: Optional[str] = None
     late: list[str] = []
-    own = {*next((languages.tools_of(lang.name) for lang in languages_by_files(cwd)), ()), *chosen_kinds(cwd)}
+    found = [languages.tools_of(lang.name) for lang in languages_by_files(cwd)]
+    own = {*(found[0] if found else ()), *chosen_kinds(cwd)}
     for kind in preferred_order(cwd):
         if kind in BY_PATH and kind in build and kind not in own:
             late += [kind] if _has_project_file(cwd, kind) else []
@@ -1310,19 +1311,23 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
                 late.append(kind)
     if blocked is not None:
         return "blocked", blocked
-    for kind in sorted(late, key=lambda kind: 0 if kind == "python" else 2 if kind == "js" else 1):
+    # In the order of the project's languages, a package.json without a test script last.
+    for kind in sorted(late, key=lambda kind: (kind == "js", next((at for at, tools in enumerate(found) if kind in tools), len(found)))):
         if kind in BY_PATH:
             try:
                 return "plan", build_plan(kind, cwd)
             except NotRunnable as e:
-                return "blocked", str(e)
+                blocked = blocked or str(e)
+                continue
+        if blocked is not None:
+            break
         if kind == "js":
             try:
                 return kind, _js_test_command(cwd, _package_manager(cwd))
             except NotRunnable as e:
                 return "blocked", str(e)
         return kind, _python_test_command(cwd)
-    return "none", _no_runner_message(cwd)
+    return ("none", _no_runner_message(cwd)) if blocked is None else ("blocked", blocked)
 
 
 def _has_project_file(cwd: Path, kind: str) -> bool:
