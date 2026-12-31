@@ -15,6 +15,7 @@ from ..collection_lock import (CollectionLockedError, collection_write_lock,
                                lock_path_for)
 from .cache import _files_changing
 from .commit import finish_save, read_current
+from .confine import LocalmFolders
 from .files import _STATS_CACHE_KEY
 from .shown import namer, sendable, shown_names, told_a_key
 from .leftout import (_ARCHIVES, _BY, _LIMITED, _MADE_BY, _below, _CollectionLeftOut,
@@ -130,8 +131,9 @@ class _CollectionIntrospection:
         if sender is not None:
             return cls._for_key(stats, meta, sender)
         docs, archives = cls._docs_from_meta(meta), tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
+        folders = LocalmFolders()
         for doc in docs:
-            if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
+            if why := only_for_owner(doc["path"], doc, archives.get(doc["path"]), folders):
                 doc["only_for_owner"] = why
             if "sent_by" in doc:
                 doc["sent_by"] = senders(doc)
@@ -158,7 +160,7 @@ class _CollectionIntrospection:
                 "n_docs": len(shown),
                 "n_missing": stats["n_missing"] - sum(1 for d in kept_back if d.get("missing")),
                 "n_chunks": stats["n_chunks"] - sum(d.get("chunks") or 0 for d in kept_back),
-                "n_roots": len(cls._folders_for(meta, sender))}
+                "n_roots": len(cls._folders_for(meta, sender, hidden))}
         if opened:
             told.update(created=opened["at"], name=opened["name"], corrupt=False,
                         chunks_bad_lines=0, vector_degrade_reason=None)
@@ -207,14 +209,15 @@ class _CollectionIntrospection:
         return [{**hit, "source": name(str(hit.get("source")))} for hit in hits]
 
     @classmethod
-    def _folders_for(cls, meta: dict, sender: Optional[str]) -> list:
+    def _folders_for(cls, meta: dict, sender: Optional[str], hidden: Optional[set] = None) -> list:
         """The folders of the collection the key *sender* is told of (None: the owner, all):
         those with a document it is shown, and those without any document, but not of a
         collection that was opened."""
         docs = meta.get("docs")
         if sender is None or not isinstance(docs, dict):
             return cls._roots_from_meta(meta)
-        hidden, opened = _CollectionLeftOut._hidden_in(meta, sender), opened_block(meta)
+        hidden = _CollectionLeftOut._hidden_in(meta, sender) if hidden is None else hidden
+        opened = opened_block(meta)
         return [r for r in cls._roots_from_meta(meta)
                 if any(_below(d, r) for d in docs if d not in hidden)
                 or not opened and not any(_below(d, r) for d in hidden)]
@@ -345,7 +348,7 @@ class _CollectionIntrospection:
         if not _st.may_use(checked_name, sender, base):
             return {}
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        if stats and sender is not None and _CollectionLeftOut._hidden_in(meta, ""):
+        if stats and sender is not None and any(h for _s, h in _CollectionLeftOut._each_hidden(meta, "")):
             others = meta[_STATS_CACHE_KEY].get("others")
             stats = {**stats, **others} if isinstance(others, dict) else None
         return None if stats is None else cls._detail(stats, meta, coll_dir, left_out, sender)

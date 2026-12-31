@@ -5698,7 +5698,7 @@
   "said.runtimeBroken": "Die Engine konnte nicht geladen werden: {any}.",
   "said.speechModel": "Das Sprachmodell {name} konnte nicht geladen werden: {any}. Es wird bei der ersten Benutzung heruntergeladen, prüfen Sie also das Netzwerk.",
   "said.comfyStarts": "LocaLM startet ComfyUI dann von dort.",
-  "said.comfyYourself": "Oder starten Sie ComfyUI zuerst selbst.",
+  "said.comfyYourself": "Oder starten Sie ComfyUI zuerst selbst. Läuft es woanders, tragen Sie seine Adresse unter Einstellungen > Medien bei „ComfyUI: Adresse“ ein.",
   "said.notLoaded": "{name} wurde nicht geladen.",
   "said.onlyTrusted": "Tun Sie das nur bei einem Modell aus einer Quelle, der Sie vertrauen.",
   "said.needsFile": "Dieser Workflow braucht noch eine Datei für: {any}. Wählen Sie die Datei in dem Feld mit diesem Namen aus.",

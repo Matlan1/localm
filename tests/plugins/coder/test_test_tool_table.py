@@ -225,6 +225,7 @@ _OTHER_LISTS = {
     "testrunners.py _PLANS": "test tool to the function that plans its run",
     "tools/shell.py _BUILD_RUNNERS": "name the model gives to the test tool",
     "tools/shell.py _run_tests": "name the model gives to the test tool",
+    "tools/shell.py shown": "how Cargo, Go, npm and Python show in a project",
 }
 
 

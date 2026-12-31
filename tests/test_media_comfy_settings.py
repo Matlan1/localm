@@ -45,6 +45,16 @@ class TestApiUrlPrecedence:
         assert s["api_url"] == "http://127.0.0.1:9001"
 
 
+def test_without_a_plugin_address_the_setting_wins_over_the_environment(monkeypatch):
+    from localm.media import comfy_client
+    from localm.model_manager.scan import get_comfy_api_url
+    monkeypatch.setenv("FLUX_API_URL", "http://127.0.0.1:9001")
+    monkeypatch.setattr("localm.config.load_config", lambda: {
+        "comfy_target": "user", "comfy_api_url": "http://127.0.0.1:9002"})
+    assert comfy_client.default_api_url() == "http://127.0.0.1:9002"
+    assert get_comfy_api_url() == "http://127.0.0.1:9002"
+
+
 def _workflow():
     return {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "m", "weight_dtype": "default"}},

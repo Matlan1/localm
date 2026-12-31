@@ -178,6 +178,7 @@ _OTHER_LISTS = {
     "uses.py _ARROWS": "grammars in which -> stands before the name of a member",
     "versioncheck.py version_note": "languages checked by release or standard",
     "tools/shell.py _TEST_LANGUAGES": "languages whose test files are handed to the test program by their path",
+    "tools/shell.py shown": "how Cargo, Go, npm and Python show in a project",
     "failure_report.py _JAVA_KEY": "how a stack trace names a place in the code",
 }
 
