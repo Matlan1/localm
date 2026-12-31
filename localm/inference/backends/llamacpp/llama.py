@@ -5259,10 +5259,11 @@ class LlamaCpp:
         window, with recurrent layers (their state cannot go back at all), and
         when the runtime cannot say. A False is logged at INFO. Never raises."""
         from localm.debuglog import logger
+        model = self._model_ptr
         try:
-            if not api.has_window_api():
+            if model is None or not api.has_window_api():
                 return True
-            window = int(api.llama_model_n_swa(self._model_ptr))
+            window = int(api.llama_model_n_swa(model))
             if window <= 0 or self._model_has_recurrent_layers() is True:
                 return True
             held_from = int(api.llama_memory_seq_pos_min(mem, seq))
