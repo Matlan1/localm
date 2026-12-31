@@ -53,7 +53,7 @@ def settings(full_config: dict) -> dict:
     # comfy_target == "user" lets any of these win. _comfy.default_api_url()
     # resolves to the managed instance's URL whenever own_active is True.
     own_active = managed_comfy_active(full_config)
-    api_url = configured_api_url(full_config, comfy_blk.get("api_url")) \
+    api_url = configured_api_url(full_config, (comfy_blk or {}).get("api_url")) \
         or _comfy.default_api_url()
     # Sanitize the RESOLVED value, not just the default_api_url fallback: a
     # per-plugin comfy.api_url (or the global comfy_api_url) otherwise

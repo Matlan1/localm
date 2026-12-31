@@ -99,7 +99,7 @@ def settings(full_config: dict) -> dict:
     # _comfy.default_api_url() itself resolves to the managed instance's URL
     # whenever own_active is True.
     own_active = managed_comfy_active(full_config)
-    api_url = configured_api_url(full_config, comfy_blk.get("api_url")) \
+    api_url = configured_api_url(full_config, (comfy_blk or {}).get("api_url")) \
         or _comfy.default_api_url()
     # Sanitise the RESOLVED url: a per-plugin comfy.api_url short-circuits
     # before default_api_url()'s guard, so an admin-set link-local/metadata
