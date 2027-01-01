@@ -51,6 +51,7 @@ from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_afte
 from ..run_end import Order
 from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
+    _EXACT_LINES_CHARS,
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _PATCH_MODE_ELIGIBLE_TOOLS, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
     _REPEAT_HISTORY_MAX, _REPEAT_RESPONSE_ABORT, _REPEAT_SIMILARITY,
@@ -59,7 +60,7 @@ from .constants import (
 )
 from .planmode import INTERACTION_TOOLS
 from .rights import NO_RIGHT
-from localm.textguard import compose, compose_join, strip_provenance_tags
+from localm.textguard import compose, compose_join, strip_provenance_tags, untrusted_span
 
 
 def _str_attr(obj, name: str) -> str:
@@ -5335,11 +5336,12 @@ class _LoopMixin:
             streak = self._consecutive_errors.get(tool, 0)
             stops, text = self._breaker_trip(
                 f"streak:{tool}",
-                nudge=(f"[loop] {tool} has now failed {streak} times in a row, so the "
-                       f"same call will fail again. Change the method: "
-                       f"{_other_method(tool)}. If you cannot go on, give your final "
-                       f"answer and say what blocks you. One more {tool} failure in a "
-                       "row stops the task."),
+                nudge=compose(f"[loop] {tool} has now failed {streak} times in a row, so the "
+                              f"same call will fail again. Change the method: "
+                              f"{_other_method(tool)}. If you cannot go on, give your final "
+                              f"answer and say what blocks you. One more {tool} failure in a "
+                              "row stops the task.",
+                              self._exact_lines(*self.__dict__.get("_failed_write", {}).get(tool, ("", "")))),
                 stop=(f"[circuit breaker: {tool} failed {streak} times in a row, also "
                       "after a note that asked for a different method - stopping so "
                       "you can take a look instead of burning more turns. The "
@@ -5411,6 +5413,33 @@ class _LoopMixin:
             nudges.append(text)
 
         return None
+
+    def _exact_lines(self, path: str, old: str):
+        """The lines of *path* around the one most like the first line of *old*, as they
+        stand in the file, with a sentence in front; "" when none is like it or the file
+        cannot be read without asking. At most ``_EXACT_LINES_CHARS`` characters of the file."""
+        wanted = next((line.strip() for line in old.splitlines() if line.strip()), "")
+        target = self._unasked_read_target(path) if wanted else None
+        if target is None:
+            return ""
+        try:
+            overlaid = self._patch_overlay.current(target) if self.patch_mode else None
+            lines = textfile.line_feeds(overlaid if overlaid is not None else textfile.read_text(target)).split("\n")
+        except OSError:
+            return ""
+        from difflib import get_close_matches
+        bare = [line.strip() for line in lines]
+        near = [wanted] if wanted in bare else get_close_matches(wanted[:400], bare[:20_000], n=1, cutoff=0.6)
+        if not near:
+            return ""
+        at = bare.index(near[0])
+        first, last = max(0, at - 10), min(len(lines), at + 30)
+        while last - first > 1 and len("\n".join(lines[first:last])) > _EXACT_LINES_CHARS:
+            first, last = (first + 1, last) if at - first >= last - 1 - at else (first, last - 1)
+        text = "\n".join(lines[first:last])
+        if len(text) > _EXACT_LINES_CHARS:
+            return ""
+        return compose(f"\nLines {first + 1} to {last} of {path} exactly as they are now:\n", untrusted_span(text))
 
     def _lines_around(self, path: str, anchor: str) -> str:
         """`` (lines A-B)`` around the first line of *path* that holds *anchor*,

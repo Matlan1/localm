@@ -360,6 +360,12 @@ _WRITE_LOOP_FIRE = 6
 # failures of one unchanged file add up across every tool and kind.
 _WRITE_LOOP_NEW_METHOD_FIRE = 4
 _WRITE_LOOP_HARD = 16
+# Two failed writes of one file in a row are the same try when the texts they replace,
+# up to _SAME_TEXT_CHARS characters, are at least _SAME_TEXT_RATIO alike.
+_SAME_TEXT_CHARS = 2000
+_SAME_TEXT_RATIO = 0.6
+# Most characters of a file that the note of the breaker for a failing edit holds.
+_EXACT_LINES_CHARS = 3000
 
 # --- zero-tool-call escalation ---------------------------------------------
 #
