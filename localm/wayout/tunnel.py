@@ -23,6 +23,10 @@ from localm.wayout.routes import Way
 
 #: The longest head of an answer of a proxy.
 HEAD_MOST = 64 * 1024
+#: The longest wait for each step of a proxy when the caller sets no limit.
+STEP_LIMIT_S = 30.0
+#: How long a TLS proxy may take none of the bytes that wait for it.
+STALL_S = 300.0
 
 _NAME_RE = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 
@@ -243,7 +247,8 @@ def _pass_on(tls: Any, plain: socket.socket) -> None:
                 if not moved:
                     _watch(ready, tls, bool(not gone and (not back or out and not full)), full)
                     _watch(ready, plain, bool(not out and not gone), bool(back))
-                    ready.select()
+                    if not ready.select(STALL_S if out else None):
+                        break
     except (OSError, ValueError):
         pass                                   # one end is gone; both are closed below
     finally:
@@ -265,12 +270,14 @@ def _watch(ready: selectors.BaseSelector, sock: Any, read: bool, write: bool) ->
 
 def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any:
     """A connected socket to *host*:*port* through *way*, which is a proxy. *timeout* holds
-    for each step. Raises ProxyFault, and ValueError for a *host* that is no host name."""
+    for each step and stays on the socket; with None a step takes ``STEP_LIMIT_S`` at most.
+    Raises ProxyFault, and ValueError for a *host* that is no host name."""
     host = tunnel_host(host)
     if not 0 < port < 65536:
         raise ValueError(f"{port} is not a port")
+    step = STEP_LIMIT_S if timeout is None else timeout
     try:
-        sock: Any = socket.create_connection((way.host, way.port), timeout)
+        sock: Any = socket.create_connection((way.host, way.port), step)
     except OSError as exc:
         raise ProxySilent(f"{named(way)} does not answer.") from exc
     try:
@@ -282,10 +289,13 @@ def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any
             except ssl.SSLCertVerificationError as exc:
                 raise ProxyFault(f"{named(way)} has a certificate that this computer does not "
                                  f"trust ({exc.verify_message}).") from exc
+            except OSError as exc:
+                raise ProxyFault(f"{named(way)} opened no encrypted connection, although its address "
+                                 f"begins with https:// ({exc}).") from exc
         _SPEAK[way.kind](sock, way, host, port)
         if way.kind == "https":
             sock = _bridged(sock)
-            sock.settimeout(timeout)
+        sock.settimeout(timeout)
     except ProxyFault:
         sock.close()
         raise

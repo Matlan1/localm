@@ -437,6 +437,37 @@ def test_what_a_tls_proxy_sent_before_its_end_arrives(authorities):
     assert got == 3_000_000
 
 
+def test_a_tls_proxy_that_takes_nothing_any_more_is_given_up(authorities, monkeypatch):
+    import threading
+    monkeypatch.setattr(tunnel, "STALL_S", 0.5)
+    release = threading.Event()
+    near = _tls_proxy(authorities, lambda _connection: release.wait(20))
+    near.settimeout(5)
+    with pytest.raises(OSError) as ended:
+        for _ in range(2000):
+            near.sendall(b"z" * 65536)
+    near.close()
+    release.set()
+    assert not isinstance(ended.value, TimeoutError)
+    for _ in range(50):
+        if not any(thread.name == "proxy-tls" for thread in threading.enumerate()):
+            break
+        time.sleep(0.1)
+    assert not any(thread.name == "proxy-tls" for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize("kind, says", [
+    ("https", "opened no encrypted connection, although its address begins with https://"),
+    ("http", "broke off before the connection")])
+def test_a_proxy_that_never_answers_ends_without_a_limit_of_the_caller(monkeypatch, kind, says):
+    import socket
+    monkeypatch.setattr(tunnel, "STEP_LIMIT_S", 0.5)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        way = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment")
+        with pytest.raises(tunnel.ProxyFault, match=says):
+            tunnel.open_tunnel(way, "site.example", 443, None)
+
+
 def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities, monkeypatch):
     import threading
     used = set()
