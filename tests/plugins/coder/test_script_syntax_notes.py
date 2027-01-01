@@ -1,0 +1,83 @@
+"""The note after an edit for shell and PowerShell scripts, read by the real shells."""
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import syntaxcheck
+from localm.plugins.coder.toolchains import LanguageContext, LanguageSettings
+from localm.plugins.coder.tools import files
+
+BROKEN_SH = "#!/usr/bin/env bash\nif true; then\n  echo a\n"
+BROKEN_PS = "function F {\n  if ($x) {\n"
+POWERSHELL = shutil.which("pwsh") or (shutil.which("powershell") if sys.platform == "win32" else None)
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return LanguageContext(cwd=tmp_path, settings=LanguageSettings())
+
+
+def _note(ctx, name, text, before=None):
+    return syntaxcheck.other_syntax_note(Path(ctx.cwd) / name, text, ctx=ctx, before=before)
+
+
+def test_a_broken_script_is_told_and_a_good_one_is_not(ctx):
+    assert "bash -n reports an error in a.sh" in _note(ctx, "a.sh", BROKEN_SH)
+    assert _note(ctx, "a.sh", "#!/usr/bin/env bash\necho \"$1\"\n") is None
+    assert "sh -n reports" in _note(ctx, "a.sh", "#!/bin/sh\nfor x in a; do\n")
+    assert _note(ctx, "run", BROKEN_SH) is not None
+
+
+def test_a_here_document_that_does_not_end_is_told(ctx):
+    assert "here-document" in _note(ctx, "a.sh", "cat <<EOF\nabc\n")
+
+
+def test_an_error_the_script_already_had_is_not_told_again(ctx):
+    assert _note(ctx, "a.sh", BROKEN_SH + "echo more\n", before=BROKEN_SH) is None
+
+
+@pytest.mark.parametrize("name, text", [
+    ("glob.sh", "shopt -s extglob\nls !(a)\ncase x in +([0-9])) :;; esac\n"),
+    ("a.sh", "#!/usr/bin/env zsh\nif true; then\n"),
+    ("ok.bats", "@test 'a b' {\n  run ./x.sh\n  [ \"$status\" -eq 0 ]\n}\n"),
+])
+def test_valid_scripts_that_the_check_cannot_judge_or_reads_well_get_no_note(ctx, name, text):
+    assert _note(ctx, name, text) is None
+
+
+def test_a_broken_bats_file_is_told_by_the_grammar(ctx):
+    assert "tree-sitter bash" in _note(ctx, "a.bats", "@test 'a' {\n  if true; then\n}\n")
+
+
+def test_the_variables_that_make_a_shell_read_a_file_are_taken_out(ctx, monkeypatch, tmp_path):
+    (tmp_path / "start.sh").write_text("echo x > \"" + (tmp_path / "ran").as_posix() + "\"\n")
+    monkeypatch.setenv("BASH_ENV", (tmp_path / "start.sh").as_posix())
+    assert _note(ctx, "a.sh", "echo a\n") is None and not (tmp_path / "ran").exists()
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
+def test_powershell_is_read_by_its_parser(ctx):
+    assert "PowerShell reports an error in a.ps1" in _note(ctx, "a.ps1", BROKEN_PS)
+    assert _note(ctx, "a.ps1", "function F { param($a) \"\u2013 $a\" }\n") is None
+
+
+@pytest.mark.parametrize("text", ["using module ./x.psm1\nfunction {\n", "using `\nassembly x\n{\n",
+                                  "configuration C {\n", "Import-DscResource -ModuleName x\n{\n"])
+def test_powershell_text_that_names_modules_is_not_read(ctx, monkeypatch, text):
+    monkeypatch.setattr(syntaxcheck, "_powershell_errors", lambda exe, content: pytest.fail("PowerShell was started"))
+    assert _note(ctx, "a.ps1", text) is None
+
+
+def test_a_restricted_session_starts_no_shell(tmp_path, monkeypatch):
+    monkeypatch.setattr(syntaxcheck.subprocess, "run", lambda *a, **k: pytest.fail("a program was started"))
+    closed = LanguageContext(cwd=tmp_path, settings=LanguageSettings(), restricted=True)
+    for name, text in (("a.sh", BROKEN_SH), ("a.ps1", BROKEN_PS)):
+        assert syntaxcheck.other_syntax_note(tmp_path / name, text, ctx=closed) is None
+
+
+def test_the_write_tools_give_the_note(ctx, tmp_path, monkeypatch):
+    monkeypatch.setattr(syntaxcheck, "active_context", lambda: ctx)
+    (tmp_path / "a.sh").write_text(BROKEN_SH, encoding="utf-8", newline="\n")
+    assert any("bash -n" in note for note in files._syntax_notes({tmp_path / "a.sh": None}))
