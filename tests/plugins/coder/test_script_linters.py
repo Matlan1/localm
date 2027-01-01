@@ -42,7 +42,7 @@ def test_the_analyzer_checks_files_with_the_settings_of_the_project(tmp_path):
     if "True" not in have.stdout:
         pytest.skip("PSScriptAnalyzer is not installed")
     _write(tmp_path, {"PSScriptAnalyzerSettings.psd1": "@{ IncludeRules = @('PSAvoidUsingCmdletAliases') }\n",
-                      "a b's [1].ps1": "gci .\n", "ok.ps1": "Get-ChildItem .\n"})
-    run = predone_checks.run_lint(tmp_path, ["a b's [1].ps1", "ok.ps1"])
-    assert run.state == "failed" and [found.split(":")[0] for found in run.findings] == ["a b's [1].ps1"], (run.state, run.notes, run.output)
-    assert "ok.ps1" not in run.output
+                      "sub/a b's [1].ps1": "gci .\nWrite-Host x\n", "ok.ps1": "Get-ChildItem .\n"})
+    run = predone_checks.run_lint(tmp_path, ["sub/a b's [1].ps1", "ok.ps1"])
+    assert run.state == "failed" and [found.split(":")[0] for found in run.findings] == ["sub/a b's [1].ps1"], (run.state, run.notes, run.output)
+    assert "ok.ps1" not in run.output and "PSAvoidUsingWriteHost" not in run.output     # the project's settings, also below it
