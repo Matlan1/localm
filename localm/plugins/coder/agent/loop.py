@@ -884,12 +884,12 @@ def _call_rule(fmt) -> str:
     return fmt.call_rule()
 
 
-def _with_notices(response: str, *notices: str) -> str:
-    """*response* as it is kept in the conversation, with the harness's own
-    notices about how the run ended in front of it: the saved transcript cuts a
-    long message at its end."""
-    said = [n.strip() for n in notices if n.strip()]
-    return "\n\n".join([*said, response]) if said else response
+def _with_notices(response: str, *notices: str) -> tuple[str, str]:
+    """``(text, ours)``: *response* as it is kept in the conversation, with the harness's own
+    notices about how the run ended in front of it (the saved transcript cuts a
+    long message at its end), and those notices alone."""
+    ours = "\n\n".join(n.strip() for n in notices if n.strip())
+    return (f"{ours}\n\n{response}" if ours else response), ours
 
 
 def _other_method(tool: str) -> str:
@@ -1183,7 +1183,7 @@ class _LoopMixin:
 
         def _add_user(self, content, *said: str) -> None: ...
 
-        def _add_assistant(self, content) -> None: ...
+        def _add_assistant(self, content, ours="") -> None: ...
 
         def _add_reply(self, content: str, calls=()) -> None: ...
 
@@ -2103,7 +2103,7 @@ class _LoopMixin:
             if not self._last_run_ok:
                 final_response = self._close_unanswered_end(final_response, interactive)
             if not self._last_run_ok and not self._user_stopped:
-                self._record_unanswered_end(final_response)
+                self._record_unanswered_end(final_response, getattr(st, "summary", ""))
             self.finish_checkpoint()
 
         finally:
@@ -2316,13 +2316,14 @@ class _LoopMixin:
         self._emit("info", text=msg)
         return msg
 
-    def _record_unanswered_end(self, final_response: str) -> None:
+    def _record_unanswered_end(self, final_response: str, summary: str = "") -> None:
         """Put the end of a failed run into the conversation when the model's
         last reply is not there as its end: a circuit breaker or the turn limit
         after tool results, or a closing summary. The saved transcript and a
-        resumed session then end with how the run ended."""
+        resumed session then end with how the run ended. The model wrote
+        *summary* of it, which it starts with."""
         if self._messages and self._messages[-1].get("role") == "user":
-            self._add_assistant(final_response)
+            self._add_assistant(final_response, final_response.removeprefix(summary))
 
     def _read_reply_calls(self, response: str, tool_names: set) -> tuple[str, list, bool]:
         """``(response, calls, invented)`` of the reply just made.
@@ -3062,7 +3063,7 @@ class _LoopMixin:
                               else self.turn_limit_reader)
             print_warning(f"{msg} {hint}")
             msg = f"[turn limit: {hint}]\n\n{msg}"
-        summary = self._closing_summary(interactive, st)
+        st.summary = summary = self._closing_summary(interactive, st)
         final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
                           if summary else msg)
         if summary and not interactive and self.on_event is None:
@@ -3489,7 +3490,7 @@ class _LoopMixin:
             print_assistant_response(final_text, name=self.name)
             if sensitive.strip():
                 self._note_sensitive_printed(sensitive)
-        self._add_assistant(_with_notices(response, enforcement, unfinished, ended, unverified))
+        self._add_assistant(*_with_notices(response, enforcement, unfinished, ended, unverified))
         return (True, final_text)
 
     def _invented_result_nudge(self, kept, interactive, st) -> tuple[bool, str]:
@@ -3748,7 +3749,7 @@ class _LoopMixin:
         notice = ("\n\n[not finished: plan mode needs the plan submitted with "
                   "exit_plan_mode, and it never was, so you were not asked to approve "
                   "it]")
-        self._add_assistant(_with_notices(response, notice))
+        self._add_assistant(*_with_notices(response, notice))
         return (True, response + notice + self._grounding_footer())
 
     def _used_tools_this_task(self, st) -> bool:
@@ -5278,7 +5279,7 @@ class _LoopMixin:
                   "stopping so you can adjust the approach instead of "
                   "burning more turns. The conversation is intact.]"))
         if stops:
-            self._add_assistant(_with_notices(self._without_lone_reasoning(response), text))
+            self._add_assistant(*_with_notices(self._without_lone_reasoning(response), text))
         return stops, text
 
     def _unknown_tool_notes(self, calls: list, request: str, st) -> list[str]:
