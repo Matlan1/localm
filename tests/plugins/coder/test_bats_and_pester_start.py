@@ -185,8 +185,8 @@ def test_a_written_bats_file_does_not_replace_the_tests_of_another_language(tmp_
 
 def test_pester_options_reach_the_line(project, monkeypatch):
     _on_path(monkeypatch, pwsh="/usr/bin/pwsh")
-    [(_, argv)] = script_tests.pester_plan("pester", project, None, "", ("-Tag:fast", "-TagFilter", "slow", "-ExcludeTag", "db")).steps
-    assert argv[4].endswith("-Tag 'fast' -TagFilter 'slow' -ExcludeTag 'db'")
+    [(_, argv)] = script_tests.pester_plan("pester", project, None, "", ("-Tag:fast", "-TestName", "adds", "-ExcludeTagFilter", "db")).steps
+    assert argv[4].endswith("-Tag 'fast' -TestName 'adds' -ExcludeTagFilter 'db'")
     assert "[Alias('TagFilter')]" in argv[4] and "[CmdletBinding()]" in argv[4]
 
 

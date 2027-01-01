@@ -341,8 +341,9 @@ def _has_project_check(cwd: Path) -> bool:
             _log_no_oracle("%s needs a build folder configured first" % value.runner)
             return False
         from .session_tests import _test_files, test_file_kind
+        from .script_tests import PLANS
         from .testrunners import BY_PATH
-        return (value.runner not in BY_PATH or value.runner in ("composer", "bats", "pester")     # those three have a plan only with tests
+        return (value.runner not in BY_PATH or value.runner == "composer" or value.runner in PLANS     # those have a plan only with tests
                 or any(test_file_kind(file) in ("php", "ruby") for file in _test_files(cwd)))
     _log_no_oracle(str(value))
     return False
