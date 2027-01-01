@@ -461,7 +461,7 @@ def test_a_tls_proxy_that_takes_nothing_any_more_is_given_up(authorities, monkey
     ("http", "broke off before the connection")])
 def test_a_proxy_that_never_answers_ends_without_a_limit_of_the_caller(monkeypatch, kind, says):
     import socket
-    monkeypatch.setattr(tunnel, "STEP_LIMIT_S", 0.5)
+    monkeypatch.setattr(tunnel, "HANDSHAKE_LIMIT_S" if kind == "https" else "STEP_LIMIT_S", 0.5)
     with socket.create_server(("127.0.0.1", 0)) as silent:
         way = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment")
         with pytest.raises(tunnel.ProxyFault, match=says):

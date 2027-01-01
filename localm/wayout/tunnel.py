@@ -25,6 +25,8 @@ from localm.wayout.routes import Way
 HEAD_MOST = 64 * 1024
 #: The longest wait for each step of a proxy when the caller sets no limit.
 STEP_LIMIT_S = 30.0
+#: The longest wait for the TLS handshake with a proxy.
+HANDSHAKE_LIMIT_S = 10.0
 #: How long a TLS proxy may take none of the bytes that wait for it.
 STALL_S = 300.0
 
@@ -285,7 +287,9 @@ def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any
         if way.kind == "https":
             try:
                 from localm.wayout.proof import tls_context
+                sock.settimeout(min(step, HANDSHAKE_LIMIT_S))
                 sock = tls_context().wrap_socket(sock, server_hostname=way.host)
+                sock.settimeout(step)
             except ssl.SSLCertVerificationError as exc:
                 raise ProxyFault(f"{named(way)} has a certificate that this computer does not "
                                  f"trust ({exc.verify_message}).") from exc
