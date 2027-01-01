@@ -392,12 +392,13 @@ _EXTGLOB_RE = re.compile(r"\bextglob\b|[?*+@!]\(")
 # ``bash: line 3: message`` and ``sh: 3: message``; the line bash shows of the script starts with a backquote.
 _SHELL_ERROR_RE = re.compile(r"^.*?: (?:line )?(\d+): (?!`)(.+)$", re.M)
 # Text that is not given to PowerShell's parser, which looks the named modules up while it reads.
-_PS_MODULES_RE = re.compile(r"(?i)\busing[\s`]+(?:module|assembly)\b|\bImport-DscResource\b")
+_PS_MODULES_RE = re.compile(r"(?is)\busing(?:[\s`]|<#.*?#>)+(?:module|assembly)\b|\bImport-DscResource\b")
 # A configuration statement, looked for outside block comments.
 _PS_CONFIGURATION_RE = re.compile(r"(?i)(?:^|[;{}\n])\s*configuration\s+[\w$'\"]")
-_PS_BLOCK_COMMENT_RE = re.compile(r"<#.*?#>", re.S)
+# A quoted text, kept as group 1, or a comment; the first of them that begins takes what it holds.
+_PS_COMMENT_RE = re.compile(r"""(?s)('(?:[^']|'')*'|"(?:[^"`]|`.|"")*")|<#.*?#>|#[^\n]*""")
 # Where Windows PowerShell 5.1 reports one of these, the script uses syntax that only PowerShell 7 has.
-_PS_SEVEN_TOKENS = ("??", "??=", "?", "&&", "||")
+_PS_SEVEN_TOKENS = ("??", "??=", "?", "?.", "?[", "&&", "||")
 _PS_PARSE = ("[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
              "$tokens = $null; $errors = $null; "
              "[void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, "
@@ -416,11 +417,11 @@ def _shell_program(path: Path, program: str, ctx: LanguageContext) -> Optional[s
 
 def _shell_errors(program: str, exe: str, text: str) -> list[tuple[int, str]]:
     """``(line, message)`` of what ``bash -n`` or ``sh -n``, *exe* as *program* says, reports in *text*: its syntax error, and a
-    here-document that does not end. [] when bash reads the text with extended patterns switched on. Raises as
-    :func:`_shell_read` does."""
+    here-document that does not end. Where bash reports something, what it reports with extended patterns switched on. Raises
+    as :func:`_shell_read` does."""
     found = _shell_read(exe, ["-n"], text)
-    if found and program == "bash" and not _shell_read(exe, ["-O", "extglob", "-n"], text):
-        return []
+    if found and program == "bash":
+        return _shell_read(exe, ["-O", "extglob", "-n"], text)
     return found
 
 
@@ -451,9 +452,10 @@ def _powershell_errors(exe: str, older: bool, text: str) -> list[tuple[int, str]
     lines = text.split("\n")
     if older and any(found in _PS_SEVEN_TOKENS or kind == "AmpersandNotAllowed"
                      or kind == "EmptyPipeElement" and lines[int(line) - 1].lstrip().startswith("|")
+                     and int(line) > 1 and lines[int(line) - 2].strip()
                      for line, kind, found, _ in errors):
         return []
-    return [(int(line), message) for line, kind, _, message in errors if kind != "TypeNotFound"]
+    return [(int(line), message) for line, kind, _, message in errors if not kind.endswith("TypeNotFound")]
 
 
 def _script_file_note(language: str, path: Path, text: str, ctx: Optional[LanguageContext],
@@ -467,8 +469,7 @@ def _script_file_note(language: str, path: Path, text: str, ctx: Optional[Langua
         if language == "powershell":
             if ctx is None or _PS_MODULES_RE.search(text):
                 return None
-            uncommented = _PS_BLOCK_COMMENT_RE.sub(" ", text)
-            if _PS_MODULES_RE.search(uncommented) or _PS_CONFIGURATION_RE.search(uncommented):
+            if _PS_CONFIGURATION_RE.search(_PS_COMMENT_RE.sub(lambda found: found[1] or " ", text)):
                 return None
             exe = ctx.tool("powershell", "pwsh", path)
             older = not exe and sys.platform == "win32"

@@ -76,6 +76,7 @@ def test_powershell_is_read_by_its_parser(ctx):
 @pytest.mark.parametrize("text", ["using module ./x.psm1\nfunction {\n", "using `\nassembly x\n{\n",
                                   "using <##> module ./x.psm1\n{\n", "# <#\nusing module ./x.psm1\n{\n#>\n",
                                   "<# x #> configuration C {\n",
+                                  "# <#\nusing <##> module ./x.psm1\n{\n", "# <#\nconfiguration C {\n",
                                   "configuration C {\n", "Import-DscResource -ModuleName x\n{\n"])
 def test_powershell_text_that_names_modules_is_not_read(ctx, monkeypatch, text):
     monkeypatch.setattr(syntaxcheck, "_powershell_errors", lambda *args: pytest.fail("PowerShell was started"))
@@ -128,3 +129,21 @@ def test_windows_powershell_says_nothing_about_syntax_of_powershell_7(ctx, monke
                         None if name == "pwsh" else real(self, language, name, path))
     assert _note(ctx, "a.ps1", text) is None
     assert "Windows PowerShell reports" in _note(ctx, "a.ps1", "function F {\n")
+
+
+def test_the_line_named_is_the_broken_one_and_not_an_extended_pattern(ctx):
+    note = _note(ctx, "a.sh", "#!/usr/bin/env bash\nshopt -s extglob\nls !(a)\nif true; then\n")
+    assert note is not None and "line 3:" not in note
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
+def test_an_attribute_that_another_file_declares_is_not_told(ctx):
+    assert _note(ctx, "A.ps1", "class A { [MyCheckAttribute()] [string]$x }\n") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not shutil.which("powershell"), reason="needs Windows PowerShell 5.1")
+def test_windows_powershell_tells_a_pipe_after_an_empty_line(ctx, monkeypatch):
+    real = LanguageContext.tool
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None:
+                        None if name == "pwsh" else real(self, language, name, path))
+    assert _note(ctx, "a.ps1", "dir\n\n| Select-Object Name\n") is not None
