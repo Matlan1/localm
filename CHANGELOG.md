@@ -11,9 +11,113 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+## [0.3.9b1] - 2027-01-01
+
+### Security
+
+- Coder: after a no to reading files from another computer, the model's file tools, the look at a command and /undo do not follow those links either.
+- Coder: on Windows, the check of a C or C++ file also asks before it reaches a network share that only a macro leads to, also when the macro line holds unusual characters or numbers.
+- Coder: in privacy mode, a command that is refused, one with `--help`, and one for a coder that is not enabled no longer stay in the shell history.
+- Keys: a key that is not the owner's is no longer told the folder of the embedding model.
+- Keys: a key that is not the owner's no longer receives settings added by hand to the picture, music, video or speech settings, nor owner-only or secret plugin settings such as a text-to-speech library path.
+- Keys: a key can no longer make its own text show in another key's picture, video or music history by moving a settings file there.
+- Keys: on a Mac, a key can no longer open, rename or delete another key's picture, video or track by writing its name with other capitals.
+- Knowledge: chats, logs and other files of LocaLM's own stay visible only to you after its data folder was moved.
+- Knowledge: an API key no longer finds your saved chats, logs and other files LocaLM keeps for itself, only its own.
+- Models: the scan finds more chat templates that reach into Python objects, also when the name is put together or written in another way. Models are scanned again to be judged by it.
+- Plugins: a secret setting of a plugin is no longer part of the settings answers, and changing `plugins` over the API now merges instead of replacing.
+
+### Added
+
+- API: `load_model: false` lets a request be answered only by a model that is already loaded; otherwise it gets a 409 and nothing is loaded.
+- API keys: the folders a key may add files from, and whether it may use your Claude and OpenAI keys, can be changed later, in Settings and with `localm key change`; these folders no longer hide collections from the key.
+- Coder: it knows shell and PowerShell projects: a folder of scripts is recognised, their functions stand in the project map and the outline, the search for uses tells calls from text and comments, and a changed script outdates a test run.
+- Coder: before it is done it also heeds the linters of PHP and Ruby projects: PHPStan, Psalm, PHP CS Fixer, PHP_CodeSniffer, Pint, RuboCop and Standard Ruby.
+- Coder: after an edit in PHP or Ruby the installed `php` or `ruby` checks the syntax, and the agent is told the line and the error.
+- Coder: it works in PHP and Ruby projects: it knows the language version, runs Pest, PHPUnit, RSpec, minitest and test-unit tests (also under Laravel, Rails, rake and Composer), reads their results, and runs again only those that failed.
+- Coder: it runs bats and Pester tests and reads their results, also those of runs the model types itself. A changed shell or PowerShell script runs the tests that cover it, and a failed Pester run that ends with exit code 0 no longer counts as passed.
+- Coder: after an edit the agent is told about a shell or PowerShell script that the edit broke. The script is only read by its own shell, never run.
+- Coder: before it is done it also heeds shellcheck, shfmt and PSScriptAnalyzer, where the project sets them up.
+- Coder: in a project with more than 30 test files, only the tests of the changed files run after a change and at the end of a task. You can choose all tests or none, for all projects or for one, and "Run all tests" at the end of a task runs all of them once.
+- ExLlama: EXL2 and EXL3 models can also be used on Windows with an NVIDIA card (GTX 16 or RTX 20 series or newer). It has not been tried on a PC with a real card yet.
+- Knowledge: for each key you select at a collection, you choose whether it may only read it or also change it; over the API and in the terminal, the choice is named with each key.
+- Knowledge: uploading a file whose name another text already has asks whether to keep both or replace it; over the API, `same_name` says which.
+- Plugins: signed in with the owner key, you can install the packages of a plugin or a model from another device; the page asks first.
+- A reply that only repeats itself ends by itself and says so. In the chat, "Answer without thinking" asks once more without it; jobs and the coder ask once more by themselves, and a coder task is no longer lost to one endless reply.
+
+### Changed
+
+- Coder: files without an ending are treated as their language: `Rakefile`, `Gemfile` and scripts whose first line names Ruby, PHP or a shell.
+- Coder: its search no longer spends time listing folders it does not search.
+- Coder: when a task ends with failing tests, the page says it once and in its own language, and the details fold out.
+- Coder: the short lines about checks and tests during a task appear in the language of the page.
+- Jobs page: each job shows its text, and a coder job says whether it can run programs and which of them the project keeps from it.
+- Models: `localm convert --copy`, `localm scan --sanitize` and the automatic vision file no longer write into the folder of a model that lies outside LocaLM's models folder; the cleaned copy appears in the model list by itself.
+- An update of LocaLM now waits for a running ComfyUI update or removal instead of giving up.
+- With a ComfyUI address both in the settings and in FLUX_API_URL, every part of LocaLM now uses the one in the settings.
+- With Multi-Token Prediction on, K-EXAONE uses its own draft layer (llama.cpp b13799 or newer; tried with a small model made for it, not with a real K-EXAONE file), and a model file with several draft layers no longer ends the model.
+- The check for missing ComfyUI models before generating asks the address set for that page.
+
 ### Fixed
 
 - Memory: after 200 rejected suggestions, rejecting one more could forget any of them, so it was suggested again. The oldest one is now the one forgotten.
+- Answers: a line that names `<think>` or `<thinking>` stays whole; before, the rest of the answer moved into the thinking.
+- Anthropic API: while another model is loading, `/v1/messages` answers 503 with the reason and Retry-After instead of 500.
+- Chat: a new, empty chat no longer shows "not saved on the server - kept in this browser only" after the page is loaded again. A chat emptied with /clear before it got a title of its own is saved empty; before, its messages stayed on the server.
+- Coder: in a project with further working copies of itself, a correct change no longer ends as "tests fail" because tests of the other copies were run; and with many tests for a file, those that name the changed functions run first.
+- Coder: its searches end at once in projects whose folders are linked in a circle, as in npm and pnpm workspaces, and list each file once.
+- Coder: a key that may not switch models can now use the model of another LocaLM too. Before, its coder session had no model and the first task failed.
+- Coder: a tool call written in square brackets no longer shows as raw text while the reply streams.
+- Coder: a request to explain something like `apply_diff` or `build.py` no longer counts as a request for a change because of a word in its name.
+- Coder: the place of a function or class includes the template line, attribute or decorator above it in C++, Rust, F#, TypeScript and JavaScript too.
+- Coder: `--patch-mode` no longer takes changes into the patch that a normal session refuses, such as a patch that breaks a Python file.
+- Coder: a line of a file has the same number in every answer and in every diff, also in files with form feeds or other rare separators.
+- Coder: a command that only stands in a file of the project no longer counts as meant by the model when it was seen in a search.
+- Coder: a line of a file that holds `<think>` or `<tool_call>` reaches the model as written, so it can copy and edit it.
+- Coder: in a folder without a build file, the language is read from the source files.
+- Coder: its test runs take filters of several words, such as `-k "login or logout"`, and a filter the test program cannot read no longer ends the task as "tests fail".
+- Coder: a session started while the sidebar uses the model of another LocaLM is answered by that model; before, its first task failed. "consolidate" in the stored lessons says when no model is loaded or the model did not answer.
+- Coder: programs installed from the Microsoft Store, such as PowerShell 7, are found and used.
+- Coder: in a session with several tasks, the model no longer repeats LocaLM's closing lines, such as "[tests pass]" or "[no tests ran]", as if they were its own answer.
+- Coder: after the tests of its change passed, it is not asked to verify the change once more.
+- Coder: after "Run all tests" was stopped, the last line says that not all tests had run.
+- Coder: a session of a key that may not switch models follows the model the owner loads. Before, its next message loaded the old model again.
+- ExLlama: EXL2 and EXL3 models of the Llama and Mistral families load when their configuration asks for "dynamic" rope scaling.
+- Keys: the list of API keys loads again when one of them was given a name with a character that cannot be saved; such a name is now refused.
+- Knowledge: "Add" for the left-out files of an uploaded archive puts them into the archive you clicked, also when two archives have the same name.
+- Knowledge: a collection is deleted whole or not at all, also while a file of it is in use.
+- Knowledge: a scheduled re-sync of a key with folders of its own takes in new files from them, and says when one is gone, also when they lie inside a folder you indexed.
+- Knowledge: LocaLM no longer stops answering while another key lists or opens large collections.
+- Knowledge: the list of collections no longer stands on the page twice after loading.
+- Memory: LocaLM learns more reliably from your conversations and invents less. The temperature you set for chats no longer plays a part in it.
+- Models: removing a model that lies in the models folder of LocaLM's own ComfyUI now deletes its file.
+- `localm status`, `stop` and the other commands find a running LocaLM when a proxy is set on the computer. Requests to this computer no longer go to the proxy.
+- On the Plugins page, "Install dependencies" says that it installs only once you have agreed.
+- Web pages, searches and downloads work on networks that have only IPv6. Servers with an IPv4 address were refused there as if they were in your own network.
+- After you choose another graphics card, a media engine still on the old card is no longer stopped or waited for to make room.
+- LocaLM can be installed on Intel Macs again, with nothing installed beforehand. It needs macOS 14 or newer on Apple Silicon and macOS 13.3 or newer on an Intel Mac.
+- A web address that answers with a redirect no longer makes LocaLM load the redirect's content first, so searches and downloads go on at once.
+- In the graphical setup every text can be read to its end. On Linux and Mac some ran out of the window, a "Browse..." button was missing on Linux, and on a high resolution display on Linux the last boxes of a page could not be reached.
+- After a restart in which LocaLM had to repair one of its own files, or rolled an update back, the model that was loaded comes back; before, LocaLM started without a model.
+- On Linux for ARM with an older glibc (Ubuntu 22.04, Debian 12), setup no longer stops when the app window is chosen. It says what the window needs and LocaLM opens in the browser.
+- A chat transcript that cannot be written now logs a warning instead of staying silent.
+- A picture or audio reply with tools no longer fills the console with grammar lines.
+- When another program is using ComfyUI's address, the Images, Music and Video pages show the help card.
+- A reply holding a very long run of tabs no longer freezes the chat page.
+- On Intel Macs, with AMD cards on Linux and with a pinned older llama.cpp: after an earlier message was changed, a chat with a Gemma or gpt-oss model could be answered from an incomplete memory. LocaLM now notices this and reads the chat again.
+- A damaged session log no longer stops memory summaries or breaks the coder's log views.
+- A web server that answers very slowly can no longer keep LocaLM waiting without end for a picture.
+- On the Models and Jobs pages, icons, tick boxes and tags keep their size beside a long name and no longer lie over each other.
+- The coder page shows how long ago a past session ended correctly when your browser is in another time zone than the computer LocaLM runs on, as with most containers.
+- A model started from a file outside the model list loads again after it was unloaded or another model took its place; before, the next message ended in "Model files not found".
+- Replies that follow a grammar, and tool calls a program requires, are no longer shown as thinking with an empty answer by models such as Qwen 4.
+- On Windows, `localm update --repair` no longer leaves its copy of LocaLM's environment behind.
+- Models: on an install from before 0.3.7 whose models folder is a link, LocaLM no longer deletes model files or unfinished downloads without asking in another folder the link was pointed to later.
+- A model load that could not match your chosen graphics card now says so instead of silently using several cards.
+- A bug report after a failed update now includes everything the package installer printed, and the report form and `--no-log` say so.
+- `--help` on a setup script now lists its options instead of starting the install, and an unknown option installs nothing.
+- Starting LocaLM no longer now and then shows a traceback that ends in "partially initialized module 'asyncio'".
+- In the settings, the Save button no longer says "Saving..." while the page asks whether to switch the embedding model.
 
 ## [0.3.8] - 2026-12-31
 
