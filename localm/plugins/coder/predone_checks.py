@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -272,6 +273,8 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
         return next(([str(place)] for place in places if place.is_file()), None)
     exe = find_ruff() if start == "ruff" else (
         context.tool(linter.languages[0], start, cwd) if context is not None else None) or resolve_tool(start, cwd)
+    if not exe and start == "pwsh" and sys.platform == "win32":        # Windows PowerShell reads the same
+        exe = (context.tool(linter.languages[0], "powershell", cwd) if context is not None else None) or resolve_tool("powershell", cwd)
     return [exe] if exe else None
 
 
@@ -383,6 +386,32 @@ def _tool_command(cwd: Path, name: str, files: list[str],
 _GO_REPORTS = ("json", "tab", "html", "checkstyle", "code-climate", "junit-xml", "teamcity", "sarif")
 
 
+def _analysis(files: list[str]) -> str:
+    """The PowerShell text that has PSScriptAnalyzer check *files* with the project's ``PSScriptAnalyzerSettings.psd1``, one line
+    for each problem; what the parser cannot read is a problem also where those settings leave it out. Raises ``NotRunnable``
+    when the names are too long for one command."""
+    from .script_tests import _COMMAND_ROOM, _quoted
+    named = ",".join(_quoted(f"./{file}") for file in files)
+    # The lines go out as UTF-8 bytes: setting the console's encoding would change the console localm itself runs in.
+    text = ("$ErrorActionPreference = 'Stop'; "
+            "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not found'; exit 3 }; "
+            "$lines = New-Object 'Collections.Generic.List[string]'; $unknown = 'TypeNotFound|ModuleNotFoundDuringParse'; "
+            f"foreach ($f in @({named})) {{ $said = @(Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
+            "-Settings ./PSScriptAnalyzerSettings.psd1 | Where-Object { $_.RuleName -notmatch $unknown }); "
+            "$said | ForEach-Object { $lines.Add(('{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, [int]$_.Line, [int]$_.Column, $_.Severity, "
+            "($_.Message -replace '\\s+', ' '), $_.RuleName)) }; "
+            "if (-not ($said | Where-Object { \"$($_.Severity)\" -eq 'ParseError' })) { $errors = $null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile((Convert-Path -LiteralPath $f), [ref]$null, [ref]$errors); "
+            "$errors | Where-Object { $_.ErrorId -notmatch $unknown } | ForEach-Object { $lines.Add(('{0}:{1}:{2}: ParseError: {3} [{4}]' "
+            "-f $f, $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, ($_.Message -replace '\\s+', ' '), $_.ErrorId)) } } }; "
+            f"$found = $lines.Count; $lines.Add('analyzed {len(files)} files'); "
+            "$bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join \"`n\") + \"`n\"); "
+            "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length); if ($found) { exit 1 }")
+    if len(text) > _COMMAND_ROOM:
+        raise NotRunnable("there are too many files to name in one command")
+    return text
+
+
 def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     """*argv* with its ``{words}`` filled in: the first of the *files*, the edition of its Rust crate, the id of the
     execution that sets up Maven's checkstyle, where Go takes modules from, the options with which golangci-lint prints
@@ -390,6 +419,10 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     settings name, the settings for PHPStan, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
+        if word.group(1) == "file":
+            return file
+        if word.group(1) == "ignored":      # shfmt leaves out what .editorconfig says to ignore only when told to
+            return "--apply-ignore" if re.search(r"^[ \t]*ignore[ \t]*=[ \t]*true", _settings(cwd, _BY_NAME["shfmt"], files), re.MULTILINE) else ""
         if word.group(1) == "settings":
             return php_ruby.phpstan_settings(cwd)
         if word.group(1) == "refs":         # a tsconfig.json that only names other projects is checked with those
@@ -410,6 +443,8 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             return "vendor" if (cwd / "vendor" / "modules.txt").is_file() else "readonly"
         if word.group(1) == "patterns":
             return ",".join(map(_pattern, files))
+        if word.group(1) == "analyze":
+            return _analysis(files)
         if word.group(1) == "cache":
             cache = replace(_BY_NAME["black"], reports=("cache[-_]dir",))
             return "--no-cache" if any([*_named_files(folder / "pyproject.toml", cache)] for folder in (cwd / file).parents
@@ -429,8 +464,9 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
         if re.search(languages.WRITTEN_BY_CLANG, found[0].read_text(encoding="utf-8", errors="replace")):
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
-    return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
+    # Every word is filled in one pass, so no file name that was put in is read as a word.
+    return [part for arg in argv for part in re.sub(
+        r"\{(file|ignored|settings|refs|build|edition|execution|modules|patterns|reports|cache|database|analyze)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
@@ -627,8 +663,9 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     if idle and (idle.groupdict().get("own") or "\0") not in settings:
         raise NotRunnable(_why(idle.group(0)))
     ended = re.search(rf"^.*(?:{linter.stops}).*$", text, re.MULTILINE) if linter.stops else None
-    skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})"
-               for named, why, _, match in (_reported(linter, text, (linter.skips,)) if linter.skips else ())}
+    skips = [*_reported(linter, text, (linter.skips,))] if linter.skips else []
+    read |= {match.start("file") if "file" in match.groupdict() else match.start() for *_, match in skips}
+    skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})" for named, why, _, match in skips}
     if code != 0 and linter.compiles == "build" and elsewhere and not (found or gone):
         raise NotRunnable(f"the code does not compile, in files this task did not change: {'; '.join([*dict.fromkeys(elsewhere)][:3])}")
     for line in () if linter.builds or linter.compiles else _NAMED.finditer(text):                # a build prints lines of its compiler too

@@ -131,6 +131,15 @@ _CASES = {
                    (0, "\n1 file inspected, no offenses detected\n"), (1, "psych/parser.rb:62: (ROOT/.standard.yml): did not find expected node content (Psych::SyntaxError)\n"),
                    "lib/a.rb: C: [Correctable] Layout/SpaceInsideParens", "did not find expected node content"),
 }
+_CASES |= {
+    "shellcheck": ({".shellcheckrc": ""}, "run.sh", (1, "run.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]\n"),
+                   (0, ""), (2, "shellcheck: .shellcheckrc: openBinaryFile: permission denied\n"), "run.sh: note: Double quote",
+                   "permission denied"),
+    "PSScriptAnalyzer": ({"PSScriptAnalyzerSettings.psd1": "@{}"}, "a.ps1",
+                         (1, "./a.ps1:1:1: Warning: 'gci' is an alias. [PSAvoidUsingCmdletAliases]\nanalyzed 1 files\n"),
+                         (0, "analyzed 1 files\n"), (3, "PSScriptAnalyzer was not found\n"), "a.ps1: Warning: 'gci' is an alias",
+                         "the module PSScriptAnalyzer is not installed"),
+}
 # Formatter: its settings, a file, its text, the text it wants, the error output of a run with broken settings.
 _FORMATTERS = {
     "black": ({"pyproject.toml": "[tool.black]\n"}, "src/a.py", _BAD_PY, "def add(a, b):\n    return a + b\n", "Error: Could not open file 'pyproject.toml': Expected ']' at the end of a table declaration"),
@@ -139,8 +148,10 @@ _FORMATTERS = {
     "rustfmt": ({"rustfmt.toml": ""}, "src/a.rs", "pub fn   add(a:i32)->i32{a}\n", "pub fn add(a: i32) -> i32 {\n    a\n}\n", "Could not parse TOML: TOML parse error at line 1, column 14"),
     "clang-format": ({".clang-format": ""}, "src/a.c", "int   add(int a){return a;}\n", "int add(int a) { return a; }\n", "ROOT/.clang-format:2:16: error: Could not find closing ]!"),
 }
+_FORMATTERS["shfmt"] = ({".editorconfig": "[*.sh]\nindent_style = space\n"}, "run.sh", "if true;  then\n\techo a\nfi\n",
+                        "if true; then\n    echo a\nfi\n", "run.sh:1:1: not a valid statement")
 # Those that do not say which files they look at, or say it in a file of the build that is not there in these cases.
-_SILENT = {"phpstan", "psalm", "phpcs", "golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
+_SILENT = {"shellcheck", "phpstan", "psalm", "phpcs", "golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
 
 
 class _Bench:
@@ -237,13 +248,14 @@ def test_settings_that_cannot_be_used_are_not_clean(bench, name):
 def test_a_linter_that_is_not_installed_is_named(bench, name):
     settings, file, *_ = {**_CASES, **_FORMATTERS}[name]
     bench.write({file: "x\n", **settings})
-    bench.missing = {"golangci-lint", "cargo", "rustfmt", "gradle", "mvn", "dotnet", "clang-tidy", "clang-format", "mypy", "black", "ruff", "flake8", "pyright", "basedpyright", "ruby"}
+    bench.missing = {"golangci-lint", "cargo", "rustfmt", "gradle", "mvn", "dotnet", "clang-tidy", "clang-format", "mypy", "black", "ruff", "flake8", "pyright", "basedpyright", "ruby", "shellcheck", "shfmt", "pwsh", "powershell"}
     for folder in ("node_modules", "vendor"):
         shutil.rmtree(bench.folder / folder, ignore_errors=True)
     run = bench.lint(file)
     assert run.state == "unavailable" and not bench.started
     source = {"golangci-lint": "golangci-lint.run", "cargo": "rustup.rs", "rustfmt": "rustup.rs", "clang-format": "llvm.org", "clang-tidy": "llvm.org",
-              "gradle": "gradle.org", "maven": "maven.apache.org", "dotnet": "dotnet.microsoft.com"}.get(predone_checks._BY_NAME[name].start)
+              "gradle": "gradle.org", "maven": "maven.apache.org", "dotnet": "dotnet.microsoft.com",
+              "shellcheck": "shellcheck.net", "shfmt": "github.com/mvdan/sh", "pwsh": "github.com/PowerShell/PowerShell"}.get(predone_checks._BY_NAME[name].start)
     assert f"{name} did not check {file}: it is configured but not installed for this project" + (
         f". It comes from {source}" if source else "") in run.notes
 
@@ -280,6 +292,8 @@ _STARTED = {
     "phpcs": "php vendor/bin/phpcs -q --no-cache --report=emacs src/A.php", "pint": "php vendor/bin/pint --test src/A.php",
     "rubocop": f"ruby -S rubocop {_LINE_ENDS}--force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": f"ruby -S standardrb {_LINE_ENDS}--no-fix --force-exclusion --format emacs --format simple lib/a.rb",
     "clang-tidy": "clang-tidy --quiet -p BUILD bad.c", "black": "python3 -m black -q - --stdin-filename src/a.py", "prettier": "prettier --stdin-filepath src/a.js",
+    "shellcheck": "shellcheck --format=gcc run.sh", "shfmt": "shfmt --filename=run.sh",
+    "PSScriptAnalyzer": f"pwsh -NoProfile -NonInteractive -Command {predone_checks._analysis(['a.ps1'])}",
     "biome format": "biome format --stdin-file-path=src/a.js", "rustfmt": "rustfmt --edition 2015 --emit stdout", "clang-format": "clang-format --assume-filename=src/a.c",
 }
 _RUST, _NPM = {"RUSTUP_AUTO_INSTALL": "0", "CARGO_NET_OFFLINE": "true"}, {"npm_config_offline": "true"}
@@ -1628,7 +1642,8 @@ def test_the_person_is_asked_about_every_linter_that_runs_code_of_the_project(be
     for settings, *_ in (*_CASES.values(), *_FORMATTERS.values()):
         bench.write(settings)
     bench.write({"build.gradle": "plugins {\n    id 'checkstyle'\n    id 'org.jlleitschuh.gradle.ktlint'\n}\ndetekt {\n}\n",
-                 "pom.xml": "".join(_CASES[name][0]["pom.xml"] for name in ("checkstyle (Maven)", "spotless (Maven)"))})
+                 "pom.xml": "".join(_CASES[name][0]["pom.xml"] for name in ("checkstyle (Maven)", "spotless (Maven)")),
+                 ".editorconfig": _CASES["dotnet format"][0][".editorconfig"] + _FORMATTERS["shfmt"][0][".editorconfig"]})
     listed = project_checks.folder_checks(bench.folder, None, linters_only=True)
     assert set(listed) == {linter.name for linter in languages.LINTERS} - _NOT_ASKED - {"ruff"}
     assert not bench.started and not bench.probed
@@ -1671,7 +1686,8 @@ def test_the_ids_stay_what_they_are():
     assert [linter.name for linter in languages.LINTERS] == [
         "ruff", "flake8", "mypy", "basedpyright", "pyright", "black", "eslint", "biome", "biome format", "prettier", "golangci-lint", "clippy", "rustfmt",
         "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format", "fantomas", "clang-format", "clang-tidy",
-        "phpstan", "psalm", "php-cs-fixer", "phpcs", "pint", "rubocop", "standardrb", "tsc", "go vet", "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build"]
+        "phpstan", "psalm", "php-cs-fixer", "phpcs", "pint", "rubocop", "standardrb", "tsc", "go vet", "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build", "shellcheck", "shfmt",
+        "PSScriptAnalyzer"]
 
 
 @pytest.mark.parametrize("existed, asked", [(True, 0), (False, 1)])

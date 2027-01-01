@@ -449,6 +449,8 @@ changed:
 - PHPStan, Psalm, PHP CS Fixer, PHP_CodeSniffer and Pint, as Composer installed them, and RuboCop and Standard Ruby
 - Checkstyle, Spotless, ktlint and detekt
 - `dotnet format`, Fantomas, clang-format and clang-tidy
+- shellcheck (with a `.shellcheckrc`), shfmt (with shell settings in `.editorconfig`) and PSScriptAnalyzer (with a
+  `PSScriptAnalyzerSettings.psd1`, which may name rule modules of the project that it then loads)
 
 They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
