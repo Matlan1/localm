@@ -1,0 +1,152 @@
+{
+ "tests": [
+  "tests/plugins/coder/test_script_linters.py",
+  "tests/plugins/coder/test_project_linters.py",
+  "tests/plugins/coder/test_language_table.py",
+  "tests/plugins/coder/test_test_tool_table.py",
+  "tests/test_commands_are_not_glued.py",
+  "tests/test_docs_pages.py"
+ ],
+ "proofs": [
+  {
+   "name": "analyzer names not quoted",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "named = \",\".join(_quoted(f\"./{file}\") for file in files)",
+     "new": "named = \",\".join(f\"'./{file}'\" for file in files)"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "analyzer without the project's settings",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "\"-Settings ./PSScriptAnalyzerSettings.psd1 | Where-Object",
+     "new": "\"| Where-Object"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "unknown types told by the analyzer",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "Where-Object { $_.RuleName -notlike '*TypeNotFound' }",
+     "new": "Where-Object { $true }"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "skip line unread",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "read |= {match.start(\"file\") for *_, match in skips}",
+     "new": "pass"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "shfmt for any editorconfig",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/languages/linters.py",
+     "old": "indent_style[ \\t]*=\"}),",
+     "new": "(?:indent_style|end_of_line)[ \\t]*=\"}),"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "shellcheck notes dropped",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/languages/linters.py",
+     "old": "(?P<rest>(?:error|warning|note): .+)$\",),",
+     "new": "(?P<rest>(?:error|warning): .+)$\",),"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "names read again",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "return [part for arg in argv for part in re.sub(",
+     "new": "return [part.replace(\"{file}\", file) for arg in argv for part in re.sub("
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "other shell counted",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/languages/linters.py",
+     "old": "(?!error: ShellCheck only supports )",
+     "new": ""
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "parse errors left out",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "\"if (-not ($said | Where-Object",
+     "new": "\"if ($false -and ($said | Where-Object"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  },
+  {
+   "name": "ignore not applied",
+   "edits": [
+    {
+     "file": "localm/plugins/coder/predone_checks.py",
+     "old": "return \"--apply-ignore\" if",
+     "new": "return \"\" if"
+    }
+   ],
+   "tests": [
+    "tests/plugins/coder/test_script_linters.py",
+    "tests/plugins/coder/test_project_linters.py"
+   ]
+  }
+ ]
+}
