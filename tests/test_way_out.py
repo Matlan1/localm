@@ -407,6 +407,62 @@ def test_a_proxy_that_speaks_tls_itself(net, authorities, monkeypatch):
     assert len(_read("https://site.example/")) == 300_000
 
 
+def _tls_proxy(authorities, serve):
+    """The near end of ``tunnel._bridged`` to a TLS proxy that does *serve*(connection)."""
+    import socket
+    import threading
+    listener = socket.create_server(("127.0.0.1", 0))
+    context = authorities["Firma CA"].server("localhost")
+
+    def run():
+        raw, _ = listener.accept()
+        listener.close()
+        serve(context.wrap_socket(raw, server_side=True))
+    threading.Thread(target=run, daemon=True).start()
+    trusting = ssl.create_default_context(cadata=authorities["Firma CA"].pem)
+    near = tunnel._bridged(trusting.wrap_socket(
+        socket.create_connection(listener.getsockname()), server_hostname="localhost"))
+    near.settimeout(20)
+    return near
+
+
+def test_what_a_tls_proxy_sent_before_its_end_arrives(authorities):
+    def serve(connection):
+        connection.sendall(b"x" * 3_000_000)
+        connection.close()
+    near, got = _tls_proxy(authorities, serve), 0
+    time.sleep(0.5)
+    while part := near.recv(65536):
+        got += len(part)
+    assert got == 3_000_000
+
+
+def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities, monkeypatch):
+    import threading
+    used = set()
+    real = tunnel._pass_on
+
+    class Watched:
+        def __init__(self, sock):
+            self._sock = sock
+
+        def __getattr__(self, name):
+            used.add(threading.get_ident())
+            return getattr(self._sock, name)
+    monkeypatch.setattr(tunnel, "_pass_on", lambda tls, plain: real(Watched(tls), plain))
+
+    def serve(connection):
+        while part := connection.recv(65536):
+            connection.sendall(part)
+    near = _tls_proxy(authorities, serve)
+    near.sendall(b"y" * 200_000)
+    got = 0
+    while got < 200_000:
+        got += len(near.recv(65536))
+    near.close()
+    assert len(used) == 1 and threading.get_ident() not in used
+
+
 def test_a_dead_proxy_is_named_and_not_gone_around(net, monkeypatch):
     net.looked_up["site.example"] = "93.184.216.34"
     dialled = []

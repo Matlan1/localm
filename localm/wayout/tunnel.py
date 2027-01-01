@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import re
+import selectors
 import socket
 import ssl
 import struct
@@ -189,37 +190,77 @@ _SPEAK = {"http": _http_connect, "https": _http_connect, "socks5": _socks5, "soc
 
 def _bridged(outer: Any) -> socket.socket:
     """A plain socket whose bytes go through *outer*, the TLS connection to the proxy, so
-    that the TLS of the server can run inside it. Two threads pass the bytes on until
-    either end closes."""
+    that the TLS of the server can run inside it. One thread passes the bytes on until
+    either end closes; nothing else may touch *outer* then, as one TLS connection must not
+    be used by two threads at a time."""
     near, far = socket.socketpair()
-
-    def pump(source, target):
-        try:
-            while data := source.recv(65536):
-                target.sendall(data)
-        except OSError:
-            pass                               # one end is gone; the other is closed below
-        finally:
-            for end in (far, outer):
-                try:
-                    end.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass                       # closed already
-
-    outer.settimeout(None)
-    threads = [threading.Thread(target=pump, args=ends, name="proxy-tls", daemon=True)
-               for ends in ((outer, far), (far, outer))]
-    for thread in threads:
-        thread.start()
-
-    def close():
-        for thread in threads:
-            thread.join()
-        far.close()
-        outer.close()
-
-    threading.Thread(target=close, name="proxy-tls-end", daemon=True).start()
+    threading.Thread(target=_pass_on, args=(outer, far), name="proxy-tls", daemon=True).start()
     return near
+
+
+def _pass_on(tls: Any, plain: socket.socket) -> None:
+    """Pass bytes between *tls* and *plain*, both ways, until one of them ends, and close
+    both. What the proxy sent before its end still arrives."""
+    waits = (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError)
+    out = back = b""                           # read already, on the way to *tls* and to *plain*
+    gone = False                               # the proxy has ended the connection
+    try:
+        tls.setblocking(False)
+        plain.setblocking(False)
+        with selectors.DefaultSelector() as ready:
+            while back or not gone:
+                moved = full = False           # *full*: *tls* takes no more bytes for now
+                if not out and not gone:
+                    try:
+                        out = plain.recv(65536)
+                        if not out:
+                            break
+                        moved = True
+                    except waits:
+                        pass
+                if out:
+                    try:
+                        out = out[tls.send(out):]
+                        moved = True
+                    except ssl.SSLWantWriteError:
+                        full = True
+                    except waits:
+                        pass
+                if not back and not gone:
+                    try:
+                        back = tls.recv(65536)
+                        moved, gone = True, not back
+                        if gone:
+                            out = b""
+                    except waits:
+                        pass
+                if back:
+                    try:
+                        back = back[plain.send(back):]
+                        moved = True
+                    except waits:
+                        pass
+                if not moved:
+                    _watch(ready, tls, bool(not gone and (not back or out and not full)), full)
+                    _watch(ready, plain, bool(not out and not gone), bool(back))
+                    ready.select()
+    except (OSError, ValueError):
+        pass                                   # one end is gone; both are closed below
+    finally:
+        plain.close()
+        tls.close()
+
+
+def _watch(ready: selectors.BaseSelector, sock: Any, read: bool, write: bool) -> None:
+    """Let *ready* wait until *sock* can be read or written, as asked."""
+    wanted = (selectors.EVENT_READ if read else 0) | (selectors.EVENT_WRITE if write else 0)
+    if sock in ready.get_map():
+        if wanted:
+            ready.modify(sock, wanted)
+        else:
+            ready.unregister(sock)
+    elif wanted:
+        ready.register(sock, wanted)
 
 
 def open_tunnel(way: Way, host: str, port: int, timeout: Optional[float]) -> Any:
