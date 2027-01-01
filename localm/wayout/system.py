@@ -309,6 +309,8 @@ def _usable(found: list, script: str) -> list:
 # --------------------------------------------------------------------------- #
 
 _UTF8 = 0x08000100
+#: What CFNetwork says when the address of a script answered, but not with one it can run.
+_PAC_FAULT = 308
 _CF_INT = 9
 
 
@@ -470,8 +472,7 @@ def _mac_ways(url: str, script_at: str = "") -> list:
             mac.CFRunLoopAddSource(mac.CFRunLoopGetCurrent(), source, mode)
             mac.CFRunLoopRunInMode(mode, LIMIT_S, False)
             if not answers or answers[0] is None:
-                logger.debug("way out: CFNetwork says %s about the proxy script %s", failed, name)
-                raise script_silent(name, "cannot be reached or is broken")
+                raise script_silent(name, *(["gives no script that can be used"] if _PAC_FAULT in failed else []))
             return answers[0]
 
         if script_at:
