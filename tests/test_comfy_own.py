@@ -804,12 +804,15 @@ def test_a_download_for_localms_own_comfyui_is_not_named(home):
     assert comfy_own.own_downloads() == []
 
 
-def test_a_workflow_download_is_remembered_and_said_not_to_be_found(home, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("command, note", [("docker start comfyui", "NOT_FOUND_THERE"),
+                                           ("python main.py", "FOUND_WHEN_STARTED")])
+def test_a_workflow_download_is_remembered_and_said_not_to_be_found(home, tmp_path, monkeypatch, capsys,
+                                                                    command, note):
     import huggingface_hub
 
     from localm import model_manager as mm
     ours = home / "comfyui-models" / "vae"
-    _save(comfy_workdir=str(_comfy(tmp_path / "c")), comfy_launch_cmd="docker start comfyui")
+    _save(comfy_workdir=str(_comfy(tmp_path / "c")), comfy_launch_cmd=command)
     monkeypatch.setenv("LOCALM_NET_MODE", "ask")
     monkeypatch.setattr("localm.model_manager.pull._hf_endpoint_refusal", lambda: None)
     monkeypatch.setattr("localm.model_manager.pull._published_digest", lambda *a: None)
@@ -827,7 +830,7 @@ def test_a_workflow_download_is_remembered_and_said_not_to_be_found(home, tmp_pa
     assert mm.pull_model("owner/repo:ae.safetensors", model_type="vae", dest_dir=ours, register=False,
                          comfy_plugin="video") is True
     assert comfy_own.own_downloads() == ["vae/ae.safetensors"]
-    assert comfy_own.NOT_FOUND_THERE in " ".join(capsys.readouterr().out.split())
+    assert getattr(comfy_own, note) in " ".join(capsys.readouterr().out.split())
 
 
 def test_only_the_owner_is_told_the_folder(tmp_path):
@@ -881,6 +884,51 @@ def test_a_start_with_the_folders_is_known_from_its_record(monkeypatch):
     monkeypatch.setattr(rec, "adopt", lambda r: (rec.MATCH, None))
     record["cmdline"] = ["python", "main.py"]
     assert comfy_client.started_with_paths_file(URL) is False
+
+
+def test_a_download_says_that_only_a_start_by_localm_shows_it_until_localm_has_started_it(home, tmp_path, monkeypatch):
+    comfy = _comfy(tmp_path / "portable" / "ComfyUI")
+    (comfy / "main.py").write_text("import time\nopen('up', 'w').close()\ntime.sleep(5)\n", encoding="utf-8")
+    file = home / "comfyui-models" / "loras" / "x.safetensors"
+
+    def said(**values) -> str:
+        _save(**values)
+        return comfy_own.not_found_note(file, "image")
+    command = f'"{sys.executable}" ComfyUI/main.py'
+    assert said(comfy_workdir=str(comfy.parent), comfy_launch_cmd=command) == comfy_own.FOUND_WHEN_STARTED
+    assert said(comfy_launch_cmd=DOCKER) == comfy_own.NOT_FOUND_THERE
+    assert said(comfy_launch_cmd=command, comfy_downloads="comfyui") == ""
+    assert said(comfy_downloads="localm") == comfy_own.FOUND_WHEN_STARTED
+    with monkeypatch.context() as m:
+        m.setattr(comfy_client, "_comfy_alive", lambda *a, **k: True)
+        m.setattr(comfy_client, "started_with_paths_file", lambda url: True)
+        assert said() == ""
+    comfy_link.write_link(comfy, home)
+    assert said() == ""
+    assert comfy_link.remove_link(comfy, home)
+
+    # A start that hands the folders over and comes up, and it is not said again, for this one.
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: (comfy.parent / "up").exists())
+    try:
+        assert comfy_client.ensure_comfy(URL, wait_seconds=60) == (True, "ComfyUI is up.")
+    finally:
+        comfy_client.stop_comfy(URL)
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    assert comfy_link.read_state(home)["started"] == [str(comfy)]
+    assert said() == ""
+    assert said(comfy_workdir=str(_comfy(tmp_path / "other")), comfy_launch_cmd="python main.py") == (
+        comfy_own.FOUND_WHEN_STARTED)
+
+
+def test_a_start_that_does_not_come_up_or_takes_no_folder_is_not_remembered(home, tmp_path):
+    _start(tmp_path)
+    assert comfy_link.read_state(home)["started"] == []
+
+
+def test_that_sentence_is_the_one_of_the_setting():
+    page = (Path(comfy_own.__file__).parents[1] / "plugins" / "gui" / "static" / "app" / "i18n-en.js").read_text(
+        encoding="utf-8")
+    assert f'"settings.field.comfyDownloads.option.localm.says": "{comfy_own.FOUND_WHEN_STARTED}"' in page
 
 
 def _ask(name="x.safetensors", size=4, **kw):
@@ -1088,6 +1136,24 @@ def test_a_run_nobody_watches_asks_nothing_and_says_what_happened(lora, there):
     assert ("Already downloaded" in said) is there
     assert ours.read_bytes() == LORA and not theirs.exists()
     assert cfg.load_config()["comfy_downloads"] == "localm"
+
+
+def test_every_way_says_once_that_only_a_start_by_localm_shows_it(lora, monkeypatch, capsys):
+    from localm.plugins.mcpserver.server import EngineCache, build_tools
+    monkeypatch.setattr("localm.model_manager.model_scan.load_check", lambda *a, **k: (None, ""))
+    _save(comfy_launch_cmd="python main.py")
+    tools = build_tools(EngineCache(default_model=None, engine_factory=lambda n: None))
+
+    def ways() -> list:
+        lora[0].unlink(missing_ok=True)
+        code, terminal = _pull_at_terminal(monkeypatch, "")
+        assert code == 0 and "Your choice" not in terminal and "where your ComfyUI" not in terminal
+        mcp = tools["pull_model"]["handler"](
+            {"repo": "civitai:7", "name": "x", "load": False})["content"][0]["text"]
+        return [text.count(comfy_own.FOUND_WHEN_STARTED) for text in (terminal, mcp)]
+    assert ways() == [1, 1]
+    comfy_own.note_start(lora[1].parents[2])
+    assert ways() == [0, 0]
 
 
 def test_over_mcp_the_result_says_that_comfyui_does_not_find_it(lora, monkeypatch):

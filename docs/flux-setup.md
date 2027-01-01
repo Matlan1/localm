@@ -200,7 +200,8 @@ ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm
   the start command runs `main.py` with Python, or a script that passes its arguments on to `main.py` (`%*` in a `.bat` file, `"$@"` in
   a `.sh` file). The start script that localm itself can create does; the `run_nvidia_gpu.bat` of the portable ComfyUI does not.
 
-  If localm cannot tell your ComfyUI, it says so under the choice and when you save the setting.
+  If localm cannot tell your ComfyUI, it says so under the choice and when you save the setting. If you start ComfyUI yourself, it does
+  not find the files. Until localm has started it once, localm says that after each download.
 - **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
   through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
   removes it again. If it cannot be written, or your ComfyUI folder is on the network, the setting is not saved and localm says why.

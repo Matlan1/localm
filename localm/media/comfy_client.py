@@ -2801,6 +2801,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         return False, ComfyNotRunning(comfy_port_held_message(api_url, holder), "held", api_url,
                                       holder=holder.get("name"), pid=holder.get("pid"))
 
+    told = None     # the folder of a ComfyUI of the person's own started with localm's model folders
     if _is_managed_target(api_url, cfg):
         from localm.media.managed_comfy import (managed_comfy_paths,
                                                 refresh_extra_model_paths,
@@ -2813,7 +2814,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _write_launch_record(managed_comfy_paths().extra_model_paths,
                              _launched_model_folders[api_url])
     elif not own:
-        launch_cmd = _prepare_own_comfy(launch_cmd, workdir, cfg, _say)
+        given, launch_cmd = launch_cmd, _prepare_own_comfy(launch_cmd, workdir, cfg, _say)
+        told = workdir if launch_cmd != given else None
 
     _say(OwnerText(f"ComfyUI not running - launching: {launch_cmd}",
                    "ComfyUI is not running - starting it."))
@@ -2934,6 +2936,9 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     while _t.monotonic() < deadline:
         if _comfy_alive(api_url):
             mark_comfy_alive(api_url)
+            if told:
+                from localm.media.comfy_own import note_start
+                note_start(told)
             return True, "ComfyUI is up."
         if ended := _ended():
             return False, ended

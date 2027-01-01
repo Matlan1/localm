@@ -172,6 +172,8 @@ test("what a download says of a file their ComfyUI has is in the page's language
   await win.applyLanguage("de");
   assert.equal(win.pageText("Already downloaded: x.safetensors is in D:\\a b\\loras."),
     "Schon heruntergeladen: x.safetensors liegt in D:\\a b\\loras.");
+  assert.equal(win.pageText("Your ComfyUI finds them when LocaLM starts it. If you start it yourself, it does not find them."),
+    "Ihr ComfyUI findet sie, wenn LocaLM es startet. Starten Sie es selbst, findet es sie nicht.");
   assert.match(win.pageText("This file was recognised by its name and size only, so it was not added to the model list."),
     /^Diese Datei wurde nur an Name und Größe erkannt/);
   assert.equal(win.pageText("The setting was not saved: The ComfyUI in D:\\comfy runs on another computer and does not "

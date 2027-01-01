@@ -2,7 +2,8 @@
 """The link localm puts into a ComfyUI of the person's own: the folder
 ``custom_nodes/localm_model_paths``, whose start file has ComfyUI load
 ``<data>/localm_model_paths.yaml`` at every start, and ``<data>/comfy-own.json``, which
-keeps where such links are and what was downloaded for that ComfyUI.
+keeps where such links are, what was downloaded for that ComfyUI and whether localm has
+started it with its model folders.
 
 When a link is wanted is decided in :mod:`localm.media.comfy_own`; the uninstaller takes
 the links away through this module.
@@ -109,9 +110,10 @@ def _take_away(folder: Path) -> None:
 
 
 def read_state(home) -> dict:
-    """``{"links": [ComfyUI folder, ...], "downloads": [path below comfyui-models, ...]}``."""
+    """``{"links": [ComfyUI folder, ...], "downloads": [path below comfyui-models, ...],
+    "started": [ComfyUI folder that localm has started with its model folders, ...]}``."""
     value = read_json_state(Path(home) / COMFY_OWN_FILE, {})[0]
-    return {"links": [], "downloads": [], **(value if isinstance(value, dict) else {})}
+    return {"links": [], "downloads": [], "started": [], **(value if isinstance(value, dict) else {})}
 
 
 def write_state(home, state: dict) -> None:

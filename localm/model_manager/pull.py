@@ -2707,7 +2707,7 @@ def _found_in_their_comfyui(folder: Path, parts: "list[str]", digest_of, plugin:
 
 def _say_not_found(path: Path, plugin: Optional[str]) -> None:
     """Say it when the person's own ComfyUI does not find the file *path* that is now in
-    LocaLM's folder for it (``comfy_own.not_found_note``)."""
+    LocaLM's folder for it, or only once LocaLM starts it (``comfy_own.not_found_note``)."""
     from rich.markup import escape
 
     from localm.media.comfy_own import not_found_note

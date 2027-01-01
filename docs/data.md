@@ -32,7 +32,7 @@ Some things are stored elsewhere:
 | `gui_images/`, `gui_video/`, `gui_music/`, `mcp-images/` | What you generated |
 | `uploads/`, `share_inbox/`, `voices/`, `workflows/`, `skills/`, `plugins/` | Files, voices, workflows, skills and plugins you added |
 | `comfyui/`, `comfyui-models/` | LocaLM's own ComfyUI, and models downloaded for it or for yours |
-| `localm_model_paths.yaml`, `comfy-own.json` | The model folders your own ComfyUI is told about, and where LocaLM put a link to them |
+| `localm_model_paths.yaml`, `comfy-own.json` | The model folders your own ComfyUI is told about, where LocaLM put a link to them, and which ComfyUI it started with them |
 | `updates/` | Copies of your data from before a downgrade |
 | `auth.key`, `auth.json`, `sessions.json`, `model_source_credentials.json`, `tls/` | Keys, sign-ins and certificates. Keep them private. |
 | `logs/`, `bug-reports/` | Logs and saved reports |

@@ -1448,6 +1448,8 @@ export const REMEDIES = {
     { "to": "said.comfyNotFoundThere", "says": [
       "This file is in LocaLM's folder, where your ComfyUI does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"link\" your ComfyUI finds that folder, with \"comfyui\" downloads are saved into your ComfyUI.",
       "This file is in LocaLM's folder, where your ComfyUI on another computer does not find it. The setting \"Downloaded models for your ComfyUI\" (comfy_downloads) changes that: with \"comfyui\" downloads are saved into your ComfyUI."] },
+    { "to": "settings.field.comfyDownloads.option.localm.says", "says": [
+      "Your ComfyUI finds them when LocaLM starts it. If you start it yourself, it does not find them."] },
     { "to": "said.comfyFileThere", "says": [
       "Already downloaded: {name} is in {folder}."] },
     { "to": "said.comfyFileBySize", "says": [

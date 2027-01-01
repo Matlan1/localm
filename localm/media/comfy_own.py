@@ -152,15 +152,27 @@ def note_download(path) -> None:
     home = home_dir()
     if managed_comfy_active() or home / COMFY_MODELS not in Path(path).parents:
         return
-    name = Path(path).relative_to(home / COMFY_MODELS).as_posix()
+    _note("downloads", Path(path).relative_to(home / COMFY_MODELS).as_posix())
+
+
+def note_start(workdir) -> None:
+    """Remember that localm has started the ComfyUI at *workdir* with the paths file
+    (``with_paths_file``). A note that cannot be written is logged. Never raises."""
+    _note("started", str(comfy_folder(workdir)))
+
+
+def _note(kind: str, name: str) -> None:
+    """Add *name* to the list *kind* of ``comfy_link.read_state``, once."""
+    from localm.config import home_dir
+    home = home_dir()
     try:
         with _lock, store_lock(home / COMFY_OWN_FILE):
             state = read_state(home)
-            if name not in state["downloads"]:
-                state["downloads"].append(name)
+            if name not in state[kind]:
+                state[kind].append(name)
                 write_state(home, state)
     except (OSError, TimeoutError) as e:
-        logger.warning("could not note the download of %s for your own ComfyUI: %s", name, e)
+        logger.warning("could not note %s (%s) for your own ComfyUI: %s", name, kind, e)
 
 
 def own_downloads() -> list[str]:
@@ -377,6 +389,12 @@ NOT_FOUND_ELSEWHERE = ("This file is in LocaLM's folder, where your ComfyUI on a
                        "\"comfyui\" downloads are saved into your ComfyUI.")
 
 
+#: Said where it finds them only after a start by localm and none has been seen yet: the
+#: sentence of the choice "localm" on the Settings page.
+FOUND_WHEN_STARTED = ("Your ComfyUI finds them when LocaLM starts it. If you start it yourself, it does not "
+                      "find them.")
+
+
 def their_folder(folder, plugin: Optional[str] = None, cfg: Optional[dict] = None) -> Optional[Path]:
     """The folder of the person's own ComfyUI (the one *plugin* uses) that holds the same models
     as *folder* in ``comfyui-models``. None for a folder elsewhere, while localm's own
@@ -417,35 +435,47 @@ def will_offer(cfg: dict, plugin: Optional[str] = None) -> bool:
     where ``comfy_downloads`` says: into that ComfyUI, or, when it runs on this computer, into a
     folder its link names or one it was started with. When it does not run, how localm starts it counts
     (``_can_be_told``). Asks its address whether it runs."""
+    return _finds(cfg, plugin) != ""
+
+
+def _finds(cfg: dict, plugin: Optional[str]) -> str:
+    """How ``will_offer`` comes to its answer: "" when it does not find the download, "start"
+    when it does once localm starts it, else "now"."""
     from localm.config import home_dir
     from localm.media import comfy_client
     from localm.pathsafe import is_unc_or_device_path
     folder, command, url = _start_of(cfg, plugin)
     if choice(cfg) == SAVE_THERE:
-        return True
+        return "now"
     address = _local_address(url)
     if not address:
-        return False
+        return ""
     try:
         owner = None if is_unc_or_device_path(folder) else link_owner(comfy_folder(folder))
     except OSError as e:
         logger.warning("the link in %s cannot be read: %s", folder, e)
         owner = None
     if owner is not None and same_folder(owner, home_dir()):
-        return True
+        return "now"
     if comfy_client._comfy_alive(address):
-        return comfy_client.started_with_paths_file(address)
-    return _can_be_told(folder, command, url)
+        return "now" if comfy_client.started_with_paths_file(address) else ""
+    return "start" if _can_be_told(folder, command, url) else ""
 
 
 def not_found_note(path, plugin: Optional[str]) -> str:
-    """``NOT_FOUND_THERE`` or ``NOT_FOUND_ELSEWHERE`` when the file *path*, downloaded for
-    *plugin*, lies in ``comfyui-models`` and the person's own ComfyUI does not find it there,
-    else ""."""
-    from localm.config import load_config
+    """What to say of the file *path*, downloaded for *plugin* into ``comfyui-models``:
+    ``NOT_FOUND_THERE`` or ``NOT_FOUND_ELSEWHERE`` when the person's own ComfyUI does not find
+    it there, ``FOUND_WHEN_STARTED`` when it does only once localm starts it, which with the
+    choice ``localm`` has not happened yet (``note_start``), else ""."""
+    from localm.config import home_dir, load_config
     cfg = load_config()
-    if their_folder(Path(path).parent, plugin, cfg) is None or will_offer(cfg, plugin):
+    if their_folder(Path(path).parent, plugin, cfg) is None:
         return ""
+    how = _finds(cfg, plugin)
+    if how:
+        folder = str(comfy_folder(_start_of(cfg, plugin)[0]))
+        known = how == "now" or choice(cfg) != KEEP or _among(folder, read_state(home_dir())["started"])
+        return "" if known else FOUND_WHEN_STARTED
     return NOT_FOUND_THERE if _local_address(_start_of(cfg, plugin)[2]) else NOT_FOUND_ELSEWHERE
 
 
