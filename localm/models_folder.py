@@ -437,7 +437,7 @@ def remember(home: Path, own: Path) -> None:
     """Keep the answer that *own* is localm's folder, and what ``models`` is now, unless an
     answer is kept already: ``link`` is False for a folder, True for a link and "mount" for
     a mounted drive or folder; for a link also ``target``, where it leads, which a record
-    without one gets at the next call. What is kept follows :func:`_link`, and a damaged file is
+    without one gets at the next call at which the link leads to something. What is kept follows :func:`_link`, and a damaged file is
     written anew."""
     kept = _read(home)
     models = home / MODELS
@@ -446,12 +446,12 @@ def remember(home: Path, own: Path) -> None:
     if "shared" not in kept:
         answer = {"shared": is_shared(own),
                   "link": _points_away(models) or is_link(models) and "mount"}
-        if answer["link"] is True:
+        if answer["link"] is True and models.exists():
             answer["target"] = os.path.realpath(models)
         _change(home, lambda d: d.update({**answer, **d}))
     elif _link(home, kept) != kept.get("link") or _damaged(home / FILE):
         _change(home, lambda d: d.update(link=_link(home, d)))
-    elif kept.get("link") is True and "target" not in kept:
+    elif kept.get("link") is True and "target" not in kept and models.exists():
         _change(home, lambda d: d.setdefault("target", os.path.realpath(models)))
 
 

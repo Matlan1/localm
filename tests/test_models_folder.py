@@ -1091,3 +1091,18 @@ def test_a_place_that_is_away_for_a_while_changes_nothing(linked_at_first, tmp_p
     os.rename(tmp_path / "away", tmp_path / "ext")
     use(linked_at_first)
     assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+def test_no_place_is_written_down_while_the_link_leads_nowhere(linked_at_first, tmp_path, use):
+    file = linked_at_first / mf.FILE
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    del kept["target"]
+    for name in (file, file.with_name(mf.FILE + ".bak")):
+        name.write_text(json.dumps(kept), encoding="utf-8")
+    os.rename(tmp_path / "ext", tmp_path / "away")
+    use(linked_at_first)
+    assert "target" not in json.loads(file.read_text(encoding="utf-8"))
+    os.rename(tmp_path / "away", tmp_path / "ext")
+    use(linked_at_first)
+    assert json.loads(file.read_text(encoding="utf-8"))["target"]
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}

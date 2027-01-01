@@ -395,5 +395,6 @@ localm rm MODEL --delete-files
 On the page, tick **Also delete the file from disk**. If you only took a model off the list, **Put back** below the list brings it
 back.
 
-An install from before 0.3.7 whose `models` folder was a link counts that folder as LocaLM's own. Once the link leads to another
-folder, the models found there are treated like a shared folder's, and LocaLM deletes them only when you say so.
+An install from before 0.3.7 whose `models` folder was a link counts that folder as LocaLM's own. LocaLM notes where the link
+leads when this version first finds it connected. If the link leads to another folder later, the models found there are treated
+like a shared folder's, and LocaLM deletes them only when you say so.
