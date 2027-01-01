@@ -24,7 +24,7 @@ from ..data_guard import YES_IN_TERMINAL, YES_ON_PAGE, far_share
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
-from ..said import restore, sent, to_save
+from ..said import ours_to_save, restore, restore_ours, sent, to_save
 from ..said_paths import told
 from ..tools.base import because
 from .checkpoint import (
@@ -751,6 +751,8 @@ class _PersistenceMixin:
             "messages": [sent(m) for m in self._messages],
             # What the person typed of them (said.py). An older build ignores it.
             "said": to_save(self._messages),
+            # LocaLM's own lines in the model's messages (said.py). An older build ignores it.
+            "ours": ours_to_save(self._messages),
             # The model's own task list (tools/tasks.py). An older build ignores
             # the extra key, and an older checkpoint restores as no todos.
             "todos": self.get_todos(),
@@ -934,6 +936,7 @@ class _PersistenceMixin:
         self._messages, self._answers = data["messages"], []
         restore(self._messages, data.get("said"), data.get("pinned_requests"),
                 data.get("pinned_requests_dropped"), _MAX_PINNED_REQUEST_CHARS)
+        restore_ours(self._messages, data.get("ours"))
         self._turns        = data.get("turns", len(self._messages))
         self._total_tokens = data.get("total_tokens", 0)
         # Keep the restored session's own title stable across resume plus a later

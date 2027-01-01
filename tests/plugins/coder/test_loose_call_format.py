@@ -1754,7 +1754,7 @@ def test_a_circuit_breaker_stands_at_the_end_of_the_conversation(tmp_path):
     agent = _agent(tmp_path, backend)
     result = agent.run_task("read the files")
     assert "circuit breaker" in result
-    assert agent._messages[-1] == {"role": "assistant", "content": result}
+    assert agent._messages[-1] == {"role": "assistant", "content": result, "ours": [result]}
 
 
 def test_a_change_still_owed_after_an_early_ladder_is_asked_for_again(tmp_path):

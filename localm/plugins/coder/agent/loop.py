@@ -884,12 +884,12 @@ def _call_rule(fmt) -> str:
     return fmt.call_rule()
 
 
-def _with_notices(response: str, *notices: str) -> str:
-    """*response* as it is kept in the conversation, with the harness's own
-    notices about how the run ended in front of it: the saved transcript cuts a
-    long message at its end."""
-    said = [n.strip() for n in notices if n.strip()]
-    return "\n\n".join([*said, response]) if said else response
+def _with_notices(response: str, *notices: str) -> tuple[str, str]:
+    """``(text, ours)``: *response* as it is kept in the conversation, with the harness's own
+    notices about how the run ended in front of it (the saved transcript cuts a
+    long message at its end), and those notices alone."""
+    ours = "\n\n".join(n.strip() for n in notices if n.strip())
+    return (f"{ours}\n\n{response}" if ours else response), ours
 
 
 def _other_method(tool: str) -> str:
@@ -972,6 +972,7 @@ class _LoopMixin:
     _quiet_once: bool = False
 
     if TYPE_CHECKING:
+        _own_texts: list[str]
         # Set by Agent (core.py) through _PlanModeMixin.
         @property
         def plan_mode(self) -> bool: ...
@@ -1183,7 +1184,7 @@ class _LoopMixin:
 
         def _add_user(self, content, *said: str) -> None: ...
 
-        def _add_assistant(self, content) -> None: ...
+        def _add_assistant(self, content, ours="") -> None: ...
 
         def _add_reply(self, content: str, calls=()) -> None: ...
 
@@ -1435,7 +1436,8 @@ class _LoopMixin:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
             if told is None and not tests.cut and not tests.reds():
                 self._emit("info", text="nothing fails any more")
-                return self._finish_answer("Nothing fails any more.", interactive, st)[1]
+                self._own_texts.append("Nothing fails any more.")
+                return self._finish_answer(self._own_texts[-1], interactive, st)[1]
             left = [red for red in tests.reds() if id(red) not in checked]
             if left:
                 runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
@@ -1613,6 +1615,7 @@ class _LoopMixin:
         final_response = ""
         self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
         self._stop_reason = ""
+        self._own_texts = []               # per-run: see _add_assistant
         self._reject_run = 0
         self._all_stopped = False
         self._user_stopped = False         # per-run: an earlier run's stop does not
@@ -2103,7 +2106,7 @@ class _LoopMixin:
             if not self._last_run_ok:
                 final_response = self._close_unanswered_end(final_response, interactive)
             if not self._last_run_ok and not self._user_stopped:
-                self._record_unanswered_end(final_response)
+                self._record_unanswered_end(final_response, getattr(st, "summary", ""))
             self.finish_checkpoint()
 
         finally:
@@ -2316,13 +2319,14 @@ class _LoopMixin:
         self._emit("info", text=msg)
         return msg
 
-    def _record_unanswered_end(self, final_response: str) -> None:
+    def _record_unanswered_end(self, final_response: str, summary: str = "") -> None:
         """Put the end of a failed run into the conversation when the model's
         last reply is not there as its end: a circuit breaker or the turn limit
         after tool results, or a closing summary. The saved transcript and a
-        resumed session then end with how the run ended."""
+        resumed session then end with how the run ended. The model wrote
+        *summary* of it, which it starts with."""
         if self._messages and self._messages[-1].get("role") == "user":
-            self._add_assistant(final_response)
+            self._add_assistant(final_response, final_response.removeprefix(summary))
 
     def _read_reply_calls(self, response: str, tool_names: set) -> tuple[str, list, bool]:
         """``(response, calls, invented)`` of the reply just made.
@@ -3062,7 +3066,7 @@ class _LoopMixin:
                               else self.turn_limit_reader)
             print_warning(f"{msg} {hint}")
             msg = f"[turn limit: {hint}]\n\n{msg}"
-        summary = self._closing_summary(interactive, st)
+        st.summary = summary = self._closing_summary(interactive, st)
         final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
                           if summary else msg)
         if summary and not interactive and self.on_event is None:
@@ -3073,6 +3077,7 @@ class _LoopMixin:
         """*stop*, the text of a run that ends because the person refused one call after another, and behind it how the
         run ended: the project's checks they said yes to run first, and no turn of the model follows."""
         self._only_tests = True
+        self._own_texts.append(stop)
         try:
             for check, gate in (("lint", self._run_lint_gate), ("verify", self._run_verify_gate), ("tests", self._run_session_tests_gate)):
                 if (not self._user_stopped and project_checks.stand(self, check, self.check_at_end())[0] == "yes"
@@ -3119,10 +3124,11 @@ class _LoopMixin:
                 and not looks_like_tool_attempt(response, tool_names)):
             if st.cut_answer_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
                 return self._cut_answer_turn(response, interactive, st)
-            response = (response.rstrip() + (
-                "\n\n[cut off: the context window could not grow to hold this answer, "
+            self._own_texts.append(
+                "[cut off: the context window could not grow to hold this answer, "
                 "it ends here]" if self._cut_by_window() else
-                "\n\n[cut off: this answer reached the reply length limit and ends here]"))
+                "[cut off: this answer reached the reply length limit and ends here]")
+            response = f"{response.rstrip()}\n\n{self._own_texts[-1]}"
             st.faults[response.strip()] = "cut"
 
         # The exit-code oracle runs FIRST among the finish gates, before the
@@ -3490,7 +3496,7 @@ class _LoopMixin:
             print_assistant_response(final_text, name=self.name)
             if sensitive.strip():
                 self._note_sensitive_printed(sensitive)
-        self._add_assistant(_with_notices(response, enforcement, unfinished, ended, unverified))
+        self._add_assistant(*_with_notices(response, enforcement, unfinished, ended, unverified))
         return (True, final_text)
 
     def _invented_result_nudge(self, kept, interactive, st) -> tuple[bool, str]:
@@ -3749,7 +3755,7 @@ class _LoopMixin:
         notice = ("\n\n[not finished: plan mode needs the plan submitted with "
                   "exit_plan_mode, and it never was, so you were not asked to approve "
                   "it]")
-        self._add_assistant(_with_notices(response, notice))
+        self._add_assistant(*_with_notices(response, notice))
         return (True, response + notice + self._grounding_footer())
 
     def _used_tools_this_task(self, st) -> bool:
@@ -5279,7 +5285,7 @@ class _LoopMixin:
                   "stopping so you can adjust the approach instead of "
                   "burning more turns. The conversation is intact.]"))
         if stops:
-            self._add_assistant(_with_notices(self._without_lone_reasoning(response), text))
+            self._add_assistant(*_with_notices(self._without_lone_reasoning(response), text))
         return stops, text
 
     def _unknown_tool_notes(self, calls: list, request: str, st) -> list[str]:
