@@ -167,6 +167,8 @@ if [ -f ./.localm-gui-bootstrap ]; then
     done
 fi
 export LOCALM_GUI_STORE=portable
+# The proxy of the system settings, for curl, uv and everything else this run starts.
+. ./scripts/system_proxy.sh && use_system_proxy
 if [ -x "./.uv/uv" ]; then
     UVEXE="$PWD/.uv/uv"
 elif { [ -f ./.localm-install.json ] || [ -f ./.venv/.localm-venv ]; } && [ -n "$(shared_uv)" ]; then

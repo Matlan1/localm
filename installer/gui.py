@@ -470,6 +470,14 @@ def begin_journal(emit: Callable[[str], None]) -> dict:
     return state
 
 
+def _setup_proxy() -> tuple:
+    """The variables that carry the proxy this setup took from the system's settings;
+    LocaLM itself asks the settings. Empty when a person set the variables."""
+    if not os.environ.get("LOCALM_SETUP_PROXY"):
+        return ()
+    return ("LOCALM_SETUP_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
+
+
 def _env_for(plan: Plan) -> dict:
     """uv's environment. Portable keeps the managed interpreter AND the wheel
     cache inside the clone, so nothing is written to the user profile - the
@@ -2625,7 +2633,7 @@ class Wizard:
                   "stderr": subprocess.DEVNULL} if os.environ.get(LOG_ENV) else {})
         try:
             subprocess.Popen([str(exe), "gui"], cwd=str(ROOT), **quiet, env={
-                k: v for k, v in os.environ.items() if k not in ("LOCALM_SETUP", "UV_SYSTEM_CERTS")})
+                k: v for k, v in os.environ.items() if k not in ("LOCALM_SETUP", "UV_SYSTEM_CERTS", *_setup_proxy())})
         except OSError:
             pass
         self.root.destroy()

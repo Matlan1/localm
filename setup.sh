@@ -632,6 +632,8 @@ export UV_SYSTEM_CERTS=1
 # for its own confined copy at ./.uv; anything else on PATH is irrelevant to it and
 # falls through to the same bootstrap a genuinely-missing uv would trigger. Shared
 # keeps the original behaviour: any uv already on PATH is fine to reuse.
+# The proxy of the system settings, for curl, uv and everything else this run starts.
+. ./scripts/system_proxy.sh && use_system_proxy
 uv_present=0
 if [ "$CONTAINED" = 1 ]; then
   if [ -x "./.uv/uv" ]; then
@@ -819,8 +821,14 @@ create_venv() {
     say "$errtext"
     say ""
     say "  [!] Could not create the environment."
-    say "      If a localm process is still running, it may be locking the directory."
-    say "      Please close any open LocaLM launchers or servers."
+    case "$errtext" in
+      *"error sending request"*|*"dns error"*|*"client error (Connect)"*)
+        say "      Python could not be downloaded. Check your internet connection, VPN or proxy,"
+        say "      then try again." ;;
+      *)
+        say "      If a localm process is still running, it may be locking the directory."
+        say "      Please close any open LocaLM launchers or servers." ;;
+    esac
     say ""
     if [ "$YES" = 1 ]; then
       say "  Setup aborted (--yes mode cannot wait for retry). Please stop processes and try again."

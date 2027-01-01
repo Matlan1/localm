@@ -259,6 +259,12 @@ rem  folder" promise the user just picked two prompts ago. So Portable checks ON
 rem  for ITS OWN confined copy at .\.uv; anything else on PATH is irrelevant to it
 rem  and falls through to the same bootstrap a genuinely-missing uv would trigger.
 rem  Shared keeps the original behaviour: any uv already on PATH is fine to reuse.
+rem  The proxy of the Windows settings, for uv and everything else this run starts.
+if exist "scripts\system_proxy.ps1" for /f "usebackq tokens=1,* delims==" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\system_proxy.ps1" 2^>nul`) do (
+    set "%%a=%%b"
+    set "LOCALM_SETUP_PROXY=1"
+)
+if defined LOCALM_SETUP_PROXY echo  Downloading through the proxy of this computer: %HTTPS_PROXY%
 if "%CONTAINED%"=="1" goto uv_check_portable
 where uv >nul 2>nul
 if not errorlevel 1 goto uv_ready
@@ -299,7 +305,7 @@ if "%CONTAINED%"=="1" (
 rem  0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core (its command "amdclang++").
 set "UV_INSTALLER_VERSION=0.13.17"
 set "UV_INSTALLER_SHA256=41a22c3abfb499b2b8ab2949343e2cf06e8f6788f304490a7268909be5b51642"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { $e=@($env:HTTPS_PROXY,$env:ALL_PROXY) | Where-Object { $_ } | Select-Object -First 1; if ($e) { if ($e -notmatch '://') { $e='http://'+$e }; $q=[Uri]$e; $x=New-Object Net.WebProxy($q); if ($q.UserInfo) { $c=@($q.UserInfo.Split(':',2) | ForEach-Object { [Uri]::UnescapeDataString($_) }); $x.Credentials=New-Object Net.NetworkCredential($c[0],[string]$c[1]) }; [Net.WebRequest]::DefaultWebProxy=$x }; Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
 set "UVRC=%errorlevel%"
 if "%UVRC%"=="61" echo  [^^!] Could not download the uv %UV_INSTALLER_VERSION% installer.
 if "%UVRC%"=="62" echo  [^^!] The downloaded uv installer did not match its expected checksum, or could not be read to check it, and was not run.
@@ -490,6 +496,9 @@ type "%STMP%\localm_uv_err.txt" 2>nul
 findstr /c:"os error 5" /c:"os error 32" "%STMP%\localm_uv_err.txt" >nul 2>nul
 set "VENVLOCKISH=0"
 if not errorlevel 1 set "VENVLOCKISH=1"
+set "VENVNET=0"
+findstr /c:"error sending request" /c:"dns error" /c:"client error (Connect)" "%STMP%\localm_uv_err.txt" >nul 2>nul
+if not errorlevel 1 set "VENVNET=1"
 call :record_file "Creating .venv" "%STMP%\localm_uv_err.txt"
 del "%STMP%\localm_uv_err.txt" 2>nul
 echo.
@@ -499,6 +508,7 @@ rem  almost always means something still has a file inside .venv open, or an
 rem  attribute is blocking the delete outright. We are localm; find and fix
 rem  what we can before ever telling the user to go hunt for it themselves.
 set "VENVREASON=generic"
+if "!VENVNET!"=="1" set "VENVREASON=network"
 if "!VENVLOCKISH!"=="1" (
     rem  A leftover read-only/hidden attribute (an interrupted previous
     rem  install, or how some packages ship their dist-info) makes Windows
@@ -543,7 +553,10 @@ if "!VENVLOCKISH!"=="1" (
 )
 
 echo  [^^!] Could not create the environment.
-if "!VENVREASON!"=="lockers_declined" (
+if "!VENVREASON!"=="network" (
+    echo      Python could not be downloaded. Check your internet connection, VPN or
+    echo      proxy, then try again.
+) else if "!VENVREASON!"=="lockers_declined" (
     echo      A localm process from this folder was still running and holding
     echo      .venv locked. Close it, then try again.
 ) else (
