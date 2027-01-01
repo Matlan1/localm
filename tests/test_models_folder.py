@@ -1180,10 +1180,11 @@ def test_in_localms_own_folder_an_unfinished_file_without_a_record_still_goes(tm
 
 
 def test_another_programs_temp_file_is_not_offered_for_deletion(moved):
+    from huggingface_hub._local_folder import _short_hash
     from localm.model_manager import pending_pulls, pull
     folder = moved / "models" / "repo" / ".cache" / "huggingface" / "download"
     folder.mkdir(parents=True)
-    temp = folder / "abc.def.incomplete"
+    temp = folder / (_short_hash("tiny.gguf.metadata") + ".abc.incomplete")
     temp.write_bytes(b"x" * 100)
     (folder / "tiny.gguf.lock").write_bytes(b"")
     assert [o for o in pending_pulls._scan_orphans() if o["path"].name == temp.name] == []
