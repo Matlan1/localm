@@ -407,8 +407,9 @@ def test_a_proxy_that_speaks_tls_itself(net, authorities, monkeypatch):
     assert len(_read("https://site.example/")) == 300_000
 
 
-def _tls_proxy(authorities, serve):
-    """The near end of ``tunnel._bridged`` to a TLS proxy that does *serve*(connection)."""
+def _tls_proxy(authorities, serve, seen=lambda connection: connection):
+    """The near end of ``tunnel._bridged`` to a TLS proxy that does *serve*(connection).
+    *seen* may put itself around LocaLM's end of that connection."""
     import socket
     import threading
     listener = socket.create_server(("127.0.0.1", 0))
@@ -420,8 +421,8 @@ def _tls_proxy(authorities, serve):
         serve(context.wrap_socket(raw, server_side=True))
     threading.Thread(target=run, daemon=True).start()
     trusting = ssl.create_default_context(cadata=authorities["Firma CA"].pem)
-    near = tunnel._bridged(trusting.wrap_socket(
-        socket.create_connection(listener.getsockname()), server_hostname="localhost"))
+    near = tunnel._bridged(seen(trusting.wrap_socket(
+        socket.create_connection(listener.getsockname()), server_hostname="localhost")))
     near.settimeout(20)
     return near
 
@@ -461,18 +462,25 @@ def test_a_tls_proxy_that_takes_nothing_any_more_is_given_up(authorities, monkey
     ("http", "broke off before the connection")])
 def test_a_proxy_that_never_answers_ends_without_a_limit_of_the_caller(monkeypatch, kind, says):
     import socket
+    import threading
     monkeypatch.setattr(tunnel, "HANDSHAKE_LIMIT_S" if kind == "https" else "STEP_LIMIT_S", 0.5)
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        way, began = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment"), time.monotonic()
-        with pytest.raises(tunnel.ProxyFault, match=says):
-            tunnel.open_tunnel(way, "site.example", 443, None)
-    assert time.monotonic() - began < 15
+        way, said = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment"), []
+
+        def ask():
+            try:
+                tunnel.open_tunnel(way, "site.example", 443, None)
+            except tunnel.ProxyFault as exc:
+                said.append(str(exc))
+        asking = threading.Thread(target=ask, daemon=True)
+        asking.start()
+        asking.join(15)
+    assert said and says in said[0]
 
 
-def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities, monkeypatch):
+def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities):
     import threading
     used = set()
-    real = tunnel._pass_on
 
     class Watched:
         def __init__(self, sock):
@@ -481,12 +489,11 @@ def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities, monkey
         def __getattr__(self, name):
             used.add(threading.get_ident())
             return getattr(self._sock, name)
-    monkeypatch.setattr(tunnel, "_pass_on", lambda tls, plain: real(Watched(tls), plain))
 
     def serve(connection):
         while part := connection.recv(65536):
             connection.sendall(part)
-    near = _tls_proxy(authorities, serve)
+    near = _tls_proxy(authorities, serve, Watched)
     near.sendall(b"y" * 200_000)
     got = 0
     while got < 200_000:
