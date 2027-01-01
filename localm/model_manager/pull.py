@@ -5537,8 +5537,9 @@ def _part_is_resumable(part_file: Path, identity: dict) -> bool:
 
 
 def _mark_own_partial(part_file: Path) -> None:
-    """Leave a record beside *part_file*, a file of localm's that could not be removed: one that
-    matches no download, so the file is not resumed and still counts as localm's."""
+    """Leave a record beside *part_file*, a file that could not be removed and had localm's
+    record: one that matches no download, so the file is not resumed and still counts as
+    localm's."""
     try:
         _part_record_path(part_file).write_text("{}", encoding="utf-8")
     except OSError as e:
@@ -5546,11 +5547,12 @@ def _mark_own_partial(part_file: Path) -> None:
 
 
 def _discard_part(part_file: Path) -> None:
-    """Remove the record beside *part_file*, then *part_file* itself. A file that stays keeps a
-    record (:func:`_mark_own_partial`)."""
+    """Remove the record beside *part_file*, then *part_file* itself. A file that stays and had
+    one keeps one (:func:`_mark_own_partial`)."""
+    recorded = _part_record_path(part_file).exists()
     _unlink_quiet(_part_record_path(part_file))
     _unlink_quiet(part_file)
-    if os.path.lexists(part_file):
+    if recorded and os.path.lexists(part_file):
         _mark_own_partial(part_file)
 
 
@@ -5569,11 +5571,13 @@ def _start_part(part_file: Path, identity: dict):
     rec = _part_record_path(part_file)
     if _anothers_partial(part_file, rec):
         raise FileExistsError(_anothers_partial_text(part_file))
+    recorded = rec.exists()
     rec.unlink(missing_ok=True)
     try:
         part_file.unlink(missing_ok=True)
     except OSError:
-        _mark_own_partial(part_file)
+        if recorded:
+            _mark_own_partial(part_file)
         raise
     f = open(part_file, "xb")
     try:

@@ -1234,3 +1234,21 @@ def test_localms_unfinished_file_that_cannot_be_removed_keeps_a_record(moved, mo
         pull._discard_part(part)
     assert not pull._anothers_partial(part, pull._part_record_path(part))
     pull._start_part(part, {"url": "v"}).close()
+
+
+def test_a_file_without_a_record_that_cannot_be_removed_gets_none(moved, monkeypatch):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", record=False)
+    part.write_bytes(b"")
+    real = Path.unlink
+
+    def held(path, *a, **kw):
+        if path == part:
+            raise PermissionError(13, "in use", str(path))
+        return real(path, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", held)
+        with pytest.raises(PermissionError):
+            pull._start_part(part, {"url": "v"})
+        pull._discard_part(part)
+    assert not part.with_name(part.name + ".json").exists()

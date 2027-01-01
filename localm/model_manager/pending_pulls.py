@@ -842,12 +842,13 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
         with _part_lock(lock):
             if _anothers_partial(part, _part_record_path(part)):
                 continue
+            recorded = _part_record_path(part).exists()
             try:
                 _part_record_path(part).unlink(missing_ok=True)
             except OSError as e:
                 logger.warning("could not delete %s: %s", _part_record_path(part), e)
             freed += _unlink_checked(part, left)
-            if os.path.lexists(part):
+            if recorded and os.path.lexists(part):
                 _mark_own_partial(part)
 
     if loc.snapshot is not None:
