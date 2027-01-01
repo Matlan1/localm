@@ -47,6 +47,13 @@ function page(state = {}) {
       if (suggestion[2] === "accept") s.items.find((i) => i.id === c.target_id).text = c.proposed_text;
       return reply({ status: "ok" });
     }
+    const both = u.match(/^\/api\/memory\/(\w+)\/both$/);
+    if (both) {
+      const of = s.items.find((i) => i.id === both[1]), past = of.earlier.find((w) => w.text === body.text);
+      of.earlier = of.earlier.filter((w) => w !== past);
+      s.items.splice(s.items.indexOf(of) + 1, 0, item("s1", past.text, { source: "synth" }));
+      return reply({ status: "split", item: s.items.at(-1) });
+    }
     const one = u.match(/^\/api\/memory\/(\w+)$/), at = one ? s.items.findIndex((i) => i.id === one[1]) : -1;
     if (one && method === "DELETE") {
       const next = (s.items[at + 1] || {}).id || null;
@@ -93,6 +100,55 @@ test("every memory is a row of its own with who it is from and since when", asyn
   assert.deepEqual([...p.root().querySelectorAll(".mem-line")].map((l) => l.textContent),
     ["from you, 3 days ago", "learned from a conversation, yesterday", "summary of a conversation, 2 weeks ago", "from an older version, last year"]);
   assert.match(p.root().textContent, /4 memories/);
+});
+
+const MUNICH = item("m", "User lives in Munich", { source: "synth", earlier: [{ text: "User lives in Berlin", at: 1 }, { text: "<b>Graz</b>", at: 1 }] });
+
+test("an earlier wording is folded away under its memory", async () => {
+  const p = page({ items: [{ ...MUNICH }, item("b", "Mia plays football.", { earlier: [] })] });
+  await p.open();
+  assert.ok(!p.labels(p.row("Mia plays")).includes("Earlier"));
+  const row = () => p.row("User lives in Munich"), fold = () => row().querySelector('[data-act="earlier"]');
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  assert.doesNotMatch(row().textContent, /Berlin/);
+  fold().focus();
+  await p.press("Earlier", row());
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
+  assert.equal(p.doc.activeElement, fold());
+  assert.deepEqual([...row().querySelectorAll(".mem-earlier-text")].map((e) => e.textContent), ["User lives in Berlin", "<b>Graz</b>"]);
+  assert.equal(row().querySelectorAll("b").length, 0);
+  await p.press("Earlier", row());
+  assert.doesNotMatch(row().textContent, /Berlin/);
+});
+
+test("Both are true makes two memories", async () => {
+  const p = page({ items: [{ ...MUNICH }] });
+  await p.open();
+  await p.press("Earlier");
+  await p.press("Both are true");
+  assert.deepEqual(p.sent, [["POST", "/api/memory/m/both", { text: "User lives in Berlin" }, undefined]]);
+  assert.deepEqual(p.rows(), ["User lives in Munich", "User lives in Berlin"]);
+  assert.deepEqual([...p.root().querySelectorAll(".mem-earlier-text")].map((e) => e.textContent), ["<b>Graz</b>"]);
+  p.s.refuse["POST /api/memory/m/both"] = [{ detail: "Memory is at its cap" }, 413];
+  await p.press("Both are true");
+  assert.match(p.note(), /the memory is full/);
+});
+
+test("in privacy mode the earlier wording can be read and nothing else", async () => {
+  const p = page({ items: [{ ...MUNICH }], writable: false });
+  await p.open();
+  await p.press("Earlier");
+  assert.match(p.root().textContent, /User lives in Berlin/);
+  assert.ok(!p.labels().includes("Both are true"));
+});
+
+test("a suggestion for a memory that was changed meanwhile says that nothing was changed", async () => {
+  const p = page({ corrections: [{ id: "k1", action: "update", target_id: "c", target_text: "Works as a nurse.", proposed_text: "Works as a teacher." }] });
+  await p.open();
+  p.s.refuse["POST /api/memory/corrections/k1/accept"] = [{ detail: "changed" }, 409];
+  await p.press("Change");
+  assert.deepEqual(p.sent.at(-1).slice(1, 3), ["/api/memory/corrections/k1/accept", { base: "Works as a nurse." }]);
+  assert.equal(p.note(), "This memory was changed meanwhile. The suggestion was not applied.");
 });
 
 test("the text of a memory is never read as HTML", async () => {

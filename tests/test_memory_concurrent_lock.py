@@ -209,8 +209,8 @@ def test_concurrent_consolidation_and_add_no_data_loss(tmp_path, monkeypatch):
     _DECIDE_PROMPT), after store.all() has been read: an add() committed before
     the snapshot is read is covered by the reload alone, so the window under
     test is the one after the snapshot. The seeded record's text is a difflib
-    near-duplicate of the extracted candidate (ratio in (MATCH_THRESHOLD,
-    NEAR_DUP_RATIO)), so _nearest() routes it to _decide() instead of a
+    near-duplicate of the extracted candidate (ratio over MATCH_THRESHOLD, not
+    the same words), so _nearest() routes it to _decide() instead of a
     deterministic ADD/NO_OP shortcut that would skip the LLM call.
 
     The add thread is joined and its record checked on disk BEFORE the decide

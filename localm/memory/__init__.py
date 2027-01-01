@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import position
+from . import position, wordings
 
 from .consolidate import (ConsolidationModelError, ConsolidationReplyError, extract, judge_episode,
                           run_consolidation, summarize_session)
@@ -45,7 +45,7 @@ __all__ = [
     "explicit_request", "FactTooLong", "check_length", "writes_allowed", "principal_of",
     "namespace_hash", "namespace_file", "key_code", "one_pass", "entries_of_key", "MAX_TEXT_LEN", "N_MAX", "K_CAP",
     "TRUSTED_SOURCES", "DeferredEmbed", "EmbedderUnavailable", "MAX_INJECT", "SMALL_CHARS",
-    "model_of",
+    "model_of", "wordings",
 ]
 
 # How many memories to inject per turn (passages.py says how much of them). A module

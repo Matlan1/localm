@@ -1679,14 +1679,17 @@ is refused (`403`).
 | `PATCH /{id}` | Changes its `text` or `importance`. A changed text counts as typed by you. With `base`, the text you started from, a fact that was changed meanwhile stays (`409`, with the fact in `changed`). | `status`, `item` |
 | `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
 | `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
-| `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
+| `POST /{id}/both` | Makes the earlier wording `{"text"}` of a fact a fact of its own | `status` (`split`), `item` |
+| `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion. With `{"base"}`, the text of the fact you were shown, `accept` changes nothing when the fact says something else by now (`409`). | `status`, `id`, `target_id`, `action` |
 | `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read`, `more` and others |
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
 - For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
-- An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
+- An item has `id`, `text`, `earlier`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. `earlier` lists what the fact said
+  before, the newest first, each with `text` and `at`, since when it was known (`0`: not known). The `item` of `DELETE` is in the form
+  that `POST /back` takes, with these wordings in `meta`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own. `limit` is the number of characters
   a fact can have.
@@ -1710,8 +1713,8 @@ is refused (`403`).
 | Status | Meaning |
 |---|---|
 | `400` | The text is empty |
-| `404` | No such fact, correction or archived fact |
-| `409` | Another program is writing, or uses a file of the memory. Nothing was changed. |
+| `404` | No such fact, earlier wording, correction or archived fact |
+| `409` | Another program is writing, or uses a file of the memory, or the fact was changed meanwhile. Nothing was changed. |
 | `413` | More than 256 facts, or a fact over 20,000 characters. Nothing was saved. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
@@ -1723,7 +1726,7 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 
 The items are the memories the model got. `fp` is a fingerprint of the stored text. A memory given in part has `of`, its length in
 characters, and `parts`, the ranges that were given. When these do not fit, `parts` is one range from 0 that is as long as all of
-them.
+them. `earlier` lists the earlier wordings the model got with a memory.
 
 | `degrade` | Meaning |
 |---|---|

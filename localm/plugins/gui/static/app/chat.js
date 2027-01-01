@@ -3974,7 +3974,8 @@ export function buildMemoryChip(mem) {
   const chip = el("button", "mem-chip");
   chip.appendChild(iconEl("memory", "btn-ic"));
   chip.appendChild(document.createTextNode(String(n)));
-  const facts = (mem.items || []).map((it) => it && it.text).filter(Boolean);
+  const facts = (mem.items || []).filter((it) => it && it.text).map((it) =>
+    [it.text, ...(it.earlier || []).map((w) => t("chat.memoryChip.earlier", { text: w.text }))].join("\n  "));
   const reason = MEMORY_DEGRADE_LABELS[mem.degrade] ? t(MEMORY_DEGRADE_LABELS[mem.degrade]) : "";
   chip.title = [
     tn("chat.memoryChip.used", n),

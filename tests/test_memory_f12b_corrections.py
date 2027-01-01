@@ -78,20 +78,20 @@ def test_high_conf_contradiction_proposes_correction(tmp_path, allow_writes):
     assert corrs[0].target_text == "User lives in Berlin"
 
 
-def test_low_conf_contradiction_makes_no_proposal(tmp_path, allow_writes):
-    # A weak contradiction against a trusted fact is ignored (NO_OP), not surfaced.
+def test_an_unsure_contradiction_is_a_fact_of_its_own(tmp_path, allow_writes):
+    # Of a weak contradiction against a trusted fact no suggestion is made; both stand.
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
 
-    res = run_consolidation(s, "User: hmm maybe Munich", _update_completer(0.4),
+    res = run_consolidation(s, "User: I moved to Munich, maybe", _update_completer(0.4),
                             embed_fn=_fake_embed)
-    assert res["proposed"] == 0
+    assert (res["proposed"], res["added"]) == (0, 1)
     assert s.corrections() == []
-    assert [r.text for r in s.all()] == ["User lives in Berlin"]
+    assert [(r.text, r.source) for r in s.all()] == [("User lives in Berlin", "user"), ("User moved to Munich", "synth")]
 
 
-def test_delete_contradiction_proposes_a_delete(tmp_path, allow_writes):
+def test_what_is_no_longer_true_is_proposed_with_the_new_sentence(tmp_path, allow_writes):
     s = MemoryStore("owner", "chat", root=tmp_path)
     s.add(MemoryRecord(text="User lives in Berlin", source="user"),
           embed_fn=_fake_embed)
@@ -106,8 +106,7 @@ def test_delete_contradiction_proposes_a_delete(tmp_path, allow_writes):
                             embed_fn=_fake_embed)
     assert res["proposed"] == 1
     corrs = s.corrections()
-    assert corrs[0].action == "delete"
-    assert corrs[0].proposed_text == ""            # a delete carries no new text
+    assert (corrs[0].action, corrs[0].proposed_text) == ("update", "User no longer lives in Berlin")
     assert [r.text for r in s.all()] == ["User lives in Berlin"]
 
 
@@ -314,8 +313,10 @@ def test_proposal_for_size_cap_evicted_target_is_not_falsely_counted(tmp_path,
                             embed_fn=_fake_embed, now=now)
     texts = [r.text for r in s.all()]
     # Berlin was evicted by the size cap (surfaced), so the proposal against it is
-    # NOT persisted and NOT counted - no false success, no stale sidecar entry.
+    # NOT persisted and NOT counted - no false success, no stale sidecar entry. What was
+    # said is a fact of its own then.
     assert "User lives in Berlin" not in texts
+    assert "User moved to Munich" in [*texts, *_forgotten_texts(s)]
     assert res["proposed"] == 0, "proposal counted against an evicted target"
     assert s.corrections() == []
     assert res.get("evicted_user", 0) >= 1             # the eviction IS surfaced

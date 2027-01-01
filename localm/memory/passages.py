@@ -13,6 +13,7 @@ from localm.textlang import one_each, small_words, telling_words
 
 from .explicit import _TERMINATOR_RE, _ends_there
 from .store import _content_tokens, shared_words
+from .wordings import earlier
 
 #: Characters every block may have, and that all facts without a clear match share.
 SMALL_CHARS = 1200
@@ -110,17 +111,26 @@ class _Fact:
         self.places = match.places
         self.long = len(self.text) > WHOLE_CHARS
         self.telling = telling_words(" ".join([self.text, *asked]))
+        meta = field("meta")
+        before = [w.text for w in earlier(record)] if isinstance(meta, dict) and not isinstance(record, dict) else []
         said = [asked_text[a:b] for asked_text in asked for a, b in parts(asked_text, 1)]
         sentences = [_words(text) for text in said]
         self.words = set().union(*sentences)
         if self.words - common:
             self.words -= common
             sentences = [words - common for words in sentences]
-        self.clear = self._is_clear(match, [one_each(words, text) for words, text in zip(sentences, said, strict=True)])
+        sentences = [one_each(words, text) for words, text in zip(sentences, said, strict=True)]
+        # The earlier wordings with words of the message that the fact does not say, and the others.
+        own = self._shared(self.words, _words(self.text))
+        hits = {text: len(self._shared(self.words, _words(text)) - own) for text in before}
+        self.meant = sorted((text for text in before if hits[text]), key=lambda text: -hits[text])
+        self.others = [text for text in before if not hits[text]]
+        self.clear = self._is_clear(match, sentences)
         self.by_words = (match.how == "word" and bool(match.places) and not self.clear
                          and len(self.text) > 2 * WHOLE_CHARS)
         self.taken: list[tuple[int, int]] = []
         self.line = ""
+        self.past: list[str] = []
         self._ranked: Optional[list[int]] = None
 
     def _is_clear(self, match: Match, sentences: list[set]) -> bool:
@@ -130,7 +140,7 @@ class _Fact:
             return False
         if match.how == "meaning" and (match.places or not self.long):
             return True
-        held = [_words(self.text[a:b]) for a, b in parts(self.text)]
+        held = [_words(self.text[a:b]) for a, b in parts(self.text)] + [_words(text) for text in self.meant]
         small = small_words(self.telling)
         for words in (sentence - small for sentence in sentences):
             for part in held:
@@ -172,7 +182,20 @@ class _Fact:
                 pieces.append(self.text[a:b].strip() + " ")
                 at = b
             line = "".join(pieces) + (_GAP if at != len(self.text) else "")
+        if self.past:
+            line = f"{line.strip()} (earlier: {'; '.join(self.past)})"
         return neutralise(_LIST_LINE_RE.sub(" ", line.strip()))
+
+    def add_past(self, wordings: list[str], fits) -> None:
+        """Take those of *wordings* along for which *fits* has room, one after the other. The
+        fact has its line."""
+        for text in wordings:
+            self.past.append(text)
+            line = self._written(self.taken)
+            if fits(line, self.part):
+                self.line = line
+            else:
+                self.past.pop()
 
     def grow(self, fits, *, passages: bool = True) -> None:
         """Take the whole fact when *fits*, asked with a line and whether it is a part, allows
@@ -209,6 +232,8 @@ class _Fact:
         if self.part:
             out["of"] = len(self.text)
             out["parts"] = [list(span) for span in self.taken]
+        if self.past:
+            out["earlier"] = [{"text": text[:WHOLE_CHARS]} for text in self.past]
         return out
 
 
@@ -231,7 +256,9 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     for nothing. A block has at most *small* characters or at most *room* bytes. Facts with a
     clear match grow in the larger room, all others share *small*; of long ones found by single
     words it is their text that has at most SMALL_CHARS together. A fact that does not fit
-    whole is given in passages; none ends the list."""
+    whole is given in passages; none ends the list. The earlier wording of a fact that has most
+    words of the message comes with it, before other facts take the room; the others with such
+    words come after the facts, and the rest gets what is left of *small*."""
     asked = [text[:_ASKED_CHARS] for text in asked]
     facts = [_Fact(r, (matches or {}).get(getattr(r, "id", None)) or Match(), asked, common)
              for r in records]
@@ -260,6 +287,8 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
 
     for fact in _kept_before(facts, small):
         fact.grow(allowed(fact, facts, small), passages=False)
+        if fact.line:
+            fact.add_past(fact.meant[:1], in_block(fact))
     for fact in facts:
         if not fact.line:
             fits = allowed(fact, facts, small)
@@ -282,6 +311,10 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
             fits, within = in_block(fact), allowed(fact, weak, small)
             fact.grow(lambda line, part, fits=fits, within=within: fits(line, part) and within(line, part))
     sent = [f for f in facts if f.line]
+    for fact in sent:
+        fact.add_past([text for text in fact.meant if text not in fact.past], in_block(fact))
+    for fact in sent:
+        fact.add_past(fact.others, allowed(fact, facts, small))
     if not sent:
         return Fit("", [])
     block = compose_join("\n", [_HEAD, *(compose("- ", untrusted_span(f.line)) for f in sent), _END])

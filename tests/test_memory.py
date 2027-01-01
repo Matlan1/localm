@@ -21,6 +21,7 @@ import logging
 import pytest
 
 import localm.memory as M
+from localm.memory.wordings import earlier
 from localm.memory.consolidate import (SYNTH_IMP_CAP, extract,
                                         run_consolidation)
 from localm.memory.record import MemoryRecord
@@ -410,13 +411,15 @@ def test_consolidation_update_contradiction(tmp_path):
     assert "VS Code" in s.get(old.id).text and "Vim" not in s.get(old.id).text
 
 
-def test_consolidation_delete(tmp_path):
+def test_what_is_no_longer_true_is_known_as_that(tmp_path):
     s = _store(tmp_path)
     s.add(_rec("User lives in Berlin", source="synth", importance=0.6))
     c = _decider([{"fact": "User no longer lives in Berlin", "confidence": 0.95}],
                  "DELETE", conf=0.95)
     res = run_consolidation(s, "I moved away from Berlin", c, now=NOW)
-    assert res["deleted"] == 1 and len(s) == 0
+    assert (res["updated"], res["deleted"]) == (1, 0)
+    assert [r.text for r in s.all()] == ["User no longer lives in Berlin"]
+    assert [w.text for w in earlier(s.all()[0])] == ["User lives in Berlin"]
 
 
 def test_synth_never_overwrites_user_fact(tmp_path):

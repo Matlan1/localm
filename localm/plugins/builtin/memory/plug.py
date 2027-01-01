@@ -11,6 +11,7 @@ store after a turn. Owns:
   GET /api/memory/forgotten                    - list archived/forgotten records
   POST /api/memory/forgotten/{id}/restore       - recover one back into the store
   POST /api/memory/back                         - undo a delete: the caller sends the fact
+  POST /api/memory/{id}/both                    - an earlier wording becomes a fact of its own
 
 This is an OPT-IN plugin (off by default): install + enable it to turn memory on.
 Disabling it removes the recall + consolidation hooks and 404s the routes, so chat
@@ -173,6 +174,16 @@ class MemoryBack(BaseModel):
     last_used: float = Field(0, ge=0, le=4e9)
     meta: dict[str, bool | float | None | Annotated[str, Field(max_length=2000)]] = Field(default_factory=dict, max_length=20)
     next: str | None = None
+
+
+class MemoryBoth(BaseModel):
+    """The earlier wording that is true beside what the fact says now."""
+    text: str = Field(max_length=2000)
+
+
+class MemoryAccept(BaseModel):
+    """*base* is what the fact said when the suggestion was shown."""
+    base: str | None = None
 
 
 class MemoryPatch(BaseModel):
@@ -555,7 +566,8 @@ def _migrate_legacy(store, before_embed=None, *, embed: bool = True) -> bool:
 
 
 def _item(rec) -> dict:
-    return {"id": rec.id, "text": rec.text, "importance": rec.importance,
+    from localm.memory.wordings import told
+    return {"id": rec.id, "text": rec.text, "earlier": told(rec), "importance": rec.importance,
             "source": rec.source, "kind": rec.kind, "uses": rec.uses,
             "created": rec.created, "updated": rec.updated}
 
@@ -671,7 +683,8 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     snapshot and store.replace() would otherwise be discarded by replace()'s
     whole-namespace overwrite."""
     _require_writable()
-    from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length
+    from difflib import SequenceMatcher
+    from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length, wordings
     facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
     # opened; _do_put checks the same against the store.
@@ -704,6 +717,11 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                 opened[f] -= opened[f] > 0
             gone = {_fact_key(f) for f, left in opened.items() if left}
             seen = {_fact_key(s.text) for s in slots if not isinstance(s, str)}
+            # One line gone and one like it new: the fact was edited and keeps its earlier wordings.
+            typed = [s for s in slots if isinstance(s, str)]
+            left_out = [r for r in free if _fact_key(r.text) in gone]
+            edited = left_out[0] if (len(typed) == len(left_out) == 1 and wordings.earlier(left_out[0])
+                                     and SequenceMatcher(None, typed[0], left_out[0].text).ratio() > 0.6) else None
             records: list = []
             retexted: list = []
             for s in slots:
@@ -714,7 +732,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                 if key in seen:
                     continue                  # collapse duplicate lines
                 seen.add(key)
-                keep = next((r for r in free if _fact_key(r.text) == key), None)
+                keep = next((r for r in free if _fact_key(r.text) == key), edited)
                 if keep is None and len(s) > MAX_TEXT_LEN:
                     keep = next((r for r in free if _fact_key(r.text) in gone
                                  and _is_shortened(s, r.text)), None)
@@ -726,6 +744,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                 free.remove(keep)
                 if keep.text != s:
                     keep.text = s
+                    wordings.tidy(keep)
                     keep.source = "user"
                     keep.importance = max(keep.importance, 0.8)
                     retexted.append(keep.id)
@@ -923,7 +942,7 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
 async def memory_back(req: MemoryBack, request: Request):
     """Put a fact back that was just deleted, as it was and in its place."""
     _require_writable()
-    from localm.memory import MemoryRecord
+    from localm.memory import MemoryRecord, wordings
     from localm.memory.store import N_MAX
 
     def _do_back():
@@ -931,12 +950,16 @@ async def memory_back(req: MemoryBack, request: Request):
         with store.lock():
             store._load()
             records, key = store.all(), _fact_key(req.text)
+            back = MemoryRecord(**req.model_dump(exclude={"next"}))
             same = next((r for r in records if r.id == req.id or _fact_key(r.text) == key), None)
-            if same is not None:
+            # There again meanwhile: it gets what it does not say, when it has room for that.
+            if same is not None and wordings.adopt(same, back):
+                store._save()
                 return "exists", same
             if len(records) >= N_MAX:
                 return "full", None
-            back = MemoryRecord(**req.model_dump(exclude={"next"}))
+            if any(r.id == back.id for r in records):
+                back.id = MemoryRecord(text="").id
             place = next((i for i, r in enumerate(records) if r.id == req.next), None)
             if place is None and req.next:
                 place = next((i for i, r in enumerate(records) if r.created > back.created), None)
@@ -950,6 +973,28 @@ async def memory_back(req: MemoryBack, request: Request):
     if status == "full":
         raise HTTPException(413, f"Memory is at its {N_MAX}-record cap; delete a fact before adding another.")
     return {"status": status, "item": _item(rec)}
+
+
+@_router.post("/api/memory/{mem_id}/both")
+async def memory_both(mem_id: str, req: MemoryBoth, request: Request):
+    """Make the earlier wording ``text`` of a fact a fact of its own, because both are true.
+    Learning does not put the two together again."""
+    _require_writable()
+    from localm.memory.store import N_MAX
+
+    def _do_split():
+        store = _request_store(request)
+        status, new = store.split(mem_id, req.text)
+        if new is not None:
+            _fill_vectors_later(store)
+        return status, new
+
+    status, new = await _off_loop(_do_split, embedder_bound=False)
+    if status == "full":
+        raise HTTPException(413, f"Memory is at its {N_MAX}-record cap; delete a fact before adding another.")
+    if new is None:
+        raise HTTPException(404, "No such memory or earlier wording")
+    return {"status": status, "item": _item(new)}
 
 
 @_router.delete("/api/memory/{mem_id}")
@@ -977,11 +1022,12 @@ async def memory_delete(mem_id: str, request: Request = None):
 
 
 @_router.post("/api/memory/corrections/{cid}/accept")
-async def memory_correction_accept(cid: str, request: Request = None):
+async def memory_correction_accept(cid: str, request: Request = None, req: MemoryAccept | None = None):
     """Apply a proposed supersession of a trusted fact: replace its text (or delete
     it), archiving the old value to the recoverable .forgotten sidecar. Only this
-    route applies one - a synth candidate never auto-overwrites a user fact."""
-    return await _off_loop(lambda: _apply_correction(cid, True, request),
+    route applies one - a synth candidate never auto-overwrites a user fact. A fact that
+    no longer says what was shown (``base``) stays as it is (409)."""
+    return await _off_loop(lambda: _apply_correction(cid, True, request, req.base if req else None),
                            embedder_bound=False)
 
 
@@ -1024,13 +1070,15 @@ async def memory_forgotten_restore(mem_id: str, request: Request = None):
     return {"status": "restored", "item": _item(rec)}
 
 
-def _apply_correction(cid: str, accept: bool, request):
+def _apply_correction(cid: str, accept: bool, request, base: str | None = None):
     _require_writable()
     store = _request_store(request)
-    out = store.resolve_correction(cid, accept)
+    out = store.resolve_correction(cid, accept, base=base)
     if out is None:
         raise HTTPException(404, "No such correction")
-    if out.get("status") == "updated":
+    if out.get("status") == "changed":
+        raise HTTPException(409, "This memory was changed meanwhile. Nothing was changed now.")
+    if out.get("status") in ("updated", "added"):
         _fill_vectors_later(store)
     if out.get("status") == "archive_failed":
         # The old value could not be archived; resolve_correction left the record and
@@ -1107,7 +1155,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         conversation, n = _portion([turn for _mark, turn in left])
         taken = left[:n]
         requested = _add_requested_facts(principal, [
-            {"role": "user", "content": p} for _mark, turn in taken for p in turn.parts])
+            {"role": "user", "content": p} for _mark, turn in taken for p in turn.parts], again=req.again)
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=req.again,
@@ -1465,7 +1513,7 @@ _LONGEST_TURN_CHARS = _CONVERSATION_USER_CHARS + _BEFORE_A_TURN_CHARS + 100
 
 def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSet = frozenset(),
                           earlier: Callable[[], AbstractSet] = frozenset, by_itself: bool = False,
-                          whose: str = "") -> tuple:
+                          whose: str = "", times: list | None = None) -> tuple:
     """``(text, at, more)``: the oldest user turns for the memory *whose* in the session logs that were written after
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
@@ -1474,7 +1522,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
     is left out, and one that was sent again when its mark is among what *earlier* returns or
     it is in the text already.
     *by_itself* leaves out what was said while the memory did not learn by itself, too, and
-    the replies to it."""
+    the replies to it. *times*, when given, gets when each of the turns was said."""
     from localm.jsonl import split_jsonl
     from localm.memory.position import mark
     rows: list = []
@@ -1524,14 +1572,14 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
                 rows += [reply] if reply else []
                 rows.append((at, path.name, n, _turn("User", text)))
             reply = None
-    return _oldest(rows, seen, max_chars)
+    return _oldest(rows, seen, max_chars, times)
 
 
-def _unread_chats_text(store, max_chars: int = 8000, by_itself: bool = False) -> tuple:
+def _unread_chats_text(store, max_chars: int = 8000, by_itself: bool = False, times: list | None = None) -> tuple:
     """``(text, names, more)``: the oldest messages that *store* has not read yet in the
     owner's saved chats, at most *max_chars* together, their names, and whether more is left.
     One whose chat is not stored yet waits. *by_itself* leaves out what was said while the
-    memory did not learn by itself."""
+    memory did not learn by itself. *times*: :func:`_unread_sessions_text`."""
     from localm.memory import position
     names, talks = _saved_chats(store, position.UNREAD, *([] if by_itself else [position.OFF]))
     rows: list = []
@@ -1542,14 +1590,14 @@ def _unread_chats_text(store, max_chars: int = 8000, by_itself: bool = False) ->
                 at = found[name] = names[name]
                 rows += [(at, chat, 2 * n, None, reply)] if reply else []
                 rows.append((at, chat, 2 * n + 1, _turn("User", text[:_CONVERSATION_USER_CHARS])))
-    text, up_to, more = _oldest(rows, float("inf"), max_chars)
+    text, up_to, more = _oldest(rows, float("inf"), max_chars, times)
     return text, [name for name, at in found.items() if at <= up_to], more
 
 
-def _oldest(rows: list, seen: float, max_chars: int) -> tuple:
+def _oldest(rows: list, seen: float, max_chars: int, times: list | None = None) -> tuple:
     """``(text, at, more)`` of :func:`_unread_sessions_text` from the *rows* ``(at, name of the
     conversation, number, turn)``; the turn of a reply is None, and its text comes after it.
-    *seen* is the time of the last row there is."""
+    *seen* is the time of the last row there is; *times*, when given, gets those of the turns taken."""
     rows.sort(key=lambda r: r[:3])
     taken, size = 0, 0
     for n, row in enumerate(rows):
@@ -1564,6 +1612,8 @@ def _oldest(rows: list, seen: float, max_chars: int) -> tuple:
     while 0 < taken < len(rows) and rows[taken - 1][0] == rows[taken][0] and rows[0][0] != rows[taken][0]:
         taken -= 1
     read = rows[:taken]
+    if times is not None:
+        times += [row[0] for row in read if row[3].startswith("User: ")]
     begins = {name: at for at, name, _n, _piece in reversed(read)}
     text = "\n".join(r[3] for r in sorted(read, key=lambda r: (begins[r[1]], r[1], r[0], r[2])) if r[3])
     more = taken < len(rows)
@@ -1635,6 +1685,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     from localm.memory import key_code, position, run_consolidation
     store, whose = _chat_store(principal), key_code(principal)
     sessions, places, more = (conversation or "").strip()[-max_chars:], [], False
+    times: list = []
     if not sessions and again:
         sessions = _recent_chats_text(store, max_chars) if owner_chats else ""
         older = _recent_sessions_text(max_chars=max_chars - len(sessions) - 1, whose=whose)
@@ -1645,11 +1696,11 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
             known=(known := position.marks(store.path, "logs")),
             earlier=lambda: known | _read_in_logs(store, or_silent=by_itself, whose=whose) | (
                 _marks_in_chats(store, position.UNREAD, position.READ, position.OFF) if owner_chats else set()),
-            by_itself=by_itself, whose=whose)
+            by_itself=by_itself, whose=whose, times=times)
         places.append(("logs", sessions, read_to, more))
         room = max_chars - len(sessions) - 1
         if owner_chats and room > _LONGEST_TURN_CHARS:
-            said, names, left = _unread_chats_text(store, max_chars=room, by_itself=by_itself)
+            said, names, left = _unread_chats_text(store, max_chars=room, by_itself=by_itself, times=times)
             places.append(("chats", said, names, left))
             sessions, more = "\n".join(filter(None, (sessions, said))), more or left
         elif owner_chats:
@@ -1666,7 +1717,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if sessions:
         logger.info("memory synthesis: analyzing session history (%d chars)...", len(sessions))
     res = run_consolidation(store, sessions, complete, embed_fn=embed_fn,
-                            surface="chat", max_candidates=max_facts)
+                            surface="chat", max_candidates=max_facts, again=again,
+                            said=(min(times) / 1000, max(times) / 1000) if times else None)
     new_facts = [r.text for r in store.all() if r.id not in before]
     # Episodic capture is per-session and watermarked: one episode per NEW session,
     # not one blob summary over all of them.
@@ -2706,11 +2758,11 @@ def _note_unsaved_request(messages, ctx) -> None:
         logger.debug("memory: could not check for a remember request: %s", e)
 
 
-def _add_requested_facts(principal: str | None, messages) -> list[str]:
+def _add_requested_facts(principal: str | None, messages, *, again: bool = False) -> list[str]:
     """Store every fact a user row of *messages* asked to remember ("remember that
     ...") that the store does not hold yet, before the model pass, so the pass
-    compares what it extracts against them. Returns the facts newly stored. Nothing
-    is stored in privacy mode."""
+    compares what it extracts against them. Returns the facts newly stored. With *again*, one
+    that a fact said before it changed is left out. Nothing is stored in privacy mode."""
     from localm.inference.protocol import is_user_written, user_written_text
     from localm.memory import explicit_facts
     if not _persist_enabled():
@@ -2725,6 +2777,10 @@ def _add_requested_facts(principal: str | None, messages) -> list[str]:
         return []
     store = _chat_store(principal)
     _migrate_legacy(store)
+    if again:
+        from localm.memory import wordings
+        said = [w.text for r in store.all() for w in wordings.earlier(r)]
+        requested = [fact for fact in requested if not any(wordings.same_words(fact, text) for text in said)]
     embed_fn = _embed_fn()
     return [fact for fact in requested
             if _add_explicit_fact(store, fact, embed_fn) == "saved"]

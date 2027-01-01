@@ -274,6 +274,7 @@ _MEMORY_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/memory/forgotten/{mem_id}/restore'): ('scope:memory', '_note_caller'),
     ('api', 'DELETE', '/api/memory/{mem_id}'): ('scope:memory', '_note_caller'),
     ('api', 'PATCH', '/api/memory/{mem_id}'): ('scope:memory', '_note_caller'),
+    ('api', 'POST', '/api/memory/{mem_id}/both'): ('scope:memory', '_note_caller'),
 }
 
 _MUSIC_PLUGIN_ROUTES = {

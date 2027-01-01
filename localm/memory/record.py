@@ -44,6 +44,15 @@ def _clamp01(x: Any, default: float = 0.5) -> float:
     return 0.0 if v < 0.0 else 1.0 if v > 1.0 else v
 
 
+#: A learned fact never reaches the importance of one the user confirmed.
+SYNTH_IMP_CAP = 0.85
+
+
+def synth_importance(confidence: float) -> float:
+    """The importance of a learned fact the model gave *confidence*."""
+    return min(SYNTH_IMP_CAP, max(0.3, confidence))
+
+
 @dataclass
 class MemoryRecord:
     text: str

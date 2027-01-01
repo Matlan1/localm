@@ -57,7 +57,10 @@ Type `/memory` in the chat. A window shows each fact with a line below it: wheth
 
 - **Add** opens a box for a new one. **Edit** changes one, and saves only that one. If you close the window with text you have not saved,
   it asks first.
-- **Delete** deletes at once. **Undo** brings it back as it was, until you close the window.
+- **Delete** deletes at once, with its earlier wordings. **Undo** brings it back as it was, until you close the window.
+- **Earlier** in the line below a fact shows what it said before LocaLM learned something else, for example that you lived in Berlin.
+  The model gets both when there is room. If the earlier one still holds, press **Both are true**: it becomes a fact of its own. What you say later about
+  one of the two then stands beside them until you delete one.
 - In privacy mode you can only delete. The window asks first, because this cannot be undone.
 
 A reply that used remembered facts shows how many. Point at the mark to read them, or click it to open the window.
@@ -65,7 +68,7 @@ A reply that used remembered facts shows how many. Point at the mark to read the
 In a terminal:
 
 ```bash
-localm memory list                # all facts with their ids
+localm memory list                # all facts with their ids and earlier wordings
 localm memory show ID             # one fact in full
 localm memory add "TEXT"          # save a fact
 localm memory forget ID           # delete a fact for good
@@ -99,11 +102,12 @@ set to **My memory**, and those logged before LocaLM 0.3.8.
   a joke for the truth. Very small models, with about 1 billion parameters or less, get facts wrong much more often.
 - A text you want corrected, translated or summarised is not learned from, even if you wrote it yourself.
 - A fact you delete is not learned again from the same words. When you say it again, it is new.
-- A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
-  in another language can stay beside the new one; delete the old one then.
-- It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
-  the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as it is** or **Edit it myself**. If a
-  fact no longer seems true, the first button is **Delete**. A suggestion you turned down is not shown again in the same words.
+- When you say something else later, a fact it learned by itself gets the new sentence, and the old one stays under **Earlier**. If the
+  model is not sure, both stand side by side. A fact it once learned in another language can stay beside the new one; delete the old
+  one then.
+- It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction, or
+  you say that a fact no longer holds, the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as
+  it is** or **Edit it myself**. A suggestion you turned down is not shown again in the same words.
 - It learns with temperature 0: the temperature you set counts for your chats, not for learning.
 - To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen, a long one
   part by part until you press **Stop** or close the window. If nothing is new, it asks whether to read everything once more. Facts you deleted can come back
@@ -151,6 +155,7 @@ Facts you stored earlier are prepared for the new model in the background.
   If it already holds more, you can still edit it, but not add to it.
 - One fact can have at most 20,000 characters, for example a contract or a recipe. A longer one is not saved, and LocaLM tells you its
   length. For longer texts use Knowledge.
+- The earlier wordings of one fact have room for about 2,000 characters. When it is used up, the new sentence becomes a fact of its own.
 - What LocaLM learns by itself has at most 500 characters: a longer fact is left out, and a longer summary of a chat is cut.
 - Of a fact with more than 500 characters the model often gets only the parts that fit your message. The mark under the reply says how much
   of it the model got.
@@ -162,6 +167,8 @@ Facts you stored earlier are prepared for the new model in the background.
 - Facts it learned by itself are also dropped when they were not used for a long time, even if memory is not full.
 - Dropped facts go to an archive that keeps the newest 1,000 entries. So does the old text of a correction you accept.
   `localm memory forgotten` lists them, and `localm memory restore ID` brings one back.
+- LocaLM 0.3.8 and older keep the earlier wordings but do not show them. If they learn or change something there, the text on top is
+  replaced as before.
 - If the archive cannot be written, nothing is dropped. Memory then learns nothing new until it can be written again, and LocaLM
   says so.
 - A fact you delete yourself is not in the archive.

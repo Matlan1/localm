@@ -43,10 +43,10 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
                              small_words, telling_words, without_accents)
 
-from . import longrecall, position
+from . import longrecall, position, wordings
 from .corrections import PendingCorrection
 from .longtext import FULL, SHORT_TEXT_LEN, join_line, line_key, split_line
-from .record import MemoryRecord
+from .record import MemoryRecord, synth_importance
 from .relevance import generic_tokens, lexical_match
 
 EmbedFn = Callable[[list[str]], list[list[float]]]
@@ -1033,11 +1033,41 @@ class MemoryStore:
                     setattr(rec, key, val)
             rec.updated = time.time()
             if text_changed:
+                wordings.tidy(rec)
                 self._drop_vector(rec.id)
                 self._put_vector(rec, embed_fn)
             if save:
                 self._save()
             return rec
+
+    def split(self, mem_id: str, text: str) -> tuple[str, Optional[MemoryRecord]]:
+        """Make the earlier wording *text* of the record *mem_id* a record of its own, right
+        after it; learning does not put the two together again (``wordings.SPLIT``). A record
+        that says it already is taken for it. Returns ``("split", that record)``,
+        ``("absent", None)`` when there is no such record or wording, or ``("full", None)``
+        with nothing changed at N_MAX records."""
+        with self._wlock('a split'):
+            self._load()
+            rec = self.get(mem_id)
+            if rec is None or all(w.text != text for w in wordings.earlier(rec)):
+                return "absent", None
+            known = next((r for r in self._records if r is not rec and r.kind != "episodic"
+                          and wordings.same_words(r.text, text)), None)
+            if known is None and len(self._records) >= N_MAX:
+                return "full", None
+            new = wordings.take_out(rec, text, time.time())
+            if new is None:
+                return "absent", None
+            if known is None:
+                self._records.insert(self._records.index(rec) + 1, new)
+            else:
+                mark, before = new.meta[wordings.SPLIT], known.meta.get(wordings.SPLIT)
+                for r in self._records:
+                    if r is known or before and r.meta.get(wordings.SPLIT) == before:
+                        r.meta[wordings.SPLIT] = mark
+                known.last_used, new = new.last_used, known
+            self._save()
+            return "split", new
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
         """Drop the record *mem_id*, and with it the suggestions about it and the temporary
@@ -1160,7 +1190,7 @@ class MemoryStore:
         for i, r in enumerate(records):
             vec = self._vectors.get(r.id)
             if (not vec or len(vec) != qdim
-                    or (asked is not None and foreign_language(asked | self._telling(r)))):
+                    or (asked is not None and foreign_language(asked | self._telling(r.text)))):
                 continue
             s = _cosine(qvec, vec)
             if s > best_s:
@@ -1401,7 +1431,7 @@ class MemoryStore:
         asked = telling_words(query) if english_only(embed_fn) else None
         return [_cosine(qvec, self._vectors[r.id])
                 if r.id in self._vectors
-                and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
+                and not (asked is not None and foreign_language(asked | self._telling(r.text))) else 0.0
                 for r in self._short()]
 
     def _opens_profile(self, query: str, embed_fn: Optional[EmbedFn]) -> bool:
@@ -1428,26 +1458,35 @@ class MemoryStore:
                 and not has_foreign_word(r.text)]
         return [i for cos, i in sorted(near, reverse=True)[:TRUST_FALLBACK_K] if cos >= REL_COS_MIN]
 
-    def _telling(self, record: MemoryRecord) -> frozenset:
-        """``telling_words`` of *record*, kept per text until the next load."""
-        words = self._telling_of.get(record.text)
+    def _telling(self, text: str) -> frozenset:
+        """``telling_words`` of *text*, kept until the next load."""
+        words = self._telling_of.get(text)
         if words is None:
-            words = self._telling_of[record.text] = telling_words(record.text)
+            words = self._telling_of[text] = telling_words(text)
         return words
+
+    def _lines(self) -> list[tuple[MemoryRecord, str]]:
+        """The short texts that are searched, each with its record: what the records of
+        ``_short`` say, in their order, then the earlier wordings of all records."""
+        return [*((r, r.text) for r in self._short()),
+                *((r, w.text) for r in self._records for w in wordings.earlier(r))]
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
-        n = len(self._short())
+        """The relevance of each of ``_lines`` to *query*. An earlier wording has no vector."""
+        n, lines = len(self._short()), self._lines()
         vec_rel = self._vector_relevance(query, embed_fn, diagnostics=diagnostics)
+        if vec_rel is not None:
+            vec_rel = vec_rel + [0.0] * (len(lines) - n)
         if n < TINY_CORPUS:
             # BM25 idf is unstable on a handful of records, so the LEXICAL signal
             # is skipped here - but the SEMANTIC (cosine) signal is not noisy on a
             # tiny corpus, so use it when an embedder is present. No vectors ->
             # no relevance signal, rank by recency+importance (transparent to
             # callers).
-            return vec_rel if vec_rel is not None else [0.0] * n
+            return vec_rel if vec_rel is not None else [0.0] * len(lines)
         if self._bm25 is None:
-            self._bm25 = BM25([r.text for r in self._short()])
+            self._bm25 = BM25([text for _r, text in lines])
         rel = _maxnorm(self._bm25.scores(query))
         if vec_rel is not None:
             rel = [REL_LEX_SHARE * a + (1.0 - REL_LEX_SHARE) * b
@@ -1482,23 +1521,27 @@ class MemoryStore:
             diagnostics["degrade_reason"] = None       # semantic signal active
         return _maxnorm(out)
 
-    def _held(self, record: MemoryRecord) -> set:
-        """``_content_tokens`` of *record*, kept per text until the next load."""
-        words = self._words_of.get(record.text)
+    def _held(self, text: str) -> set:
+        """``_content_tokens`` of *text*, kept until the next load."""
+        words = self._words_of.get(text)
         if words is None:
-            words = self._words_of[record.text] = _content_tokens(record.text)
+            words = self._words_of[text] = _content_tokens(text)
         return words
 
+    def _frequent(self) -> frozenset:
+        """The words that many of the short records have."""
+        return generic_tokens([self._held(r.text) for r in self._short()])
+
     def _eligible(self, query: str, embed_fn: Optional[EmbedFn]) -> list[str]:
-        """Per-record ABSOLUTE relevance eligibility for the recall precision
-        gate: a record is eligible for injection only when the query shares a
+        """ABSOLUTE relevance eligibility of each of ``_lines`` for the recall precision
+        gate: one is eligible for injection only when the query shares a
         CONTENT word with it (lexical) OR its raw cosine to the query clears
-        REL_COS_MIN (semantic, when vectors are usable). A record failing BOTH is
+        REL_COS_MIN (semantic, when vectors are usable). One failing BOTH is
         dropped, so recall stays SILENT when nothing is relevant. The query is
         embedded once here - a single short-string embed against the cached embedder
-        singleton, negligible next to the turn's own inference. A record is told by what
+        singleton, negligible next to the turn's own inference. Each is told by what
         let it in, "meaning" or "word", one that is not eligible by ""."""
-        short = self._short()
+        lines = self._lines()
         q_tokens = _content_tokens(query)
         usable, _reason = self._vector_status(embed_fn, query)
         cos = None
@@ -1516,35 +1559,36 @@ class MemoryStore:
             stored_dim = len(next(iter(self._vectors.values())))
             if qv and len(qv) == stored_dim:
                 cos = self._cosines(query, qv, embed_fn)
+                cos += [0.0] * (len(lines) - len(cos))
         # An EPISODIC synth summary must share distinctive content words with the
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
-        rec_tokens = [self._held(r) for r in short]
+        rec_tokens = [self._held(text) for _r, text in lines]
         asked = telling_words(query)
-        telling = [asked | self._telling(r) for r in short]
+        telling = [asked | self._telling(text) for _r, text in lines]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
-                      for r in short]
+                      for r, _text in lines]
         generic = generic_tokens([t for t, e in zip(rec_tokens, is_episode, strict=True) if e])
         # A word present in many of the store's records says nothing about which one
         # a query means, so it alone does not make a fact eligible - unless the
         # query has no other content word.
-        frequent = generic_tokens(rec_tokens)
+        frequent = self._frequent()
         fact_tokens = (q_tokens - frequent) or q_tokens
         lex_hits = [lexical_match(q_tokens - small_words(telling[i]),
                                   rec_tokens[i], generic, query) if is_episode[i]
                     else bool(shared_words(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
                                            telling[i]))
-                    for i in range(len(short))]
+                    for i in range(len(lines))]
         # A LEXICAL HIT RAISES THE BAR FOR EVERYTHING ELSE. When the query shares a
-        # content word with some record, that word says what the query is about, so
+        # content word with what a record says now, that word says what the query is about, so
         # a cosine-only record riding in behind it must be strongly similar, not
         # merely over the floor. A cosine-only record is still eligible on a
         # strong paraphrase, so a semantic-only record can out-rank a
         # lexical-only one.
-        bar = REL_COS_COMPANION if any(lex_hits) else REL_COS_MIN
+        bar = REL_COS_COMPANION if any(lex_hits[:len(self._short())]) else REL_COS_MIN
         return ["meaning" if cos is not None and cos[i] >= bar else "word" if lex_hits[i] else ""
-                for i in range(len(short))]
+                for i in range(len(lines))]
 
     def _meant_long(self, texts: list[str], embed_fn: Optional[EmbedFn],
                     diagnostics: Optional[dict]) -> dict[int, longrecall.Found]:
@@ -1652,6 +1696,11 @@ class MemoryStore:
         rel = self._relevance(query, embed_fn, diagnostics=diagnostics)
         if len(texts) > 1:
             rel = [max(pair) for pair in zip(rel, self._relevance(also, embed_fn), strict=True)]
+        # A record counts by the one of its wordings that fits best.
+        lines = self._lines()
+        rel_of: dict[str, float] = {}
+        for (r, _text), value in zip(lines, rel, strict=True):
+            rel_of[r.id] = max(value, rel_of.get(r.id, 0.0))
         # Recency is RAW exponential decay (already in [0,1]), NOT max-normalised:
         # max-normalising would make the newest record always score 1.0, so recall
         # could never fall silent on a store of only stale/irrelevant memories.
@@ -1668,18 +1717,19 @@ class MemoryStore:
         ]
         scored = []
         for i, r in enumerate(short):
-            score = W_REL * rel[i] + W_REC * rec[i] + W_IMP * r.importance
+            score = W_REL * rel_of[r.id] + W_REC * rec[i] + W_IMP * r.importance
             scored.append((score, i, r))
         # Sort by score desc; ties keep insertion order (index asc) for determinism.
         scored.sort(key=lambda t: (-t[0], t[1]))
         # Absolute relevance gate: only inject records that actually relate to the
         # query (lexical content-word hit or cosine over REL_COS_MIN); an off-topic
         # turn injects nothing rather than the top-k.
-        eligible = self._eligible(query, embed_fn)
-        if len(texts) > 1:
+        hows = [self._eligible(text, embed_fn) for text in texts]
+        how_of: dict[str, str] = {}
+        for i, (r, _text) in enumerate(lines):
             # "meaning" before "word" before "".
-            eligible = [min(pair, key=("meaning", "word", "").index)
-                        for pair in zip(eligible, self._eligible(also, embed_fn), strict=True)]
+            how_of[r.id] = min(how_of.get(r.id, ""), *(how[i] for how in hows), key=("meaning", "word", "").index)
+        eligible = [how_of[r.id] for r in short]
         # With the semantic signal degraded the gate above is LEXICAL-ONLY, and
         # exact content-word overlap misses every paraphrase ("what is my name" vs
         # "User is called Sam" share nothing). Rather than falling back to the
@@ -1697,6 +1747,11 @@ class MemoryStore:
         hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
         promoted = 0
         meant = self._meant_long(texts, embed_fn, diagnostics) if len(short) < len(self._records) else {}
+        for n, r in enumerate(self._long()):
+            if how := how_of.get(r.id):
+                found = meant.get(n)
+                meant[n] = longrecall.Found(max(rel_of[r.id], found.score if found else 0.0),
+                                            min(how, found.how) if found else how, found.places if found else ())
         if not hits and not meant:
             near = [i for text in texts if self._vector_status(embed_fn, text)[1] == "model_language"
                     for i in self._english_nearest(text, embed_fn)]
@@ -1777,7 +1832,7 @@ class MemoryStore:
             how = {r.id: eligible[i] for _s, i, r in scored}
             diagnostics["matches"] = {r.id: Match(*places[r.id]) if r.id in places else Match(how[r.id])
                                       for _s, r in hits}
-            diagnostics["common"] = generic_tokens([self._held(r) for r in short])
+            diagnostics["common"] = self._frequent()
             # How many facts only made it in through the trust fallback, i.e.
             # because the semantic signal was unavailable. The caller already
             # surfaces degrade_reason ("keyword-only matching") alongside it.
@@ -1933,8 +1988,8 @@ class MemoryStore:
           UPDATE correction (see ``resolve_correction``) archives the PRE-CHANGE
           snapshot under the SAME id as the record it then mutates in place, so
           the id never actually frees up. This case REVERTS the live record's text
-          to the archived snapshot in place (undoing whatever changed it),
-          matching exactly what an accepted UPDATE correction could have altered.
+          to the archived snapshot in place (undoing whatever changed it); a short text
+          it replaces becomes an earlier wording.
 
         When a record has more than one archive entry (forgotten/superseded more
         than once), the MOST RECENT one is applied, so repeated restores step back
@@ -1960,24 +2015,27 @@ class MemoryStore:
             snapshot = MemoryRecord.from_dict(entry)
             live = self.get(mem_id)
             if live is None:
+                snapshot.last_used = time.time()  # prune evicts by the time of the last use
                 self._records.append(snapshot)    # EVICTED: re-add as a live record
-                record = live = snapshot
+                record, all_kept = snapshot, True
             else:
-                # SUPERSEDED: revert in place. Only text (+ the timestamps a
-                # correction-accept itself would touch) - mirrors exactly what
-                # resolve_correction's UPDATE branch can change, nothing more.
-                if len(live.text) > SHORT_TEXT_LEN and live.text != snapshot.text \
-                        and not self._archive_forgotten([live]):
-                    raise MemoryFileInUse
-                live.text = snapshot.text
-                live.updated = time.time()
-                live.last_used = live.updated
+                # SUPERSEDED: revert in place. What it said until now becomes an earlier
+                # wording; a long text, or one there is no room for, goes to the archive.
+                now = time.time()
+                if live.text != snapshot.text and (
+                        len(live.text) > SHORT_TEXT_LEN or not wordings.put_on_top(live, snapshot.text, now)):
+                    if not self._archive_forgotten([live]):
+                        raise MemoryFileInUse
+                    live.text = snapshot.text
+                live.created, live.updated, live.last_used = snapshot.created, now, now
+                all_kept = wordings.adopt(live, snapshot)
                 record = live
             self._drop_vector(record.id)
             self._put_vector(record, embed_fn)
             self._save()
             try:
-                self._drop_forgotten(entry)
+                if all_kept:
+                    self._drop_forgotten(entry)
             except OSError as e:
                 # The restore/revert above already succeeded and is persisted; only
                 # the archive-trim cleanup failed, so it must NOT surface as a
@@ -2181,12 +2239,14 @@ class MemoryStore:
                 _dbg.warning("memory %s: a file of the suggested changes was damaged, what could "
                              "not be read in it was deleted", self._file)
 
-    def propose_corrections(self, proposals: list[PendingCorrection]) -> int:
+    def propose_corrections(self, proposals: list[PendingCorrection], *,
+                            refused: Optional[list] = None) -> int:
         """Append *proposals* to the pending-corrections sidecar, skipping any that
         duplicate an already-pending one OR one the user already REJECTED (same
         target/action/proposed text), so the same contradiction distilled run after
         run does not stack or re-nag. Newest are kept when the cap is exceeded.
-        Returns the number newly recorded.
+        Returns the number newly recorded. Those that cannot be kept (their record is long,
+        the sidecar cannot be read now, or they are over the cap) are added to *refused*, when given.
 
         Locked and re-read like the record methods so a proposal from a
         consolidation pass cannot clobber a concurrent accept/reject."""
@@ -2207,6 +2267,8 @@ class MemoryStore:
                     "memory corrections %s: sidecar unreadable, skipping this "
                     "propose pass to avoid wiping pending corrections: %s",
                     self._corrections_file(), e)
+                if refused is not None:
+                    refused += proposals
                 return 0
             seen = {c.dedup_key() for c in existing}
             self._load()
@@ -2214,19 +2276,27 @@ class MemoryStore:
             added = 0
             for p in proposals:
                 key = p.dedup_key()
-                if key in seen or key in dismissed or p.target_id in long:
-                    continue                          # already pending, rejected, or about a long one
+                if key in seen or key in dismissed:
+                    continue                          # already pending or rejected
+                if p.target_id in long:
+                    if refused is not None:
+                        refused.append(p)
+                    continue
                 existing.append(p)
                 seen.add(key)
                 added += 1
             if added:
+                if refused is not None:
+                    refused += existing[:-_CORRECTIONS_MAX]
                 self._save_corrections(existing[-_CORRECTIONS_MAX:])
             return added
 
     def corrections(self) -> list[PendingCorrection]:
-        """Pending corrections whose target record still exists and is short. A proposal whose
-        target was deleted/evicted, or became long, meanwhile is stale and dropped (and pruned from
-        the sidecar) so the modal never shows an un-actionable suggestion.
+        """Pending corrections whose target record still exists and is short, each with what
+        that record says now as ``target_text``. One whose target was deleted, or says the
+        proposed text by now, is stale and dropped (and pruned from the sidecar) so the modal
+        never shows an un-actionable suggestion. The sentence of one whose target became long
+        or was evicted becomes a record of its own.
 
         This READS but may also prune, so it wants the write lock - yet it backs
         GET /api/memory and `localm memory corrections`, and a read must not start
@@ -2259,11 +2329,32 @@ class MemoryStore:
                 "memory corrections %s: unreadable, showing none for now: %s",
                 self._corrections_file(), e)
             return []
-        ids = {r.id for r in self._short()}
-        live = [c for c in corrs if c.target_id in ids]
-        if prune and len(live) != len(corrs):
-            self._save_corrections(live)          # drop stale entries
+        records = {r.id: r for r in self._records}
+        evicted = {e.get("id") for e in self._load_forgotten()} if any(c.target_id not in records for c in corrs) else set()
+        live, apart, moved = [], [], False
+        for c in corrs:
+            target = records.get(c.target_id)
+            if target is None or len(target.text) > SHORT_TEXT_LEN:
+                if c.proposed_text and (target is not None or c.target_id in evicted):
+                    apart.append(c)
+            elif not (c.proposed_text and wordings.same_words(target.text, c.proposed_text)):
+                if c.target_text and c.target_text != target.text:
+                    c.target_text, moved = target.text, True
+                live.append(c)
+        if prune and (moved or len(live) != len(corrs)):
+            if any([self._add_apart(c, time.time()) for c in apart]):
+                self._save()
+            self._save_corrections(live)
         return live
+
+    def _add_apart(self, corr: PendingCorrection, now: float) -> bool:
+        """Add the sentence of *corr* as a learned record of its own, without saving. False
+        when one says it already."""
+        if any(wordings.same_words(r.text, corr.proposed_text) for r in self._records if r.kind != "episodic"):
+            return False
+        self._records.append(MemoryRecord(text=corr.proposed_text, source="synth", created=now,
+                                          importance=synth_importance(corr.confidence)))
+        return True
 
     def _correction_texts(self, correction_id: str) -> list[str]:
         """The text accepting *correction_id* gives its record, as a list of one, or
@@ -2278,7 +2369,7 @@ class MemoryStore:
 
     def resolve_correction(self, correction_id: str, accept: bool, *,
                            embed_fn: Optional[EmbedFn] = None,
-                           now: Optional[float] = None) -> Optional[dict]:
+                           now: Optional[float] = None, base: Optional[str] = None) -> Optional[dict]:
         """Apply or dismiss a pending correction. Returns a small status dict, or
         None when *correction_id* is unknown (a 404 for the route).
 
@@ -2289,7 +2380,11 @@ class MemoryStore:
         consolidation does not re-propose it (see ``_load_dismissed``). In BOTH
         cases the pending entry is removed. Atomic. If the target vanished
         meanwhile, the entry is simply dropped (nothing to apply). Accepting a text
-        over MAX_TEXT_LEN raises FactTooLong and changes nothing."""
+        over MAX_TEXT_LEN raises FactTooLong and changes nothing. *base* is what the record
+        said when the suggestion was shown (default: when it was made or last listed); when it
+        says something else now, accepting changes nothing and the status is "changed". Accepted
+        for a record that is long or in the archive by now, the sentence becomes a record of its
+        own ("added")."""
         if embed_fn is not None:
             embed_fn = self.embed_ahead(
                 embed_fn, self._correction_texts(correction_id) if accept else [])
@@ -2312,9 +2407,20 @@ class MemoryStore:
                 return None
             now = time.time() if now is None else now
             target = self.get(corr.target_id)
-            if target is not None and len(target.text) > SHORT_TEXT_LEN:
-                target = None                     # a suggestion never replaces or deletes a long one
             outcome = "target_gone"
+            shown = corr.target_text if base is None else base.strip()
+            long = target is not None and len(target.text) > SHORT_TEXT_LEN
+            if long:
+                target = None                     # a suggestion never replaces or deletes a long one
+                outcome = outcome if accept else "rejected"
+            if target is None and accept and corr.proposed_text and (
+                    long or any(e.get("id") == corr.target_id for e in self._load_forgotten())):
+                self._add_apart(corr, now)
+                self._save()
+                outcome = "added"
+            if target is not None and accept and shown and shown != target.text:
+                return {"status": "changed", "id": correction_id,
+                        "target_id": corr.target_id, "action": corr.action}
             if target is not None and accept:
                 if corr.action != "delete":
                     check_length((corr.proposed_text or "").strip(), target.text)
@@ -2334,6 +2440,7 @@ class MemoryStore:
                     target.text = (corr.proposed_text or "").strip()
                     target.updated = now
                     target.last_used = now
+                    wordings.tidy(target)
                     # Re-embed so semantic recall tracks the new text; if no embedder
                     # is available, invalidate the stale vector (backfill re-embeds).
                     self._drop_vector(target.id)
