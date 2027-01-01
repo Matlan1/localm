@@ -82,3 +82,9 @@ def test_an_alias_that_cannot_be_read_is_left_out(tmp_path, monkeypatch):
 def test_elsewhere_nothing_of_a_windows_apps_folder_is_taken(monkeypatch):
     monkeypatch.setattr(toolchains.sys, "platform", "linux")
     assert toolchains._store_alias("/mnt/c/Users/x/AppData/Local/Microsoft/WindowsApps/python.exe")
+
+
+def test_a_version_probe_lets_no_python_install_manager_install(monkeypatch):
+    monkeypatch.setenv("PYTHON_MANAGER_AUTOMATIC_INSTALL", "true")
+    code, said = toolchains._run([sys.executable, "-c", "import os; print(os.environ['PYTHON_MANAGER_AUTOMATIC_INSTALL'])"])
+    assert (code, said.split()) == (0, ["false"])

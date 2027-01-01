@@ -75,10 +75,11 @@ def _version_tuple(version: str) -> tuple[int, int]:
 def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S,
          path: Optional[str] = None) -> tuple[int, str]:
     """``(exit code, stdout + stderr)`` of *argv*, run without a console window
-    from the executable's own folder, with *path* as its PATH when given. Raises
-    OSError or ``subprocess.TimeoutExpired``."""
+    from the executable's own folder, with *path* as its PATH when given. A Python install manager started this way installs
+    no Python. Raises OSError or ``subprocess.TimeoutExpired``."""
     cwd = os.path.dirname(argv[0]) or None
     env = user_command_env()
+    env["PYTHON_MANAGER_AUTOMATIC_INSTALL"] = "false"
     if path is not None:
         env["PATH"] = path
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
