@@ -178,6 +178,11 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     output = f"{result.stdout or ''}{result.stderr or ''}"
     if own and result.returncode and (own_run.NOT_FETCHED.search(output) or own_run.not_in_project(output, work_dir)) and not own_run.failed(tool, output, work_dir, work_dir, ()):
         return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
+    if result.returncode and tool in ("bats", "pester"):
+        from .testresults import NONE, read_failed
+        state, why = read_failed(command, output)
+        if state == NONE:       # no test ran: no tool for them, or none found
+            return VerifyOutcome(125, output, launch_failed=True, why=why)
     return VerifyOutcome(result.returncode, output)
 
 
@@ -336,8 +341,10 @@ def _has_project_check(cwd: Path) -> bool:
             _log_no_oracle("%s needs a build folder configured first" % value.runner)
             return False
         from .session_tests import _test_files, test_file_kind
+        from .script_tests import PLANS
         from .testrunners import BY_PATH
-        return value.runner not in BY_PATH or value.runner == "composer" or any(test_file_kind(file) in ("php", "ruby") for file in _test_files(cwd))
+        return (value.runner not in BY_PATH or value.runner == "composer" or value.runner in PLANS     # those have a plan only with tests
+                or any(test_file_kind(file) in ("php", "ruby") for file in _test_files(cwd)))
     _log_no_oracle(str(value))
     return False
 

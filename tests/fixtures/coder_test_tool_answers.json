@@ -2064,16 +2064,16 @@
  "order": {
   "c": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "bats", "pester"],
   "cpp": ["cmake", "meson", "make", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "bats", "pester"],
-  "csharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "fsharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "go": ["go", "cargo", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "java": ["maven", "gradle", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "javascript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "kotlin": ["gradle", "maven", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "none": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "python": ["python", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "cmake", "meson", "bats", "pester", "make"],
-  "rust": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"],
-  "typescript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "bats", "pester", "make"]
+  "csharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "fsharp": ["dotnet", "cargo", "go", "js", "deno", "maven", "gradle", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "go": ["go", "cargo", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "java": ["maven", "gradle", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "javascript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "kotlin": ["gradle", "maven", "cargo", "go", "js", "deno", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "none": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "python": ["python", "cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "cmake", "meson", "make", "bats", "pester"],
+  "rust": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"],
+  "typescript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "pest", "phpunit", "composer", "rspec", "minitest", "python", "cmake", "meson", "make", "bats", "pester"]
  },
  "module_files": {
   "cmake": ["CMakeLists.txt"],

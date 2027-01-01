@@ -2668,7 +2668,7 @@
   "settings.bug.happenedPlaceholder": "¿Qué pasó en realidad?",
   "settings.bug.help": "Describe qué falló. LocaLM guarda un informe en tu carpeta de datos: sistema operativo, tarjeta gráfica, motor, modelo, parte de los ajustes, versiones de los paquetes, últimos sucesos y bloqueos, y errores de la página. No incluye claves ni conversaciones. Antes de enviarlo lo ves todo y puedes cambiarlo.",
   "settings.bug.help.short": "Cuenta qué falló; lo ves todo antes de enviarlo.",
-  "settings.bug.includeLogLabel": "Adjuntar el registro de este inicio, si existe (sin conversaciones)",
+  "settings.bug.includeLogLabel": "Adjuntar el registro de este inicio y, tras una actualización fallida, lo que mostró el instalador de paquetes (sin conversaciones)",
   "settings.bug.maintainerSuffix": "  -  envíalo a {maintainer}",
   "settings.bug.notSent": "No enviado. El informe está guardado: {where}",
   "settings.bug.previewLabel": "Informe de error que se enviará",

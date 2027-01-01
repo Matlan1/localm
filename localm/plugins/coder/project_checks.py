@@ -97,6 +97,10 @@ def download_refusal(agent, sdks: list[str]) -> str:
         return why
 
 
+# The test tools of scripts as they are named to the person.
+_SCRIPT_TOOLS = {"bats": "bats", "pester": "Pester"}
+
+
 def check_name(command) -> str:
     """The text of a *command* the person wrote, else a name after the program that a list, or a command localm found for PHP or Ruby, starts."""
     from .hooks import display_safe
@@ -107,6 +111,8 @@ def check_name(command) -> str:
     words = [str(part) for part in (extra_words(command.rpartition(" && ")[2]) if isinstance(command, str) else command)]
     if "-m" in words[:-1]:
         return display_safe(words[words.index("-m") + 1])
+    if (tool := test_program(words)) in _SCRIPT_TOOLS:
+        return _SCRIPT_TOOLS[tool]
     started_by = [str(word) for word in started(words)]
     words = started_by if started_by != words else words
     stem = Path(words[0]).stem.lower() if words else ""

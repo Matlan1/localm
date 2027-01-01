@@ -1295,7 +1295,8 @@ def _test_kinds(cwd: Path) -> tuple[list[str], list[str]]:
     shown = {"cargo": (cwd / "Cargo.toml").exists(), "go": (cwd / "go.mod").exists(), "js": (cwd / "package.json").exists(), "python": python != "none"}
     firm = {"js": _has_js_test_script(cwd), "python": python == "strong" or "python" in chosen, **{kind: kind in own for kind in BY_PATH}}
     there = [kind for kind in preferred_order(cwd) if shown.get(kind, kind in build)]
-    unsure = [kind for kind in there if not firm.get(kind, True) and (kind not in BY_PATH or _has_project_file(cwd, kind))]
+    unsure = [kind for kind in there if not firm.get(kind, True) and (
+        kind not in BY_PATH or kind in ("bats", "pester") or _has_project_file(cwd, kind))]      # scripts have no project file
     unsure.sort(key=lambda kind: (kind == "js", next((at for at, tools in enumerate(found) if kind in tools), len(found))))
     return [kind for kind in there if firm.get(kind, True)], unsure
 
@@ -1322,13 +1323,17 @@ def _has_project_file(cwd: Path, kind: str) -> bool:
     return any((cwd / name).is_file() for name in lang.project_files) or any(next(cwd.glob(f"*{end}"), None) for end in lang.project_endings)
 
 
+# The test families whose files are started by name, and which show nothing else of a project.
+_SCRIPT_FAMILIES = ("shell", "powershell")
 _JS_TEST_SUFFIXES = languages.endings("reminded", "js")
 _TEST_LANGUAGES = {ending: family for family in ("python", "php", "ruby") for ending in languages.endings("reminded", family)}
 
 
 def _file_language(name: str) -> Optional[str]:
     """``python`` for a ``.py`` file name, ``js`` for a JavaScript or TypeScript
-    one, ``php`` and ``ruby`` for theirs, else None."""
+    one, ``php`` and ``ruby`` for theirs, ``shell`` and ``powershell`` for the test files of bats and Pester, else None."""
+    if (family := languages.test_family(name)) in _SCRIPT_FAMILIES:
+        return family
     suffix = Path(name).suffix
     if suffix in _TEST_LANGUAGES:
         return _TEST_LANGUAGES[suffix]
@@ -1340,7 +1345,7 @@ def _path_files_language(target: Path) -> Optional[str]:
     file, one of PHP or Ruby, or a folder holding Python tests and no JavaScript ones, or tests of PHP or Ruby alone; else None."""
     if target.is_dir():
         from ..session_tests import _test_files
-        if len(here := {languages.test_family(file) for file in _test_files(target)}) == 1 and here <= {"php", "ruby"}:
+        if len(here := {languages.test_family(file) for file in _test_files(target)}) == 1 and here <= {"php", "ruby", *_SCRIPT_FAMILIES}:
             return here.pop()
         if not _has_py_test(target, 3) or any(
                 f.suffix in _JS_TEST_SUFFIXES and (".test." in f.name or ".spec." in f.name)
@@ -1363,6 +1368,8 @@ def _path_language(cwd: Path, path: str,
         if len(found) != 1:
             return None
         language = found.pop()
+        if language in _SCRIPT_FAMILIES and not {*languages.tools_of(language)} & {*_test_kinds(cwd)[0]}:
+            return None
         if language == "python" and not _is_python_project(cwd):
             return None
     else:
@@ -1372,7 +1379,7 @@ def _path_language(cwd: Path, path: str,
     from ..testrunners import NotRunnable, present_kinds, tool_for
     if language == "python":
         return "python", _python_test_command(cwd)
-    if language in ("php", "ruby"):
+    if language in ("php", "ruby", *_SCRIPT_FAMILIES):
         if not {*languages.tools_of(language)} & {*present_kinds(cwd)}:
             return None
         named = [path] if path and path != "." else [str(c) for c in changed or () if _file_language(c) == language]
