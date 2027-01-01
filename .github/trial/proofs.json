@@ -1,0 +1,74 @@
+{
+ "tests": [
+  "tests/test_setup_proxy.py",
+  "tests/test_setup_step_retry.py",
+  "tests/test_uv_certificates.py"
+ ],
+ "proofs": [
+  {
+   "name": "ps1: clean form for the installer",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.ps1",
+     "old": "                $env:HTTPS_PROXY = 'http://' + $clean + $place\n",
+     "new": ""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_installer_of_uv_gets_the_variable_in_clean_form"
+   ]
+  },
+  {
+   "name": "ps1: exceptions with a semicolon",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.ps1",
+     "old": "-split '[,; ]+'",
+     "new": "-split '[,]+'"
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_batch_files_take_the_proxy_over"
+   ]
+  },
+  {
+   "name": "setup.bat: folder with brackets, asking",
+   "edits": [
+    {
+     "file": "setup.bat",
+     "old": "-Command \"& ([scriptblock]::Create([IO.File]::ReadAllText('scripts\\system_proxy.ps1')))\"",
+     "new": "-File \"scripts\\system_proxy.ps1\""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_batch_files_take_the_proxy_over"
+   ]
+  },
+  {
+   "name": "setup-gui.bat: folder with brackets, first download",
+   "edits": [
+    {
+     "file": "setup-gui.bat",
+     "old": "if ([IO.File]::Exists('scripts\\system_proxy.ps1')) { . ([scriptblock]::Create([IO.File]::ReadAllText('scripts\\system_proxy.ps1'))) -Use }",
+     "new": "if (Test-Path 'scripts\\system_proxy.ps1') { . .\\scripts\\system_proxy.ps1 -Use }"
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_first_download_of_windows_follows_a_proxy_variable"
+   ]
+  },
+  {
+   "name": "setup.bat: Python not downloaded",
+   "edits": [
+    {
+     "file": "setup.bat",
+     "old": "if \"!VENVNET!\"==\"1\" set \"VENVREASON=network\"\n",
+     "new": ""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_windows_names_a_python_that_could_not_be_downloaded"
+   ]
+  }
+ ]
+}
