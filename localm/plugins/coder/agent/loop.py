@@ -3165,6 +3165,7 @@ class _LoopMixin:
             and self._task_turns_left()
             and not self.says_no()
             and not self.wants_no_tests()
+            and not self._session_tests.passes()
         ):
             st.verify_nudged = True
             st.verify_answer = response
