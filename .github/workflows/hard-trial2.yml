@@ -1,0 +1,57 @@
+name: Setup with a difficult proxy password
+on:
+  push:
+    branches: ["trial/setup-hard2"]
+permissions:
+  contents: read
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix: {os: [ubuntu-latest, macos-latest], case: [nopython]}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env: {CASE: "${{ matrix.case }}", PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: |
+          set +e; LAB=/opt/lab; sudo mkdir -p $LAB/tree $LAB/t $LAB/k; sudo chmod 777 $LAB/k   # hygiene-ok: a folder of the test machine every account can read
+          PY=$(python -c "import os,sys; print(os.path.realpath(sys.executable))"); sudo cp .github/trial/* $LAB/t/; git archive HEAD | sudo tar x -C $LAB/tree; sudo rm -r $LAB/tree/.github; $PY $LAB/t/forms.py make $LAB/k
+          if [ "$RUNNER_OS" = Linux ]; then sudo useradd -m lab; sudo apt-get install -y -qq strace > /dev/null 2>&1; else sudo sysadminctl -addUser lab -password "$(openssl rand -hex 12)" 2>/dev/null; sudo createhomedir -c -u lab > /dev/null 2>&1; fi; sudo chown -R lab $LAB/tree
+          printf 'export PYTHONUTF8=1 LAB_CLOSED=/opt/lab/tree/.uv/uv LAB_ACCOUNT="$(cat %s/k/account)"; exec %s %s/t/labproxy.py 3129 /tmp/basic.log basic\n' $LAB $PY $LAB > /tmp/p.sh; sudo nohup bash /tmp/p.sh > /dev/null 2>&1 & sleep 4
+          if [ "$RUNNER_OS" = Linux ]; then for t in iptables ip6tables; do for p in udp tcp; do sudo $t -A OUTPUT -m owner --uid-owner lab -p $p --dport 53 -j REJECT; done; sudo $t -A OUTPUT -m owner --uid-owner lab ! -o lo -j REJECT; done
+          else printf 'block return out quick inet proto tcp from any to ! 127.0.0.0/8 user lab\nblock return out quick inet6 proto tcp from any to ! ::1 user lab\n' > /tmp/pf.conf; sudo pfctl -ef /tmp/pf.conf 2>/dev/null; fi
+          cat > /tmp/r.sh <<'X'
+          /usr/bin/env true "control $(cat /opt/lab/k/account)"   # hygiene-ok: the same folder
+          export HTTPS_PROXY="$(cat "/opt/lab/k/var-$1")"; export HTTP_PROXY="$HTTPS_PROXY"; cd /opt/lab/tree; bash setup.sh --yes; r=$?   # hygiene-ok: the same folder
+          [ $r = 0 ] || for i in 1 2 3 4 5 6 7 8 9; do echo; done | bash report-issue.sh; exit $r
+          X
+          TR=""; [ "$RUNNER_OS" = Linux ] && TR="strace -f -qq -s 100000 -v -e trace=execve -o /tmp/starts.txt"; H=$(eval echo ~lab)
+          (cd /; sudo -u lab env -i HOME=$H USER=lab TERM=dumb LC_ALL=C.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin $TR /bin/bash /tmp/r.sh $CASE > /tmp/setup.log 2>&1); echo "== $RUNNER_OS, $CASE: setup ended with $?"
+          echo "-- screen:"; $PY $LAB/t/forms.py find x /tmp/setup.log; echo "-- files of the folder and the home, logs and report:"; sudo PYTHONUTF8=1 $PY $LAB/t/forms.py find x $LAB/tree $H | tail -12
+          [ "$RUNNER_OS" = Linux ] && { echo "-- every program start (the control has to be found):"; sudo PYTHONUTF8=1 $PY $LAB/t/starts.py /tmp/starts.txt zzz zzzzzz /tmp/args.txt | head -1; sudo PYTHONUTF8=1 $PY $LAB/t/forms.py find x /tmp/args.txt; echo "starts with a piece: $(sudo grep -cE 'Qz7|kV[?%]' /tmp/args.txt), without my control: $(sudo grep -E 'Qz7|kV[?%]' /tmp/args.txt | grep -vc control)"; }
+          echo "-- report: $(sudo ls $LAB/tree/home/bug-reports 2>/dev/null | head -2)"; grep -E 'proxy|Could not|Done\.' /tmp/setup.log | head -6 | cut -c1-180; grep -B4 -A4 'Could not create the env' /tmp/setup.log; sudo cut -d' ' -f1-6 /tmp/basic.log | sort | uniq -c | sort -rn | head -4; [ "$RUNNER_OS" = macOS ] && sudo pfctl -d 2>/dev/null; exit 0
+  windows:
+    strategy:
+      fail-fast: false
+      matrix: {case: [encoded, asitis, wrong, nopython]}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env: {CASE: "${{ matrix.case }}", PYTHONUTF8: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - shell: bash
+        run: |
+          set +e; PY=$(python -c "import sys; print(sys.executable)"); T=$(cygpath -m "$PWD")/.github/trial; W=$(cygpath -m "$PWD/..")/labtree; mkdir -p "$W" logs k; git archive HEAD | tar x -C "$W"; rm -r "$W/.github"; LOG=$(cygpath -m "$PWD")/logs; K=$(cygpath -m "$PWD")/k; "$PY" $T/forms.py make $K
+          [ "$CASE" = nopython ] && export LAB_CLOSED="$W/.uv/uv.exe"; LAB_ACCOUNT="$(cat k/account)" "$PY" $T/labproxy.py 3129 $LOG/basic.log basic > /dev/null 2>&1 & sleep 4
+          powershell -Command "Get-Process | Where-Object { \$_.Path -and \$_.Path -match 'runner|agent|provjob|hosted' } | Select-Object -ExpandProperty Path -Unique | ForEach-Object { New-NetFirewallRule -DisplayName lab-runner -Direction Outbound -Program \$_ -Action Allow | Out-Null }; New-NetFirewallRule -DisplayName lab-proxy -Direction Outbound -Program '$PY' -Action Allow | Out-Null; New-NetFirewallRule -DisplayName lab-dns -Direction Outbound -Program (Join-Path \$env:SystemRoot 'System32\svchost.exe') -Action Allow | Out-Null; Get-NetFirewallRule -Direction Outbound -Action Allow -Enabled True | Where-Object DisplayName -notlike 'lab-*' | Disable-NetFirewallRule; Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block"
+          export MSYS_NO_PATHCONV=1; reg add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' /v ProcessCreationIncludeCmdLine_Enabled /t REG_DWORD /d 1 /f > /dev/null; auditpol /set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:enable > /dev/null; wevtutil sl Security /ms:1073741824; wevtutil cl Security
+          "$PY" -c "import sys" "control $(cat k/account)"; SINCE=$(date +%s); for i in $(seq 200); do echo; done > answers.txt; A=$(cygpath -w "$PWD/answers.txt")
+          export HTTPS_PROXY="$(cat "k/var-$CASE")"; export HTTP_PROXY="$HTTPS_PROXY"; cd "$W"; timeout 2100 cmd /c "setup.bat < $A" > "$LOG/setup.log" 2>&1; echo "== Windows, $CASE: setup ended with $?"; unset HTTPS_PROXY HTTP_PROXY; powershell -Command "Set-NetFirewallProfile -All -DefaultOutboundAction Allow"
+          echo "-- screen:"; "$PY" $T/forms.py find x "$LOG/setup.log"; echo "-- files of the folder, logs and report, and what is new in the profile:"; SINCE=$SINCE timeout 400 "$PY" $T/forms.py find x . "$USERPROFILE" | tail -12
+          echo "-- every program start (the control has to be found):"; powershell -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-WinEvent -FilterHashtable @{LogName='Security';Id=4688} -ErrorAction SilentlyContinue | ForEach-Object { \$_.Properties[8].Value }" > "$LOG/starts.txt"; "$PY" $T/starts.py "$LOG/starts.txt" zzz zzzzzz "$LOG/args.txt" | head -1; "$PY" $T/forms.py find x "$LOG/args.txt"; echo "starts with a piece: $(grep -cE 'Qz7|kV[?%]' "$LOG/args.txt"), without my control: $(grep -E 'Qz7|kV[?%]' "$LOG/args.txt" | grep -vc control)"
+          echo "-- report: $(ls home/bug-reports 2>/dev/null | head -2)"; tr -d '\r' < "$LOG/setup.log" | grep -E 'proxy|Could not|Done\.' | head -6 | cut -c1-180; grep -A4 'Could not create the env' "$LOG/setup.log"; cut -d' ' -f1-6 $LOG/basic.log | sort | uniq -c | sort -rn | head -4; exit 0
