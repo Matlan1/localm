@@ -1,6 +1,7 @@
 """The note after an edit for shell and PowerShell scripts, read by the real shells."""
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,13 @@ def test_powershell_gets_time_to_start(ctx, monkeypatch):
 
     monkeypatch.setattr(syntaxcheck.subprocess, "run", run)
     assert _note(ctx, "a.ps1", BROKEN_PS) is None and given == [60.0]
+
+
+@pytest.mark.parametrize("unit", ['"`', "\n", "\n ", "'", "<#", "using `"])
+def test_the_powershell_patterns_take_hostile_text_quickly(unit):
+    text = unit * 20_000 + "x"
+    began = time.process_time()
+    syntaxcheck._PS_COMMENT_RE.sub(lambda found: found[1] or " ", text)
+    syntaxcheck._PS_CONFIGURATION_RE.search(text)
+    syntaxcheck._PS_MODULES_RE.search(text)
+    assert time.process_time() - began < 1.0

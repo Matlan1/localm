@@ -394,9 +394,9 @@ _SHELL_ERROR_RE = re.compile(r"^.*?: (?:line )?(\d+): (?!`)(.+)$", re.M)
 # Text that is not given to PowerShell's parser, which looks the named modules up while it reads.
 _PS_MODULES_RE = re.compile(r"(?i)\busing(?![ \t]+namespace\b)[\s`]*(?:<#|module\b|assembly\b)|\bImport-DscResource\b")
 # A configuration statement, looked for outside block comments.
-_PS_CONFIGURATION_RE = re.compile(r"(?i)(?:^|[;{}\n])\s*configuration\s+[\w$'\"]")
+_PS_CONFIGURATION_RE = re.compile(r"(?i)(?:^|[;{}\n])[^\S\n]*+configuration\s+[\w$'\"]")
 # A quoted text, kept as group 1, or a comment; the first of them that begins takes what it holds.
-_PS_COMMENT_RE = re.compile(r"""(?s)('(?:[^']|'')*'|"(?:[^"`]|`.|"")*")|<#.*?#>|#[^\n]*""")
+_PS_COMMENT_RE = re.compile(r"""(?s)('(?:[^']++|'')*+'?|"(?:[^"`]++|`.|"")*+"?)|<#(?:[^#]++|#(?!>))*+(?:#>|$)|#[^\n]*+""")
 # Where Windows PowerShell 5.1 reports one of these, the script uses syntax that only PowerShell 7 has.
 _PS_SEVEN_TOKENS = ("??", "??=", "?", "&&", "||")
 # PowerShell takes long to start the first time.
