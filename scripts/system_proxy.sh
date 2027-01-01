@@ -10,7 +10,7 @@ mac_ways() {  # mac_ways [SCRIPT-FILE]  ->  "host proxy" per host; "script ADDRE
   # shellcheck disable=SC2086
   osascript -l JavaScript - "${1:-}" $SETUP_HOSTS 2>/dev/null <<'JS'
 ObjC.import('CFNetwork'); ObjC.import('Foundation')
-const plain = ref => ObjC.deepUnwrap(ObjC.castRefToObject(ref))
+const plain = object => ObjC.deepUnwrap(object)
 function named(entry) {
   const kinds = {kCFProxyTypeHTTP: 'http', kCFProxyTypeHTTPS: 'http', kCFProxyTypeSOCKS: 'socks5h'}
   const kind = kinds[entry.kCFProxyTypeKey]
@@ -21,13 +21,16 @@ function run(argv) {
   const settings = $.CFNetworkCopySystemProxySettings(), out = []
   for (const host of argv.slice(1)) {
     const url = $.NSURL.URLWithString('https://' + host + '/')
-    const listed = plain($.CFNetworkCopyProxiesForURL(url, settings))
-    const script = listed.find(e => e.kCFProxyTypeKey === 'kCFProxyTypeAutoConfigurationURL')
+    const entries = ObjC.castRefToObject($.CFNetworkCopyProxiesForURL(url, settings)), listed = plain(entries)
+    const at = listed.findIndex(e => e.kCFProxyTypeKey === 'kCFProxyTypeAutoConfigurationURL'), script = listed[at]
     if (script && !argv[0]) {
-      const at = script.kCFProxyAutoConfigurationURLKey
-      return 'script ' + (typeof at === 'string' ? at : at.absoluteString.js)
+      return 'script ' + entries.objectAtIndex(at).objectForKey('kCFProxyAutoConfigurationURLKey').absoluteString.js
     }
-    const found = script && !text.isNil() ? plain($.CFNetworkCopyProxiesForAutoConfigurationScript(text, url, null)) : listed.filter(e => e !== script)
+    let found = listed.filter(e => e !== script)
+    if (script && text && !text.isNil() && text.js.trim()) {
+      const answer = $.CFNetworkCopyProxiesForAutoConfigurationScript(text, url, null)
+      try { found = plain(ObjC.castRefToObject(answer)) || found } catch (e) {}
+    }
     out.push(host + ' ' + (found.length ? named(found[0]) : 'direct'))
   }
   return out.join('\n')
