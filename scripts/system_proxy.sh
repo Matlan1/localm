@@ -2,7 +2,8 @@
 # Sourced by setup.sh and setup-gui.sh. use_system_proxy exports the proxy that the
 # settings of macOS or of the Linux desktop name for the hosts setup downloads from, as
 # HTTPS_PROXY, HTTP_PROXY and, for hosts the settings reach directly, NO_PROXY. It does
-# nothing when a proxy variable is set already or every host is reached directly.
+# nothing when a proxy variable is set already, every host is reached directly, or the
+# system has given no answer after 15 seconds.
 SETUP_HOSTS="github.com release-assets.githubusercontent.com releases.astral.sh pypi.org files.pythonhosted.org api.github.com snapshot.debian.org download.pytorch.org repo.amd.com huggingface.co"
 
 mac_ways() {  # mac_ways [SCRIPT-FILE]  ->  "host proxy" per host; "script ADDRESS" when the settings name a script
@@ -48,9 +49,9 @@ mac_proxies() {
 linux_proxies() {
   # shellcheck disable=SC2086
   if command -v gjs >/dev/null 2>&1; then
-    timeout 15 gjs -c "const r = imports.gi.Gio.ProxyResolver.get_default(); for (const h of ARGV) { let w = 'direct'; try { w = r.lookup('https://' + h + '/', null)[0]; } catch (e) {} print(h + ' ' + w); }" $SETUP_HOSTS 2>/dev/null
+    gjs -c "const r = imports.gi.Gio.ProxyResolver.get_default(); for (const h of ARGV) { let w = 'direct'; try { w = r.lookup('https://' + h + '/', null)[0]; } catch (e) {} print(h + ' ' + w); }" $SETUP_HOSTS 2>/dev/null
   elif command -v python3 >/dev/null 2>&1; then
-    timeout 15 python3 - $SETUP_HOSTS 2>/dev/null <<'PY'
+    python3 - $SETUP_HOSTS 2>/dev/null <<'PY'
 import ctypes as c, sys
 lib = c.CDLL("libproxy.so.1")
 lib.px_proxy_factory_new.restype = c.c_void_p
@@ -64,10 +65,29 @@ PY
   fi
 }
 
+within_limit() {  # within_limit SECONDS COMMAND...  ->  its output, or nothing when it takes longer
+  local seconds="$1" out pid left
+  shift
+  out="$(mktemp "${TMPDIR:-/tmp}/localm-proxy.XXXXXX")" || return 0
+  "$@" > "$out" 2>/dev/null < /dev/null &
+  pid=$!
+  left=$((seconds * 5))
+  while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 0.2; left=$((left - 1)); done
+  if [ "$left" -gt 0 ]; then
+    wait "$pid" 2>/dev/null || true
+    cat "$out"
+  else
+    { pkill -P "$pid"; kill "$pid"; } 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -f "$out"
+}
+
 use_system_proxy() {
   [ -z "${HTTPS_PROXY:-}${https_proxy:-}${HTTP_PROXY:-}${http_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] || return 0
   local host way proxy="" direct="localhost,127.0.0.1,::1" found
-  if [ "$(uname -s)" = Darwin ]; then found="$(mac_proxies)"; else found="$(linux_proxies)"; fi || true
+  if [ "$(uname -s)" = Darwin ]; then found="$(within_limit 15 mac_proxies)"
+  else found="$(within_limit 15 linux_proxies)"; fi
   while read -r host way; do
     case "$way" in
       http://*|https://*|socks*://*)
