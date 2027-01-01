@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
@@ -450,7 +451,7 @@ def _script_file_note(language: str, path: Path, text: str, ctx: Optional[Langua
                 tool = "Windows PowerShell"
             if not exe:
                 return None
-            read = lambda content: _powershell_errors(exe, content)
+            read = partial(_powershell_errors, exe)
         else:
             if _EXTGLOB_RE.search(text):
                 return None
@@ -464,7 +465,7 @@ def _script_file_note(language: str, path: Path, text: str, ctx: Optional[Langua
             if not exe:
                 return None
             tool = f"{program} -n"
-            read = lambda content: _shell_errors(exe, content)
+            read = partial(_shell_errors, exe)
         errors = new_errors(read(text), text, before, read)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check of %s failed: %s", path.name, e)

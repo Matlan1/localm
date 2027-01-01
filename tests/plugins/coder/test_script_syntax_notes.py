@@ -51,10 +51,19 @@ def test_a_broken_bats_file_is_told_by_the_grammar(ctx):
     assert "tree-sitter bash" in _note(ctx, "a.bats", "@test 'a' {\n  if true; then\n}\n")
 
 
-def test_the_variables_that_make_a_shell_read_a_file_are_taken_out(ctx, monkeypatch, tmp_path):
-    (tmp_path / "start.sh").write_text("echo x > \"" + (tmp_path / "ran").as_posix() + "\"\n")
-    monkeypatch.setenv("BASH_ENV", (tmp_path / "start.sh").as_posix())
-    assert _note(ctx, "a.sh", "echo a\n") is None and not (tmp_path / "ran").exists()
+def test_the_shell_gets_no_variable_that_makes_it_read_or_change_something_first(ctx, monkeypatch):
+    for name in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
+        monkeypatch.setenv(name, "x")
+    real, given = syntaxcheck.subprocess.run, []
+
+    def run(argv, **options):
+        if "-n" in argv:
+            given.append({name.upper() for name in options["env"]})
+        return real(argv, **options)
+
+    monkeypatch.setattr(syntaxcheck.subprocess, "run", run)
+    assert _note(ctx, "a.sh", "echo a\n") is None
+    assert given and not given[0] & {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"}
 
 
 @pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
