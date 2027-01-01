@@ -9,7 +9,7 @@ _NAMES = ("Rakefile", "Gemfile", "Guardfile", "Capfile", "Vagrantfile", "Podfile
 RUBY = Language(
     name="ruby", tests_in="spec/ (*_spec.rb) or test/ (*_test.rb)", shown="Ruby", endings=(".rb", ".rake", ".gemspec"), aliases=("rb",),
     names=dict.fromkeys(_NAMES, ".rake"), started_by={"ruby": ".rb", "jruby": ".rb"},
-    not_in=left_out((".rake", ".gemspec"), "text", "reminded", "counted") | left_out((".rb", ".rake", ".gemspec"), "cut_off"),
+    not_in=left_out((".rake", ".gemspec"), "text", "reminded", "counted", "covered") | left_out((".rb", ".rake", ".gemspec"), "cut_off"),
     grammar="ruby",
     project_files=("Gemfile", "gems.rb"), project_endings=(".gemspec",), helping_files=(".ruby-version", "Rakefile"),
     part_with=dict.fromkeys(("Gemfile", "gems.rb", ".gemspec", "Rakefile"), ("test", "spec")),

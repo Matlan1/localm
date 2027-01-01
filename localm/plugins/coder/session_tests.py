@@ -30,10 +30,10 @@ from .testrunners import TEST_IDLE_TIMEOUT_S, tool_of_file
 from localm import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
-_CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("reminded")}
+_CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("covered")}
 # The endings with which a command or its output can name a test file, also of a language whose code is not looked up.
 _NAMED_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files
-                   for ending in lang.used_in("reminded") or lang.endings}
+                   for ending in lang.used_in("covered") or lang.endings}
 _SUFFIX = "(?:" + "|".join(ending[1:] for ending in _NAMED_SUFFIXES) + ")"
 _FILE_NAME = re.compile(rf"(?<![\w/.\\-])((?:[A-Za-z]:)?[/\\]?(?:[\w.-]+[/\\])*[\w.-]+\.{_SUFFIX})\b")
 # A line of a runner's output that reports a failure or shows where one happened.
@@ -137,9 +137,21 @@ class TestRun:
     all_tests: bool = False
 
     def leaves_out_below(self, path: Path) -> bool:
-        """Whether *path* is a test file that this run, one of bats without ``-r``, does not start from a folder above it."""
-        return self.runner == "bats" and path.suffix.lower() == ".bats" and not any(
-            _BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
+        """Whether *path* is a test file of bats or Pester that this run does not start from a folder above it: a run of bats
+        typed without ``-r`` takes none of a subfolder, and one of LocaLM's none of a dependency folder or a repository inside
+        the project."""
+        kind = {"bats": r"\.bats$", "pester": r"(?i)\.tests\.ps1$"}.get(self.runner)
+        if not kind or not re.search(kind, path.name):
+            return False
+        if self.tool not in ("run_tests", ""):
+            return self.runner == "bats" and not any(_BATS_RECURSES.fullmatch(word.strip("\"'")) for word in str(self.args.get("command") or "").split())
+        from .script_tests import vendored
+        root = self.base.resolve()
+        if root not in path.parents:
+            return False
+        folders = path.relative_to(root).parts[:-1]
+        return any(part in _SKIPPED_DIRS for part in folders) or vendored(root, path.relative_to(root).as_posix()) or any(
+            languages.holds_packages(root.joinpath(*folders[:at + 1])) for at in range(len(folders)))
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
@@ -509,6 +521,7 @@ class SessionTests:
         self.made: set[str] = set()              # files with a failed test that no look saw when the task began and one did since
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
+        self._without_test: set[str] = set()      # changed code files no test was found for, also those not named
         self.cut_tests: dict[str, tuple[int, int]] = {}     # how many of how many tests were taken for a file with more than the most
         self.unproven: list[str] = []      # what the green runs are not known to cover
         self.unnamed = False               # whether some of it is covered only by runs that name no passed test
@@ -896,7 +909,7 @@ class SessionTests:
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
-            if not any(map(self.is_code, self.changed())):
+            if not any(self.is_code(p) or Path(p).suffix in _CODE_SUFFIXES for p in self.changed()):
                 self.failed_before |= new.names or new.failing
             named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
             self._failed(began, named, new.single)
@@ -1181,11 +1194,23 @@ class SessionTests:
         from .own_run import named_for
         return run.unnamed or bool(run.tool and re.match(r"ctest|meson", run.runner)) and not named_for(self.cwd, rel, run.passed)
 
+    def needs_run(self) -> bool:
+        """Whether a file changed that tests are run for: code, a test file of a script, or a script that has tests."""
+        changed = self.changed()
+        if any(map(self.is_code, changed)):
+            return True
+        scripts = [p for p in changed if Path(p).suffix in _CODE_SUFFIXES]
+        return any(test_file_kind(p) for p in scripts) or bool(scripts and covering_tests(self.cwd, scripts, self._own_tests)[0])
+
     def _needed(self, changed: list[str]) -> list[str]:
         """The test files among *changed* and the ones that cover the code files in
         it (``covering_tests``); the code files without one become ``uncovered``."""
+        from .agent.constants import _CODE_EXTS
         self.cut_tests = {}
-        covering, self.uncovered = covering_tests(self.cwd, changed, self._own_tests, self._changed_names, self.cut_tests)
+        covering, without_test = covering_tests(self.cwd, changed, self._own_tests, self._changed_names, self.cut_tests)
+        self._without_test = set(without_test)
+        # A script without a test is not named: the model is not asked to write one.
+        self.uncovered = [rel for rel in without_test if Path(rel).suffix in _CODE_EXTS]
         return sorted(f for f in {*covering, *(f for f in changed if test_file_kind(f, self.cwd))}
                       if (self.cwd / f).is_file())
 
@@ -1219,7 +1244,7 @@ class SessionTests:
             return False
         changed = [p for p in self.changed() if self._counts(p)]
         needed = self._needed(changed)
-        tested = {p for p in changed if test_file_kind(p)} | set(_code_files(changed)) - set(self.uncovered)
+        tested = {p for p in changed if test_file_kind(p)} | set(_code_files(changed)) - self._without_test
         rest = [p for p in changed if p not in tested]
         self.unproven = [f for f in needed if not self._green(f)] + [p for p in rest if not self._in_full(p)]
         self.unnamed = not all([self._green(f, True) for f in needed] + [self._in_full(p, True) for p in rest]) if (
@@ -1429,6 +1454,9 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
     the use is a path in its folder, in Rust those in ``tests/`` cover the main file of the crate."""
     path = Path(rel)
     stem = re.escape(path.parent.name if path.name == "mod.rs" else path.stem)
+    if kind in ("shell", "powershell"):       # a test file named for the script, or one that names it with its ending
+        return (re.compile(rf"(?:^|/){stem}(?:[_.-]?tests?)?\.(?:bats|tests\.ps1)$", re.IGNORECASE),
+                re.compile(rf"(?<![\w.-]){re.escape(path.name)}(?![\w-])", re.IGNORECASE))
     if kind == "go":
         folder = re.escape(rel[:rel.rfind("/") + 1])
         return re.compile(rf"^{folder}{stem}_test\.go$"), re.compile(rf"^{folder}[^/]+$")
@@ -1446,6 +1474,7 @@ def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[
     the test files looked at for a file, all below *cwd* when None. With more than ``_MAX_COVERING_PER_FILE`` for a file first
     come those with just its name, then those named for it that use it, then those that name the most of what changed in it (*names_of*), then the others that use it. *cut*
     takes in how many of how many are among *tests* for such a file."""
+    from .script_tests import vendored
     code = _code_files(written)
     if not code:
         return [], []
@@ -1472,7 +1501,8 @@ def covering_tests(cwd: Path, written: list[str], tests_for: Optional[Callable[[
 
         def uses(test: str, kind=kind, word=word, imports=imports) -> bool:
             return bool(imports.search(test) if kind == "go" else word in text_of(test) and imports.search(text_of(test)))
-        same_kind = [t for t in (every if tests_for is None else tests_for(rel)) if test_file_kind(t) == kind]
+        same_kind = [t for t in (every if tests_for is None else tests_for(rel)) if test_file_kind(t) == kind
+                     and not (kind in ("shell", "powershell") and vendored(cwd, t))]
         named = [t for t in same_kind if name.search(t)]
         mine = named + [t for t in same_kind if t not in named and uses(t)]
         if len(mine) > _MAX_COVERING_PER_FILE:

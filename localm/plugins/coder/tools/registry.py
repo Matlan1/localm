@@ -680,11 +680,11 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         description=(
             "Run the project's tests. After you changed code in a project with many test files it runs those of the changed files, "
             "and its first line names them; tests='all' runs every test. Auto-detects pytest, unittest, cargo test, go test, npm/yarn/pnpm/bun/deno test, "
-            "Maven, Gradle, dotnet test, Pest, PHPUnit, RSpec, minitest, CMake/ctest, meson or make test from project files. "
+            "Maven, Gradle, dotnet test, Pest, PHPUnit, RSpec, minitest, bats, Pester, CMake/ctest, meson or make test from project files. "
             "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, ctest, meson, make", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, pest, phpunit, composer, rspec, minitest, bats, pester, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
             "tests":      {"type": "string", "description": "'all' for every test of the project or path, 'failed' to run only the tests that failed, or the names of tests as a run prints them, one name per line. Works for every runner but make and composer", "required": False},

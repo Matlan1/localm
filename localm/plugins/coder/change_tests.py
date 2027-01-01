@@ -23,7 +23,7 @@ _NAMED = 5      # how many test files a line names
 # Files that hold nothing but what every test may depend on.
 _FOR_EVERY_TEST = re.compile(
     r"(?:^|/)(?:conftest\.py|\.?pytest\.ini|(?:jest|vitest|playwright|karma)\.(?:config|workspace|setup)\.[\w.]+|\.mocharc\.\w+|\.rspec"
-    r"|phpunit(?:\.dist)?\.xml(?:\.dist)?|(?:spec|rails|test)_helper\.rb)$")
+    r"|phpunit(?:\.dist)?\.xml(?:\.dist)?|(?:spec|rails|test)_helper\.rb|test_helper\.(?:bash|sh)|setup_suite\.bash)$")
 # Files that hold test settings among others, with the pattern of that part.
 _TEST_PART = {
     "pyproject.toml": re.compile(r"^\[tool\.pytest\b[^\n]*\n(?:(?!\[)[^\n]*\n?)*", re.M),
@@ -100,7 +100,7 @@ def of_the_change(tests, folder: str = ".", runner: str = "auto") -> Optional[Ch
     files, a file every test may depend on changed, or the tool cannot run single files."""
     from .session_tests import test_file_kind
     changed = tests.changed()
-    if not any(tests.is_code(rel) for rel in changed):
+    if not tests.needs_run():
         return None
     root = (tests.cwd / folder).resolve()
 

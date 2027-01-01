@@ -14,7 +14,7 @@ from typing import Callable, Mapping, Optional
 #   syntax    checked with the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
 #   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
-USES = ("counted", "file", "text", "syntax", "cut_off", "reminded")
+USES = ("counted", "file", "text", "syntax", "cut_off", "reminded", "covered")
 
 
 def left_out(endings: tuple[str, ...], *uses: str) -> dict[str, tuple[str, ...]]:

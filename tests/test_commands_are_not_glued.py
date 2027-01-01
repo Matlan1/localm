@@ -58,6 +58,9 @@ MARKS = {
         (1, "Every argument is quoted by _quote_arg_for_cmd, which refuses one it cannot quote."),
     "localm/media/comfy_client.py _launch_and_wait":
         (1, "The line is the launch command the owner typed, handed to cmd as localm.cmdline gives it."),
+    "localm/plugins/coder/script_tests.py pester_plan":
+        (1, "The PowerShell text is fixed; every file and value after it is in single quotes with each kind of single "
+            "quote doubled (_quoted), and the only other words are option names from a fixed list."),
     "localm/plugins/coder/mcp_launch.py batch_command_line":
         (1, "Every argument is quoted by _quoted, and % in the script's path is escaped."),
     "localm/plugins/coder/tools/base.py platform_shell":
