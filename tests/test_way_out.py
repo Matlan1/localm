@@ -10,7 +10,7 @@ import urllib.error
 import pytest
 
 from localm import netpolicy
-from localm.wayout import hub, proof, routes, system, tunnel
+from localm.wayout import certificates, hub, proof, routes, system, tunnel
 from localm.wayout.routes import DIRECT, Way, WayUnknown
 from tests._proxy_lab import Authority, Net
 
@@ -212,10 +212,12 @@ def net(authorities, monkeypatch):
     """A computer that can look nothing up and trusts two authorities: "Public CA", which is
     on the public list, and "Firma CA", which is not."""
     net = Net()
-    context = ssl.create_default_context()
-    context.load_verify_locations(cadata=authorities["Public CA"].pem + authorities["Firma CA"].pem)
-    monkeypatch.setattr(proof, "tls_context", lambda: context)
-    der = authorities["Public CA"].cert.public_bytes(__import__("cryptography").hazmat.primitives.serialization.Encoding.DER)
+
+    def trusting(context):
+        context.load_verify_locations(cadata=authorities["Public CA"].pem + authorities["Firma CA"].pem)
+        return context
+    monkeypatch.setattr(certificates, "add_trusted_here", trusting)
+    der = ssl.PEM_cert_to_DER_cert(authorities["Public CA"].pem)
     monkeypatch.setattr(proof, "_public_authorities", lambda: frozenset({hashlib.sha256(der).digest()}))
     monkeypatch.setattr(netpolicy, "_config", dict)
     monkeypatch.setenv("LOCALM_NET_MODE", "allow")
@@ -289,9 +291,17 @@ def test_a_proxy_that_speaks_tls_itself(net, authorities, monkeypatch):
 
 def test_a_dead_proxy_is_named_and_not_gone_around(net, monkeypatch):
     net.looked_up["site.example"] = "93.184.216.34"
+    dialled = []
+    import socket
+
+    def dial(at, *_a, **_k):
+        dialled.append(at)
+        raise ConnectionRefusedError("closed")
+    monkeypatch.setattr(socket, "create_connection", dial)
     _through(monkeypatch, "127.0.0.1:9")
     with pytest.raises(netpolicy.NotReached, match="The proxy 127.0.0.1:9 .* does not answer"):
         _read("https://site.example/")
+    assert dialled == [("127.0.0.1", 9)]
 
 
 @pytest.mark.parametrize("answer, kind", [
@@ -494,13 +504,6 @@ def test_without_a_proxy_the_connection_is_the_pinned_one(monkeypatch):
 def test_own_downloads_go_through_the_proxy(net, authorities, monkeypatch):
     from localm import http_ssl
     net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
-    real = ssl.create_default_context
-
-    def trusting(*a, **k):
-        context = real(*a, **k)
-        context.load_verify_locations(cadata=authorities["Public CA"].pem)
-        return context
-    monkeypatch.setattr(http_ssl.ssl, "create_default_context", trusting)
     _through(monkeypatch, net.proxy())
     with http_ssl.verified_urlopen("https://site.example/", timeout=5) as answer:
         assert answer.read() == b"hello"
