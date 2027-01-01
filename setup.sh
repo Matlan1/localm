@@ -115,11 +115,17 @@ file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when 
   fi
 }
 fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds the checksum-verified installer
-  local dest="$1" got
-  if ! curl -fsSL -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh" 2>"$dest.err"; then
+  local dest="$1" got answer
+  if ! answer="$(curl -fsSL -w '%{http_connect}' -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh" 2>"$dest.err")"; then
     UV_FETCH_ERROR="$(cat "$dest.err" 2>/dev/null || true)"
     printf '%s\n' "$UV_FETCH_ERROR" >&2
     say "  [!] Could not download the uv ${UV_INSTALLER_VERSION} installer."
+    if [ "$answer" = 407 ]; then
+      case "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" in
+        *@*) say "      The proxy did not accept the name and password in the proxy variable." ;;
+        *) say "      The proxy asks for a name and password." ;;
+      esac
+    fi
     return 1
   fi
   got="$(file_sha256 "$dest")"

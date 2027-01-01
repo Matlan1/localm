@@ -170,7 +170,13 @@ set "UVRC=%errorlevel%"
 set "UV_INSTALL_DIR="
 set "UV_UNMANAGED_INSTALL="
 rd "%STMP%" >nul 2>nul
+rem  407: the proxy wants a sign-in. The variable is looked at by its name, so its
+rem  value stands on no command line.
+set "PROXYSAYS="
+if "%UVRC%"=="61" findstr /c:"(407)" ".localm-setup-tmp\uv-download-error.txt" >nul 2>nul && set "PROXYSAYS=The proxy asks for a name and password."
+if defined PROXYSAYS (set HTTPS_PROXY & set ALL_PROXY) 2>nul | findstr "@" >nul && set "PROXYSAYS=The proxy did not accept the name and password in the proxy variable."
 if "%UVRC%"=="61" echo   [!] Could not download the uv %UV_INSTALLER_VERSION% installer.
+if defined PROXYSAYS echo       %PROXYSAYS%
 if "%UVRC%"=="62" echo   [!] The downloaded uv installer did not match its expected checksum, or could not be read to check it, and was not run.
 if "%UVRC%"=="63" echo   [!] Could not create a temporary folder in %STMP% for the uv installer.
 if "%UVRC%"=="61" goto uv_refused
@@ -217,6 +223,7 @@ if "%UVRC%"=="63" set "LOCALM_MSG1=[!] Could not create a temporary folder in %C
 set "LOCALM_MSG2=uv was not installed, so the graphical setup cannot start."
 set "LOCALM_MSG3=Install uv yourself (winget install astral-sh.uv), then run this again. setup.bat is the console installer."
 if "%UVRC%"=="61" set "LOCALM_MSG3=Check that this computer can reach github.com (a proxy or firewall may block it), or install uv yourself (winget install astral-sh.uv), then run this again. setup.bat is the console installer."
+if defined PROXYSAYS set "LOCALM_MSG3=%PROXYSAYS%"
 call :notify Error
 exit /b 1
 
