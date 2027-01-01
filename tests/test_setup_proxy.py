@@ -154,8 +154,9 @@ FIXED = "(New-Object Net.WebProxy('http://p:8080', $true, @('pypi\\.org')))"
 
 @WINDOWS
 def test_windows_names_its_proxy_and_the_hosts_left_out(tmp_path):
+    ours = "localhost,127.0.0.1,::1,pypi.org"
     assert _powershell(tmp_path, FIXED) == ["HTTPS_PROXY=http://p:8080", "HTTP_PROXY=http://p:8080",
-                                            "NO_PROXY=localhost,127.0.0.1,::1,pypi.org"]
+                                            f"LOCALM_SETUP_DIRECT={ours}", f"NO_PROXY={ours}"]
 
 
 @WINDOWS
