@@ -1,0 +1,113 @@
+{
+ "tests": [
+  "tests/test_setup_proxy.py",
+  "tests/test_setup_step_retry.py",
+  "tests/test_uv_certificates.py"
+ ],
+ "proofs": [
+  {
+   "name": "sh: a value cut short or misread by curl",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.sh",
+     "old": "    case \"$text\" in *\"syntax in '...'\"*) ;; *)",
+     "new": "    case \"$text\" in *) ;; *)"
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_value_of_a_variable_is_taken_out_of_an_error"
+   ]
+  },
+  {
+   "name": "sh: a helper that ignores the end",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.sh",
+     "old": "kill -KILL \"$1\"",
+     "new": "kill \"$1\""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_a_helper_that_ignores_the_end_is_ended_and_a_stop_leaves_nothing_behind"
+   ]
+  },
+  {
+   "name": "sh: a stop cleans up",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.sh",
+     "old": "  trap 'end_tree \"$pid\"; rm -rf \"$LIMIT_DIR\"; exit 130' INT TERM HUP\n",
+     "new": ""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_a_helper_that_ignores_the_end_is_ended_and_a_stop_leaves_nothing_behind"
+   ]
+  },
+  {
+   "name": "sh: lower-case exceptions",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.sh",
+     "old": "  NO_PROXY=\"${NO_PROXY:-${no_proxy:-}}\"\n",
+     "new": ""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_the_exceptions_of_the_person_come_first"
+   ]
+  },
+  {
+   "name": "sh: special signs in the account",
+   "edits": [
+    {
+     "file": "scripts/system_proxy.sh",
+     "old": "~%!\\$&'()*+,;=:@-",
+     "new": "%:@-"
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_what_is_shown_of_a_proxy"
+   ]
+  },
+  {
+   "name": "setup.sh: the value stays out of the log",
+   "edits": [
+    {
+     "file": "setup.sh",
+     "old": "without_proxy_values < \"$dest.err\"",
+     "new": "cat \"$dest.err\""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_a_proxy_that_wants_a_sign_in_is_named"
+   ]
+  },
+  {
+   "name": "setup-gui.sh: the value stays out of the log",
+   "edits": [
+    {
+     "file": "setup-gui.sh",
+     "old": "without_proxy_values < \"$dest.err\"",
+     "new": "cat \"$dest.err\""
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_a_proxy_that_wants_a_sign_in_is_named"
+   ]
+  },
+  {
+   "name": "setup.sh: Python not downloaded",
+   "edits": [
+    {
+     "file": "setup.sh",
+     "old": "      *\"error sending request\"*|*\"dns error\"*|*\"client error (Connect)\"*)",
+     "new": "      *\"nothing of this\"*)"
+    }
+   ],
+   "tests": [
+    "tests/test_setup_proxy.py::test_a_python_that_could_not_be_downloaded_is_named"
+   ]
+  }
+ ]
+}
