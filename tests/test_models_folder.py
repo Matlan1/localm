@@ -5,6 +5,7 @@ each surface."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import localm.install_manifest as im
 import localm.model_manager as mm
 from localm import models_folder as mf
 from localm.model_manager import placing, registry as reg_mod
+from tests.test_url_pull_resume import _RangeServer
 
 
 def gguf(path: Path) -> Path:
@@ -1025,3 +1027,228 @@ def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(
     assert (models / "Theirs-Q4.gguf").exists() and not (models / "localm").exists()
     for gone in ("config.json", mf.FILE, mf.FILE + ".bak", "tmp", "locks"):
         assert not (home / gone).exists(), gone
+
+
+# ---------------------------------------------------------------- a link of an older install, pointed elsewhere
+
+@pytest.fixture
+def linked_at_first(tmp_path, use):
+    """An install of before the record whose models folder was a link, with one model in it."""
+    home = _files(tmp_path / "home", "registry.json")
+    gguf(tmp_path / "ext" / "Old-Q4.gguf")
+    link(home / "models", tmp_path / "ext")
+    use(home)
+    scan()
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+    return home
+
+
+def _point(home: Path, target: Path) -> None:
+    unlink(home / "models")
+    link(home / "models", target)
+
+
+def test_a_link_pointed_elsewhere_deletes_nothing_unasked(linked_at_first, tmp_path, use):
+    theirs = gguf(tmp_path / "lms" / "Old-Q4.gguf")
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (False, True)}
+    mm.remove_models(["Old-Q4"])
+    assert theirs.exists() and (tmp_path / "ext" / "Old-Q4.gguf").exists()
+
+
+def test_a_link_pointed_back_is_localms_again(linked_at_first, tmp_path, use):
+    gguf(tmp_path / "lms" / "Old-Q4.gguf")
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    _point(linked_at_first, tmp_path / "ext")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+def test_what_localm_puts_there_after_the_repoint_is_its_own(linked_at_first, tmp_path, use):
+    (tmp_path / "lms").mkdir()
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "New-Q4.gguf")), store="copy")
+    assert deletes("New-Q4") == {"New-Q4": (True, False)}
+
+
+def test_a_record_without_the_place_gets_it_and_changes_nothing(linked_at_first, use):
+    file = linked_at_first / mf.FILE
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    assert kept.pop("target")
+    for name in (file, file.with_name(mf.FILE + ".bak")):
+        name.write_text(json.dumps(kept), encoding="utf-8")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+    assert json.loads(file.read_text(encoding="utf-8"))["target"]
+
+
+def test_a_place_that_is_away_for_a_while_changes_nothing(linked_at_first, tmp_path, use):
+    before = json.loads((linked_at_first / mf.FILE).read_text(encoding="utf-8"))
+    os.rename(tmp_path / "ext", tmp_path / "away")
+    use(linked_at_first)
+    assert json.loads((linked_at_first / mf.FILE).read_text(encoding="utf-8")) == before
+    os.rename(tmp_path / "away", tmp_path / "ext")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+def test_no_place_is_written_down_while_the_link_leads_nowhere(linked_at_first, tmp_path, use):
+    file = linked_at_first / mf.FILE
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    del kept["target"]
+    for name in (file, file.with_name(mf.FILE + ".bak")):
+        name.write_text(json.dumps(kept), encoding="utf-8")
+    os.rename(tmp_path / "ext", tmp_path / "away")
+    use(linked_at_first)
+    assert "target" not in json.loads(file.read_text(encoding="utf-8"))
+    os.rename(tmp_path / "away", tmp_path / "ext")
+    use(linked_at_first)
+    assert json.loads(file.read_text(encoding="utf-8"))["target"]
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+# ---------------------------------------------------------------- unfinished downloads of others
+
+def _part(folder: Path, name: str, record: bool) -> Path:
+    """An unfinished download *name*.part in *folder*, with localm's record beside it or not."""
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / (name + ".part")
+    part.write_bytes(b"x" * 100)
+    if record:
+        part.with_name(part.name + ".json").write_text('{"url": "u"}', encoding="utf-8")
+    return part
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_download_replaces_only_its_own_unfinished_file(moved, ours):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", ours)
+    if ours:
+        pull._start_part(part, {"url": "v"}).close()
+        assert part.read_bytes() == b""
+    else:
+        with pytest.raises(FileExistsError, match="is not LocaLM's unfinished download"):
+            pull._start_part(part, {"url": "v"})
+        assert part.read_bytes() == b"x" * 100
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_discarding_a_url_download_spares_another_programs_unfinished_file(moved, ours):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", ours)
+    assert pull.discard_partial_download("https://example.invalid/tiny.gguf") == (100 if ours else 0)
+    assert part.exists() is not ours
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_another_programs_temp_files_are_neither_deleted_nor_taken_over(moved, ours):
+    from huggingface_hub._local_folder import _short_hash, get_local_download_paths
+    from localm.model_manager import pull
+    paths = get_local_download_paths(moved / "models", "tiny.gguf")
+    folder = paths.metadata_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    temp = folder / (_short_hash(paths.metadata_path.name) + ".abc.incomplete")
+    temp.write_bytes(b"x" * 100)
+    if ours:
+        pull._write_partial_owner(temp)
+    stage = moved / "models" / pull._REPO_FOLDER_STAGING
+    pull._take_over_partials(moved / "models", stage, "tiny.gguf")
+    if not ours:
+        assert temp.exists()
+    assert pull.discard_partial_download("o/r:tiny.gguf") == (100 if ours else 0)
+    assert temp.exists() is not ours
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_deleting_an_unfinished_download_spares_another_programs_part(moved, ours):
+    from localm.model_manager import pending_pulls
+    part = _part(moved / "models", "tiny.gguf", ours)
+    pending_pulls._delete_partials({"request": {}, "files": [], "snapshot": None,
+                                    "parts": [{"path": str(part), "lock": "tiny.gguf"}]})
+    assert part.exists() is not ours
+
+
+def test_in_localms_own_folder_an_unfinished_file_without_a_record_still_goes(tmp_path, use):
+    from localm.model_manager import pull
+    own = use(tmp_path / "home")
+    part = _part(own, "tiny.gguf", record=False)
+    pull._start_part(part, {"url": "v"}).close()
+    assert part.read_bytes() == b""
+
+
+def test_another_programs_temp_file_is_not_offered_for_deletion(moved):
+    from huggingface_hub._local_folder import _short_hash
+    from localm.model_manager import pending_pulls, pull
+    folder = moved / "models" / "repo" / ".cache" / "huggingface" / "download"
+    folder.mkdir(parents=True)
+    temp = folder / (_short_hash("tiny.gguf.metadata") + ".abc.incomplete")
+    temp.write_bytes(b"x" * 100)
+    (folder / "tiny.gguf.lock").write_bytes(b"")
+    assert [o for o in pending_pulls._scan_orphans() if o["path"].name == temp.name] == []
+    pull._write_partial_owner(temp)
+    pull._partial_owner_path(temp).write_text('{"pid": 999999999}', encoding="utf-8")
+    assert [o["path"].name for o in pending_pulls._scan_orphans()] == [temp.name]
+
+
+def _serve(monkeypatch, body: bytes) -> None:
+    """Every request of a URL pull is answered with *body*, with no name lookup."""
+    monkeypatch.setattr("socket.getaddrinfo",
+                        lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    monkeypatch.setattr("localm.netpolicy.pinned_request", _RangeServer(body))
+
+
+def test_a_refused_url_download_is_not_kept_as_an_interrupted_one(moved, monkeypatch):
+    from localm.model_manager import pending_pulls
+    part = _part(moved / "models", "tiny.gguf", record=False)
+    noted = []
+    monkeypatch.setattr(pending_pulls, "note_part", lambda *a, **kw: noted.append(a))
+    _serve(monkeypatch, b"0123456789")
+    assert mm._pull_url("http://example.com/tiny.gguf", "tiny") is False
+    assert part.read_bytes() == b"x" * 100 and noted == []
+
+
+def test_the_record_of_an_unfinished_file_stays_when_the_finished_one_is_there(moved):
+    part = _part(moved / "models", "tiny.gguf", record=True)
+    dest = gguf(moved / "models" / "tiny.gguf")
+    sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+    assert mm._pull_url("http://example.com/tiny.gguf", "tiny", expected_sha256=sha)
+    assert part.with_name(part.name + ".json").exists()
+
+
+def test_localms_unfinished_file_that_cannot_be_removed_keeps_a_record(moved, monkeypatch):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", record=True)
+    real = Path.unlink
+
+    def held(path, *a, **kw):
+        if path == part:
+            raise PermissionError(13, "in use", str(path))
+        return real(path, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", held)
+        with pytest.raises(PermissionError):
+            pull._start_part(part, {"url": "v"})
+        pull._discard_part(part)
+    assert not pull._anothers_partial(part, pull._part_record_path(part))
+    pull._start_part(part, {"url": "v"}).close()
+
+
+def test_a_file_without_a_record_that_cannot_be_removed_gets_none(moved, monkeypatch):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", record=False)
+    part.write_bytes(b"")
+    real = Path.unlink
+
+    def held(path, *a, **kw):
+        if path == part:
+            raise PermissionError(13, "in use", str(path))
+        return real(path, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", held)
+        with pytest.raises(PermissionError):
+            pull._start_part(part, {"url": "v"})
+        pull._discard_part(part)
+    assert not part.with_name(part.name + ".json").exists()

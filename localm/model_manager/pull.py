@@ -206,6 +206,24 @@ def _partial_candidates(incomplete_path: Path) -> "list[Path]":
     return out
 
 
+def _anothers_partial(partial: Path, record: Path) -> bool:
+    """Whether the unfinished download *partial* may be another program's, so it is neither
+    deleted nor taken over: one with content and no *record* of localm's beside it, in a models
+    folder where only the notes tell localm's files (``models_folder.became_link``). Never one
+    outside the models folder or in localm's staging folder there."""
+    models = _mm.MODELS_DIR
+    if (_partial_size(partial) <= 0 or record.exists()
+            or models_folder.below(partial.parent, models) is None
+            or models_folder.below(partial.parent, models / _REPO_FOLDER_STAGING) is not None):
+        return False
+    return models_folder.became_link(models_folder.data_folder(models))
+
+
+def _anothers_partial_text(part_file: Path) -> str:
+    return (f"{part_file} is there already and is not LocaLM's unfinished download, so it "
+            "stays and this download does not start.")
+
+
 def _partial_size(p: Path) -> int:
     """Size of *p* in bytes, or -1 when it cannot be read."""
     try:
@@ -2648,6 +2666,7 @@ def _take_over_partials(old_base: Path, new_base: Path, rel: str) -> None:
         with _hold_download_lock(get_local_download_paths(old_base, rel).lock_path):
             for f in found:
                 if (not _partial_owner_is_gone(f, lock_held=True)
+                        or _anothers_partial(f, _partial_owner_path(f))
                         or os.path.lexists(target / f.name)):
                     continue
                 placing.put_new(f, target / f.name)
@@ -3781,6 +3800,8 @@ def _unlink_temp_files(files: "list[Path]") -> int:
     freed."""
     freed = 0
     for f in files:
+        if _anothers_partial(f, _partial_owner_path(f)):
+            continue
         size = _partial_size(f)
         try:
             f.unlink()
@@ -3830,6 +3851,8 @@ def discard_partial_download(spec: str, name: Optional[str] = None) -> int:
             return 0
         part_file = _mm.MODELS_DIR / (filename + ".part")
         with _part_lock(filename):
+            if _anothers_partial(part_file, _part_record_path(part_file)):
+                return 0
             freed = max(0, _partial_size(part_file))
             _discard_part(part_file)
         return freed
@@ -5143,6 +5166,10 @@ def _pull_url_locked(
     already_have = (part_file.stat().st_size
                     if _part_is_resumable(part_file, identity) else 0)
 
+    if not already_have and _anothers_partial(part_file, _part_record_path(part_file)):
+        console.print(f"[red]Download failed:[/red] {escape(_anothers_partial_text(part_file))}")
+        return False
+
     remaining = max(0, total - already_have)
     if not _mm._check_disk_space(_mm.MODELS_DIR, remaining):
         return False
@@ -5350,7 +5377,7 @@ def _register_present_url_file(url: str, name: str, dest: Path,
         name, dest, url, digest=digest, model_type=reg_type, type_user_set=type_user_set,
         architecture=meta.get("architecture"), expert_count=meta.get("expert_count"),
         refresh=bool(recorded) and _entry_has_no_source(name, dest))
-    if registered:
+    if registered and not os.path.lexists(part_file):
         _unlink_quiet(_part_record_path(part_file))
     return _kept_user_type(registered, type_user_set)
 
@@ -5509,10 +5536,24 @@ def _part_is_resumable(part_file: Path, identity: dict) -> bool:
     return rec == identity
 
 
+def _mark_own_partial(part_file: Path) -> None:
+    """Leave a record beside *part_file*, a file that could not be removed and had localm's
+    record: one that matches no download, so the file is not resumed and still counts as
+    localm's."""
+    try:
+        _part_record_path(part_file).write_text("{}", encoding="utf-8")
+    except OSError as e:
+        logger.debug("could not record that %s is localm's: %s", part_file, e)
+
+
 def _discard_part(part_file: Path) -> None:
-    """Remove the record beside *part_file*, then *part_file* itself."""
+    """Remove the record beside *part_file*, then *part_file* itself. A file that stays and had
+    one keeps one (:func:`_mark_own_partial`)."""
+    recorded = _part_record_path(part_file).exists()
     _unlink_quiet(_part_record_path(part_file))
     _unlink_quiet(part_file)
+    if recorded and os.path.lexists(part_file):
+        _mark_own_partial(part_file)
 
 
 def _start_part(part_file: Path, identity: dict):
@@ -5523,12 +5564,21 @@ def _start_part(part_file: Path, identity: dict):
     is written after it (see
     test_a_restart_that_cannot_truncate_leaves_no_record_beside_the_old_bytes).
     Raises OSError when the earlier record or file cannot be removed or the new one
-    cannot be created. A new record that cannot be written is logged and left absent,
+    cannot be created, and FileExistsError for a file that may be another program's
+    (:func:`_anothers_partial`), which stays. A new record that cannot be written is logged and left absent,
     which makes the partial unresumable. Returns the open file.
     """
     rec = _part_record_path(part_file)
+    if _anothers_partial(part_file, rec):
+        raise FileExistsError(_anothers_partial_text(part_file))
+    recorded = rec.exists()
     rec.unlink(missing_ok=True)
-    part_file.unlink(missing_ok=True)
+    try:
+        part_file.unlink(missing_ok=True)
+    except OSError:
+        if recorded:
+            _mark_own_partial(part_file)
+        raise
     f = open(part_file, "xb")
     try:
         rec.write_text(json.dumps(identity), encoding="utf-8")
@@ -5590,6 +5640,10 @@ def _pull_civitai_file_locked(
     # test_a_partial_that_grew_before_the_lock_resumes_from_its_new_end.
     already_have = (part_file.stat().st_size
                     if _part_is_resumable(part_file, identity) else 0)
+
+    if not already_have and _anothers_partial(part_file, _part_record_path(part_file)):
+        console.print(f"[red]Download failed:[/red] {escape(_anothers_partial_text(part_file))}")
+        return False
 
     remaining = max(0, (resolved.size_bytes or 0) - already_have)
     if not _mm._check_disk_space(dest_dir, remaining):

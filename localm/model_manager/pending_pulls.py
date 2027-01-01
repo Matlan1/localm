@@ -819,8 +819,9 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
     Raises ``pull.PullInFlight`` when a download holds one of those locks and
     :class:`DownloadComplete` when the folder it would remove holds a finished
     download. Returns ``(bytes freed, files that could not be deleted)``."""
-    from .pull import (_SNAPSHOT_LOCK_WAIT_SECONDS, _delete_hf_temp_files,
-                       _hold_download_lock, _part_lock, _part_record_path,
+    from .pull import (_SNAPSHOT_LOCK_WAIT_SECONDS, _anothers_partial, _delete_hf_temp_files,
+                       _hold_download_lock, _mark_own_partial, _part_lock, _part_record_path,
+                       _partial_owner_path,
                        _snapshot_bytes_on_disk, _snapshot_dest_lock)
     freed = 0
     left: list[Path] = []
@@ -834,15 +835,21 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
             continue
         with _hold_download_lock(paths.lock_path, wait=_SNAPSHOT_LOCK_WAIT_SECONDS):
             for t in _hf_temp_files(base, rel, etag):
-                freed += _unlink_checked(t, left)
+                if not _anothers_partial(t, _partial_owner_path(t)):
+                    freed += _unlink_checked(t, left)
 
     for part, lock in loc.parts:
         with _part_lock(lock):
+            if _anothers_partial(part, _part_record_path(part)):
+                continue
+            recorded = _part_record_path(part).exists()
             try:
                 _part_record_path(part).unlink(missing_ok=True)
             except OSError as e:
                 logger.warning("could not delete %s: %s", _part_record_path(part), e)
             freed += _unlink_checked(part, left)
+            if recorded and os.path.lexists(part):
+                _mark_own_partial(part)
 
     if loc.snapshot is not None:
         folder, name, created = loc.snapshot
@@ -1083,6 +1090,7 @@ def _is_url_partial(p: Path) -> bool:
 
 
 def _scan_orphans() -> list[dict]:
+    from .pull import _anothers_partial, _partial_owner_path
     files, folders = _claimed_paths()
     out: list[dict] = []
     for root in _temp_roots():
@@ -1093,7 +1101,8 @@ def _scan_orphans() -> list[dict]:
         except OSError:
             continue
         for f in temps:
-            if f in files or not _size(f) or not _temp_is_unowned(f):
+            if (f in files or not _size(f) or _anothers_partial(f, _partial_owner_path(f))
+                    or not _temp_is_unowned(f)):
                 continue
             out.append({"id": _orphan_id(f), "path": f, "kind": "hf-temp",
                         "size": _size(f)})

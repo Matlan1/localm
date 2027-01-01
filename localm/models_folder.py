@@ -6,8 +6,8 @@ localm's own folder is ``<data>/models``. In a shared install it is
 or when its data folder held anything that is not localm's. ``models-folder.json`` in
 the data folder keeps that answer, the models taken off the list whose files stay, the
 choice "always do this for this folder", notes of localm's own files, which tell them
-from others' when ``models`` became a link later, and where the data folder has been
-(:func:`former_parts`).
+from others' when ``models`` became a link later, where a link that ``models`` was at
+first led (``target``), and where the data folder has been (:func:`former_parts`).
 
 Stdlib and :mod:`localm.storekit` only at module level: configuration imports it."""
 
@@ -436,7 +436,8 @@ def own_folder(home: Path) -> Path:
 def remember(home: Path, own: Path) -> None:
     """Keep the answer that *own* is localm's folder, and what ``models`` is now, unless an
     answer is kept already: ``link`` is False for a folder, True for a link and "mount" for
-    a mounted drive or folder. What is kept follows :func:`_link`, and a damaged file is
+    a mounted drive or folder; for a link also ``target``, where it leads, which a record
+    without one gets at the next call at which the link leads to something. What is kept follows :func:`_link`, and a damaged file is
     written anew."""
     kept = _read(home)
     models = home / MODELS
@@ -445,9 +446,13 @@ def remember(home: Path, own: Path) -> None:
     if "shared" not in kept:
         answer = {"shared": is_shared(own),
                   "link": _points_away(models) or is_link(models) and "mount"}
+        if answer["link"] is True and models.exists():
+            answer["target"] = os.path.realpath(models)
         _change(home, lambda d: d.update({**answer, **d}))
     elif _link(home, kept) != kept.get("link") or _damaged(home / FILE):
         _change(home, lambda d: d.update(link=_link(home, d)))
+    elif kept.get("link") is True and "target" not in kept and models.exists():
+        _change(home, lambda d: d.setdefault("target", os.path.realpath(models)))
 
 
 def _link(home: Path, kept: dict):
@@ -458,6 +463,15 @@ def _link(home: Path, kept: dict):
     if link is True and not is_link(models) or link == "mount" and _points_away(models):
         return False
     return link
+
+
+def _leads_elsewhere(home: Path, kept: dict) -> bool:
+    """Whether ``models`` was a link at first and leads to another folder now than the
+    ``target`` kept for it. False without a kept one, and once the link of the first start
+    is gone."""
+    target = kept.get("target")
+    return (_link(home, kept) is True and isinstance(target, str)
+            and place_text(os.path.realpath(home / MODELS)) != place_text(target))
 
 
 # ---------------------------------------------------------------- the file
@@ -538,11 +552,15 @@ def through(own: Path) -> Optional[Callable[[str], str]]:
 # ---------------------------------------------------------------- notes of localm's files
 
 def became_link(home: Path) -> bool:
-    """Whether ``models`` was localm's own folder and is a link now, so that only the notes
-    tell localm's files. True as well while nothing says what it was."""
+    """Whether only the notes tell localm's files: ``models`` was localm's own folder and is a
+    link now, or it was a link at first and leads elsewhere now (:func:`_leads_elsewhere`).
+    True as well while nothing says what it was."""
     kept = _read(home)
-    link = _link(home, kept) if kept is not None else _UNKNOWN
-    return link == _UNKNOWN or link is False and is_link(home / MODELS)
+    if kept is None:
+        return True
+    link = _link(home, kept)
+    return (link == _UNKNOWN or link is False and is_link(home / MODELS)
+            or _leads_elsewhere(home, kept))
 
 
 def _marks(home: Path, paths: Iterable[Path]) -> Iterator[tuple[str, list]]:
@@ -576,11 +594,12 @@ def _born(path: Path, st: os.stat_result) -> float:
 def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
     """Note the files *paths*, and those in the folders among them, as localm's. After
     ``models`` became a link only with *own*: localm put them there itself. In one that was a
-    link at first nothing is noted until it is a folder with files again. What cannot be
-    noted is logged; it counts as another program's then."""
+    link at first nothing is noted until it is a folder with files again, or, with *own*, it
+    leads elsewhere. What cannot be noted is logged; it counts as another program's then."""
     kept = _read(home) or {}
     link, linked = _link(home, kept), is_link(home / MODELS)
-    if (kept.get("shared") or link is None or linked and link in (True, "mount")
+    moved = _leads_elsewhere(home, kept)
+    if (kept.get("shared") or link is None or linked and link in (True, "mount") and not moved
             or not own and (linked or link == _UNKNOWN)):
         return
     old = kept.get("notes") or {}
@@ -592,7 +611,7 @@ def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
             if not own and k in old and 0 < m[2] <= old[k][2]:
                 m[2] = time.time()
         if new:
-            _change(home, lambda d: (d.update(link=link == _UNKNOWN and link),
+            _change(home, lambda d: (d.update(link=moved or link == _UNKNOWN and link),
                                      d.setdefault("notes", {}).update(new)))
         elif link != kept["link"]:
             _change(home, lambda d: d.update(link=link))
