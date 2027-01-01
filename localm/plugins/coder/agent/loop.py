@@ -957,6 +957,8 @@ def response_similarity(a: str, b: str) -> float:
 class _LoopMixin:
 
     _only_tests: bool = False      # see run_tests_now
+    _every_test: bool = False      # see run_all_tests_now
+    _all_stopped: bool = False     # the person stopped the last run_all_tests_now
     # True when the reply just read may end inside a call's value: the token
     # limit cut it, or the runaway guard stopped it.
     _reply_cut: bool = False
@@ -991,6 +993,7 @@ class _LoopMixin:
         def _newest_run(self) -> tuple: ...
         def _scope_filter(self) -> Any: ...
         def _note_only_checks(self, command: str, before: tuple) -> None: ...
+        def _note_test_run(self, call: ToolCall, result: ToolResult, took: float = 0.0, began: Optional[dict] = None) -> None: ...
 
         # Set by Agent (core.py).
         parent: Any
@@ -1324,6 +1327,65 @@ class _LoopMixin:
         finally:
             self._only_tests = False
 
+    def may_run_all_tests(self) -> bool:
+        """Whether the last run finished with the tests of the changed files alone, or with none by the person's choice or
+        because no test was found for the change, so that :meth:`run_all_tests_now` can run all of them."""
+        end = self._run_end
+        if end is None or self.parent is not None or not self._predone_checks_apply() or self.run_nothing:
+            return False
+        if end.end != FINISHED:
+            return self._all_stopped
+        left = getattr(end.facts.not_tested, "group", "") in ("off", "uncovered", "changed", "late")
+        return bool(end.facts.of_change or left and self._session_tests._own_tests())
+
+    def run_all_tests_now(self, *, interactive: bool = False) -> str:
+        """Run all tests of the project once, without a turn of the model, whatever the choice for the end of a task is."""
+        self._every_test = True
+        try:
+            return self.run_tests_now(interactive=interactive)
+        finally:
+            self._every_test, self._all_stopped = False, self._user_stopped
+
+    def _run_tests_left_out(self, interactive: bool, st, ran=None) -> None:
+        """Run all tests of each language and part of the project that no run took in yet, one after another, without those of
+        *ran*, the ``TestRun`` that just ended. For one that runs no test the reason is said."""
+        from ..tools.shell import _run_tests
+        from .execution import no_test_ran, read_test_run
+        tests = self._session_tests
+        left = [file for file in tests.not_run()[0] if not (ran and not ran.part and ran.reaches((self.cwd / file).resolve()))]
+        todo, cannot = tests.runs_for(left)
+        for name, why in cannot:
+            self._say_no_test_ran(name, why, interactive)
+        if not todo:
+            return
+        names = ", ".join(runner for runner, _ in todo)
+        if (refusal := self._verify_refusal(f"tests: {names}", interactive, "tests")) is not None:
+            self._report_not_checked(st, refusal, f"the tests with {names} were not run: they run code the project controls and {refusal}")
+            return
+        for runner, path in todo:
+            if self.run_nothing or self.stop_pending:
+                break
+            name = runner + (f" ({path}/)" if path != "." else "")
+            said = f"running the tests with {name}"
+            self._emit("info", text=said, code="tests_with", name=name)
+            if interactive:
+                print_info(f"({said})")
+            began, start = tests.look(), time.monotonic()
+            result = _run_tests(self.cwd, runner, path, "", self._cancel_check, may_start=lambda: not self.run_nothing)
+            if not (self.stop_pending or self.run_nothing or read_test_run("run_tests", "", result, self.cwd)):
+                self._say_no_test_ran(name, no_test_ran(result), interactive)
+            self._note_test_run(ToolCall("run_tests", {"runner": runner, "path": path}, "", 0, 0), result, time.monotonic() - start, began)
+        if self.stop_pending:
+            self._stop_requested = False
+            self._break_off("stopped by the user")
+            self._user_stopped = True
+
+    def _say_no_test_ran(self, name: str, why: str, interactive: bool) -> None:
+        said = f"the tests did not run ({name}): {why}"
+        self._emit("info", text=said, code="tests_not_run", name=name, why=why)
+        if interactive:
+            _agent.print_warning(f"({said})")
+
     def _go_on_from_last_run(self, st, again: bool) -> None:
         """Keep *st*, what the running task has done so far; with *again* it starts with
         what the last run did."""
@@ -1340,6 +1402,8 @@ class _LoopMixin:
         if self._only_tests:
             st.verify_checked_at = -1
             told = self._run_verify_gate("", interactive, st)
+            if told is None and self._every_test and not self._user_stopped:
+                self._run_tests_left_out(interactive, st)
             if told is None and not self._user_stopped:
                 told = self._run_session_tests_gate("", interactive, st)
             return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
@@ -1550,6 +1614,7 @@ class _LoopMixin:
         self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
         self._stop_reason = ""
         self._reject_run = 0
+        self._all_stopped = False
         self._user_stopped = False         # per-run: an earlier run's stop does not
                                            # mute this run's failure lesson
         self._last_run_ok = True           # per-run: an earlier run's failure does not
@@ -3010,7 +3075,7 @@ class _LoopMixin:
         self._only_tests = True
         try:
             for check, gate in (("lint", self._run_lint_gate), ("verify", self._run_verify_gate), ("tests", self._run_session_tests_gate)):
-                if (not self._user_stopped and project_checks.stand(self, check, self.verify_cmd)[0] == "yes"
+                if (not self._user_stopped and project_checks.stand(self, check, self.check_at_end())[0] == "yes"
                         and (told := gate(stop, interactive, st))):
                     return told[1]
             return self._finish_answer(stop, interactive, st)[1]
@@ -3099,19 +3164,20 @@ class _LoopMixin:
             and not self.plan_mode
             and self._task_turns_left()
             and not self.says_no()
+            and not self.wants_no_tests()
         ):
             st.verify_nudged = True
             st.verify_answer = response
-            files = ", ".join(sorted(self._unverified_writes))
+            files, command = ", ".join(sorted(self._unverified_writes)), self.check_at_end()
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
             if (project_checks.verify_declined(self) or self._root_agent()._refused_tests
-                    or ("tests" if self.verify_cmd is None else "verify") in self._checks_declined):
+                    or ("tests" if command is None else "verify") in self._checks_declined):
                 how = "re-read the changed files to check for mistakes"
-            elif self.verify_cmd is not None:
+            elif command is not None:
                 from ..verify import command_text
-                how = (f"run `{command_text(self.verify_cmd)}` (via run_shell, "
+                how = (f"run `{command_text(command)}` (via run_shell, "
                        "or run_tests if it is the project's test command)")
             elif self.restricted or "run_tests" in self._always_denied():
                 how = "re-read the changed files to check for mistakes"
@@ -3386,7 +3452,8 @@ class _LoopMixin:
             self._session_tests.look()
         for red in reds:
             if (red.tool and not red.why and (self._session_tests.moved(red.ended) or self._session_tests.passed_again(red))
-                    and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
+                    and (self._predone_checks_apply() and self.tests_at_end().value != "none" or self._session_tests.fixing)
+                    and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
         not_run += closing + ended
@@ -3895,6 +3962,7 @@ class _LoopMixin:
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
+        from ..change_tests import of_the_change
         from ..session_tests import cut_short
         tests = self._session_tests
         if tests.start is not None or tests.runs:
@@ -3918,6 +3986,10 @@ class _LoopMixin:
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed, cut = tests.passes(), cut_short(tests.last_run)
+        chosen = of_the_change(tests) if passed else None
+        left_out, unsure = tests.not_run() if chosen or passed and self._every_test else ([], [])
+        # Whether a command of the person's own, which is no known test run, ran the others too is not known.
+        others = 0 if self._last_verify_state == "passed" and self._own_words_check() else len(left_out)
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
@@ -3942,7 +4014,9 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file() and f not in taken), tuple(taken),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
+                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
+                     of_change=chosen.files if chosen and left_out else (), others=others,
+                     every=len(tests._own_tests()) if self._every_test and passed and not (left_out or unsure) else 0, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
@@ -3972,6 +4046,8 @@ class _LoopMixin:
         if last and not tests.whole:
             return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
+        if self.wants_no_tests() and not last:
+            return reason("off")
         if later == ["?"]:
             return reason("unknown change")
         unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
@@ -3991,7 +4067,8 @@ class _LoopMixin:
         this task; ``run.why`` then says so. A call nobody could allow is no denied
         call of the model."""
         from ..testcalls import only_tests
-        tests, call = self._session_tests, ToolCall(run.tool, dict(run.args), "", 0, 0)
+        everything = {"tests": "all"} if run.tool == "run_tests" and not run.args.get("tests") else {}
+        tests, call = self._session_tests, ToolCall(run.tool, {**run.args, **everything}, "", 0, 0)
         refused = self._root_agent()._refused_tests
         if run.took > _REPEAT_MAX_S:
             run.why = f"it takes {round(run.took / 60)} minutes"
@@ -4000,11 +4077,11 @@ class _LoopMixin:
         elif self.says_no() or project_checks.declined(self):
             run.why = "you said no to running it"
         else:
-            run.why = refused.get(_test_key(call), "")
+            run.why = refused.get(_test_key(call), "") or refused.get(_test_key(ToolCall(run.tool, dict(run.args), "", 0, 0)), "")
         if run.why:
             return
         said = f"running the {'failed ' if run.state == 'failed' else ''}tests again: {run.command()}"
-        self._emit("info", text=said)
+        self._emit("info", text=said, code="tests_again", command=run.command())
         if interactive:
             print_info(f"({said})")
         denied = len(self._denied_unconfirmed)
@@ -4279,11 +4356,63 @@ class _LoopMixin:
         "an earlier turn in this REPL session did"."""
         return sum(int(f.get("writes", 0)) for f in self._changed_files.values())
 
+    def tests_at_end(self):
+        """The choice for the tests at the end of a task (``which_tests.Choice``)."""
+        from .. import which_tests
+        return which_tests.Choice(which_tests.ALL, True) if self._every_test else which_tests.choice(self._root_agent().cwd, which_tests.AT_END)
+
+    def _of_the_change(self):
+        """``change_tests.of_the_change`` for the files as they are now, looked at again after each write and command."""
+        from ..change_tests import of_the_change
+        tests, done = self._session_tests, (self._work_done(), id(self._session_tests.start))
+        if tests.start is None:
+            return None
+        if self.__dict__.get("_change_seen", (None,))[0] != done:
+            tests.look()
+            self._change_seen = done, of_the_change(tests)
+        return self._change_seen[1]
+
+    def wants_no_tests(self) -> bool:
+        """Whether the person chose that no tests run at the end of a task and set no command of their own."""
+        return self.tests_at_end().value == "none" and self.check_at_end() is None
+
+    def _own_words_check(self) -> bool:
+        """Whether the session's check is a command of the person's own that is no known test run."""
+        from ..testcalls import runner_call
+        from ..verify import command_text
+        return self.verify_cmd is not None and not self.check_was_found() and runner_call(command_text(self.verify_cmd)) is None
+
+    def check_was_found(self) -> bool:
+        """Whether LocaLM found the session's check command itself: nobody typed it or set it in a config."""
+        from ..verify import FoundCommand
+        command = self.verify_cmd
+        return not project_checks.set_by_person(self, command) and (not isinstance(command, str) or isinstance(command, FoundCommand))
+
+    def check_at_end(self):
+        """The command LocaLM runs before a task ends, None when it runs none or the tests of the changed files in its place.
+        One the person typed or set always runs. For one LocaLM found the choice of the person holds (``tests_at_end``); with
+        "all" it is looked for in a single task too."""
+        from .. import which_tests
+        from ..verify import detect_verify_command
+        command = self.verify_cmd
+        if command is not None and not self.check_was_found():
+            return command
+        value = self.tests_at_end().value
+        if value == which_tests.ALL and command is None and not (
+                self.verify_off or self.restricted or self.goal_running is not None):
+            now = self.cwd, self._work_done()
+            if self.__dict__.get("_found_for_all", (None, None))[0] != now:
+                self._found_for_all = now, detect_verify_command(self.cwd, self.language_context)
+            return self._found_for_all[1]
+        if command is None or value == which_tests.NONE:
+            return None
+        return command if value == which_tests.ALL or self._of_the_change() is None else None
+
     def _check_next(self, st) -> str:
         """What ``_run_verify_gate`` does when the answer ends now: "due" the project's check is
         owed, "failed" or "unchanged" nothing was written since it failed, or since it passed or
         the task began, "" it does not run in this task any more."""
-        if st is None or self.verify_cmd is None or st.verify_settled or self.plan_mode:
+        if st is None or st.verify_settled or self.plan_mode or self.check_at_end() is None:
             return ""
         if self._write_total() <= st.verify_checked_at:
             return "" if self.patch_mode else "unchanged"
@@ -4296,9 +4425,11 @@ class _LoopMixin:
         from ..verify import command_text
         command, due, state = self.goal_running, "due", "yes"
         if command is None:
-            command = self.verify_cmd
+            command = self.check_at_end()
             due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
             state = project_checks.stand(self, "verify", command)[0] if due else ""
+        if command is None:
+            return ""
         then = "" if due == "due" else ", if you change a file first"
         if state == "yes":
             return f"LocaLM runs `{command_text(command)}` itself " + (
@@ -4334,7 +4465,9 @@ class _LoopMixin:
             return None
 
         from .. import own_run, verify as _verify
-        cmd = self.verify_cmd
+        cmd = self.check_at_end()
+        if cmd is None:
+            return None
         label = _verify.command_text(cmd)
         refusal = self._verify_refusal(label, interactive)
         if refusal is not None:
@@ -4344,7 +4477,7 @@ class _LoopMixin:
                 f"verification not run: `{label}` runs code the project "
                 f"controls and {refusal} - nothing was actually verified"))
             return None
-        self._emit("info", text=f"verification: running `{label}`")
+        self._emit("info", text=f"verification: running `{label}`", code="check_running", command=label)
         began = self._session_tests.look()
         new = own_run.fetch_anew(self.cwd, [f["path"] for f in self._files_changed_this_task(st)], lambda rel: self._start_text_of(st, rel))
         if interactive:
@@ -4380,7 +4513,7 @@ class _LoopMixin:
                 return None
             self._writes_were_tested()
             self._last_verify_state = "passed"
-            self._emit("info", text=f"verification passed: `{label}` exited 0")
+            self._emit("info", text=f"verification passed: `{label}` exited 0", code="check_passed", command=label)
             if interactive:
                 print_success(f"Verification passed: `{label}` exited 0.")
             return None
@@ -4397,7 +4530,7 @@ class _LoopMixin:
             msg = (f"verification inconclusive: `{label}` "
                    f"{missing or _verify.inconclusive_reason(cmd, code, did_not_start)} "
                    f"(exit {code}) - nothing was actually verified")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="check_nothing", command=label)
             _agent.print_warning(msg)
             return None
 
@@ -4417,7 +4550,7 @@ class _LoopMixin:
                                     + self._session_tests.old_failures_note())
             msg = (f"verification failed (exit {code}); asking for a fix "
                    f"(round {st.verify_retries})")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="check_failed", command=label, round=st.verify_retries)
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
@@ -4439,24 +4572,32 @@ class _LoopMixin:
         st.check_silence_told, st.asked_at = True, self._work_done()
         self._add_gate_feedback(response, _verify.stopped_feedback(cmd, output))
         msg = f"verification: `{label}` {why}; telling the agent that this is no failure"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="check_silent", command=label)
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, "")
 
     def _end_failed_check(self, response, interactive, st) -> tuple[bool, str]:
         """End the run with the answer *response*: the session's check still fails, or
-        gave no answer."""
+        gave no answer. With all tests asked for, those of the other languages run first."""
+        if self._every_test and not self._user_stopped:
+            tests = self._session_tests
+            ran = None if st.check_failed else tests.cut if st.check_silent else next(reversed(tests.runs.values()), None)
+            newest = tests.last_run, tests.last_began
+            self._run_tests_left_out(interactive, st, ran)
+            if ran is not None and tests.cut is ran:      # the run that was stopped stays the newest
+                tests.last_run, tests.last_began = newest
         st.verify_settled = True
         if getattr(st, "check_silent", False):
             self._last_verify_state = "inconclusive"
             self._emit("info", text=(f"verification inconclusive: `{st.check_label}` did not "
-                                     "finish - nothing was actually verified"))
+                                     "finish - nothing was actually verified"),
+                       code="check_nothing", command=st.check_label)
             return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
         self._last_verify_state = "failed"
         self._emit("info", text=(
             f"verification FAILED: `{st.check_label}` still exits {st.check_code} after "
-            f"{st.verify_retries} fix attempt(s)"))
+            f"{st.verify_retries} fix attempt(s)"), code="check_still", command=st.check_label, count=st.verify_retries)
         return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
 
     def _note_check_run(self, cmd, outcome, began: dict) -> bool:
@@ -4509,7 +4650,7 @@ class _LoopMixin:
         self._verify_unproven = why if isinstance(why, Said) else reason("proved nothing", f"`{label}` exited 0, but {said}")
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
-        self._emit("info", text=f"verification: {self._verify_unproven}")
+        self._emit("info", text=f"verification: {self._verify_unproven}", code="check_nothing", command=label)
         _agent.print_warning(self._verify_unproven)
 
     def _writes_were_tested(self) -> None:
@@ -4578,12 +4719,15 @@ class _LoopMixin:
         person asked to keep fixing."""
         from ..session_tests import (SessionRun, others_feedback, run_session_tests, test_file_kind, tests_feedback,
                                      unfinished_feedback)
-        tests = self._session_tests
+        from ..which_tests import NONE
+        tests, check = self._session_tests, self.check_at_end()
+        if self.tests_at_end().value == NONE and not (tests.fixing or self._only_tests):
+            return None
         own = {f for red in tests.open_reds() if not red.tool for f in red.failing}
         once: list[str] = []
-        if self.verify_cmd is not None and self._last_verify_state == "passed" and not tests.passes():
+        if check is not None and self._last_verify_state == "passed" and not tests.passes():
             once = [f for f in tests.unproven if (self.cwd / f).is_file() and test_file_kind(f, self.cwd)]
-        if (self.verify_cmd is not None and not own and not once or self.verify_off and not tests.fixing or self.plan_mode
+        if (check is not None and not own and not once or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
         if getattr(st, "session_tests_settled", False):
@@ -4602,9 +4746,9 @@ class _LoopMixin:
                 self._repeat_test_run(run, interactive)
         if self._user_stopped:
             return self._finish_answer(response, interactive, st)
-        files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
+        files = [f for f in tests.to_rerun()[1] if check is None or f in own]
         files += [f for f in once if f not in files]
-        typed = bool(files) and set(files) <= set(once) and project_checks.set_by_person(self, self.verify_cmd)
+        typed = bool(files) and set(files) <= set(once) and project_checks.set_by_person(self, check)
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
@@ -4625,7 +4769,7 @@ class _LoopMixin:
             if not reds:
                 return None
         elif files:
-            self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
+            self._emit("info", text=f"running the tests of this run: {', '.join(files)}", code="tests_running", files=", ".join(files))
             began = tests.look()
             if interactive:
                 print_info(f"(running the tests of this run: {', '.join(files)})")
@@ -4663,7 +4807,7 @@ class _LoopMixin:
                 self._add_gate_feedback(response, unfinished_feedback(outcome))
                 msg = ("the tests of this run were stopped by the tool before they "
                        "finished: telling the agent it is a tool limit, not a failure")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, code="tests_cut")
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
@@ -4672,7 +4816,8 @@ class _LoopMixin:
             if outcome.others and not getattr(st, "other_failures_told", False) and self._task_turns_left():
                 st.other_failures_told, st.asked_at = True, self._work_done()
                 self._add_gate_feedback(response, others_feedback(outcome))
-                self._emit("info", text="tests of other files fail: telling the agent that they may have failed before")
+                self._emit("info", text="tests of other files fail: telling the agent that they may have failed before",
+                           code="tests_others")
                 return (False, "")
             if outcome.state == "inconclusive":
                 st.session_tests_settled = True
@@ -4693,12 +4838,13 @@ class _LoopMixin:
             self._add_gate_feedback(response, tests_feedback(outcome) + tests.old_failures_note())
             msg = (f"the tests of this run failed; asking for a fix "
                    f"(round {rounds.asked}, {len(failing)} failing)")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="tests_failed", round=rounds.asked, count=len(failing))
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
         st.session_tests_settled = True
-        self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}")
+        self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}", code="tests_still",
+                   files=", ".join(outcome.files))
         return self._finish_answer(response, interactive, st)
 
     def _predone_checks_apply(self) -> bool:
@@ -4841,7 +4987,7 @@ class _LoopMixin:
         job = self._job_hint(st.answer_before, st)
         self._add_user(question(left) + (f"\n\n{job}" if job else ""))
         msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="left_open", places=", ".join(name for source in left for name in in_short(source.places)))
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, ""), response
@@ -4867,7 +5013,7 @@ class _LoopMixin:
         self._add_assistant(response)
         self._add_user(scratch_feedback(files))
         msg = f"the run left new untracked files nothing refers to: {', '.join(files)}"
-        self._emit("info", text=msg)
+        self._emit("info", text=msg, code="new_files", files=", ".join(files))
         if interactive:
             _agent.print_warning(f"({msg})")
         return (False, "")
@@ -5003,7 +5149,7 @@ class _LoopMixin:
             if asked is None:
                 msg = ("the task's requirements could not be reviewed against the "
                        "diff: the model gave no usable answer")
-                self._emit("info", text=msg)
+                self._emit("info", text=msg, code="needs_unread")
                 _agent.print_warning(msg)
             else:
                 st.requirements_model_advice = asked
@@ -5018,7 +5164,7 @@ class _LoopMixin:
                 told.update((f.requirement, f.evidence) for f in advice)
                 msg = (f"{len(checked)} requirement(s) of the task are not met; "
                        f"asking for a fix (round {rounds.asked})")
-                self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
+                self._emit("info", text=msg, code="needs_failed", count=len(checked), round=rounds.asked, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
                 if interactive:
                     _agent.print_warning(f"({msg})")
                 return (False, "")
@@ -5029,7 +5175,7 @@ class _LoopMixin:
             self._add_gate_feedback(response, requirements_feedback(advice))
             msg = (f"{len(advice)} requirement(s) of the task may not be met; "
                    "the model was told once")
-            self._emit("info", text=msg, doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
+            self._emit("info", text=msg, code="needs_told", count=len(advice), doubts=[f"{f.requirement} -> {f.evidence}" for f in advice])
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")

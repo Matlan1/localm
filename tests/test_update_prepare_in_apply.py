@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm import procs
+from localm import bugreport, config, procs
 from localm.update_mechanism import applier, restoring, steps_update
 from tests.test_update_applier import _STEPS, Update, _end
 from tests.test_update_gate import HIDDEN, ID
@@ -36,6 +36,12 @@ def prepare(update, *, uv, home, env, say, older=False):
         raise mover.Refused("the disk is full")
     if __HOW__ == "break":
         raise RuntimeError("broken on purpose")
+    if __HOW__ == "uv":
+        import os
+        mine = os.path.expanduser("~")
+        out = ("Resolved 3 packages\\nfetching https://me:pw-secret@mirror.example/simple\\n"
+               f"reading {mine}{os.sep}uv-cache\\nerror: could not write\\nto x: No such file\\nlast line")
+        raise steps_packages.packages.refused("uv could not install the packages", out)
     if __HOW__ == "hang":
         child = "import os,time; print('Updating the CHILD', os.getpid(), flush=True); time.sleep(600)"
         code, _last = run_child([sys.executable, "-c", child], cwd=update.root, env=env, say=say)
@@ -167,6 +173,58 @@ def test_a_preparing_that_cannot_be_made_starts_the_old_version_again(tmp_path, 
     result = update.result()
     assert result["note"] == f"The update to 2 was not started: {why}", result
     assert [s["VERSION"] for s in _started(update)] == ["1"]
+
+
+def test_what_uv_printed_in_the_preparing_program_comes_back_with_the_refusal(tmp_path,
+                                                                           monkeypatch):
+    from localm.cli import update_prepare
+    from localm.update_mechanism import mover, packages
+    work = mover.work_folder(tmp_path, ID)
+    work.mkdir(parents=True)
+
+    def fail(*_a):
+        raise packages.refused("uv cannot prepare the new Python packages",
+                               "torch first line\na\nb\nc\nlast line")
+
+    monkeypatch.setattr(update_prepare, "_prepare", fail)
+
+    assert update_prepare.prepare(tmp_path, ID, "uv", say=lambda _t: None) == 1
+    written = json.loads((work / steps_update.PREPARED).read_text(encoding="utf-8"))
+    error = steps_update.child_refusal(written, "")
+
+    assert str(error).startswith("uv cannot prepare the new Python packages: ")
+    assert "torch first line" not in str(error)
+    assert packages.printed(error).startswith("torch first line")
+
+
+def _section(report: str) -> str:
+    title = "## Output of uv from the last update that failed"
+    return report.partition(title)[2].partition("\n## ")[0]
+
+
+def test_what_uv_printed_reaches_the_owners_bug_report(tmp_path, monkeypatch):
+    update = _unprepared(tmp_path, "uv")
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert proc.returncode == 1, err
+    result = update.result()
+    assert result["note"].startswith("The update to 2 was not started: uv could not install"), result
+    assert "Resolved 3 packages" not in result["note"]
+    home = update.root / "home"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setattr(config, "HOME_DIR", home)
+    monkeypatch.setattr(config, "CONFIG_FILE", home / "config.json")
+
+    owners = bugreport.save_user_report("update failed", include_log=True).read_text("utf-8")
+    without_log = bugreport.save_user_report("update failed").read_text("utf-8")
+    others = bugreport.save_user_report("update failed", include_log=True,
+                                        left_out_settings=()).read_text("utf-8")
+
+    shown = _section(owners)
+    assert "Resolved 3 packages" in shown and "last line" in shown, owners
+    assert "update from 1 to 2: old" in shown and "was not started" not in shown, shown
+    assert "pw-secret" not in shown and os.path.expanduser("~") not in shown, shown
+    assert "Resolved 3 packages" not in without_log + others
 
 
 def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path, monkeypatch):

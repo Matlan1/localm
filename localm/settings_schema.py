@@ -1176,6 +1176,19 @@ CORE_FIELDS: list = [
                  "yourself are not affected.",
                  group="Coder", owner="coder", options=["ask", "risky", "start"],
                  tier=Tier.OWNER),
+    SettingField("coder_tests_while_working", Widget.SELECT,
+                 "Tests while the coder works",
+                 "What runs when the coder starts the tests after a change. If a project has no more than "
+                 "30 test files, all of them run in place of the tests of the changed files. A project "
+                 "can have its own choice.",
+                 group="Coder", owner="coder", options=["changed", "all"], tier=Tier.OWNER),
+    SettingField("coder_tests_at_end", Widget.SELECT,
+                 "Tests at the end of a task",
+                 "What LocaLM runs itself before a task ends. With up to 30 test files, all of them run in place "
+                 "of those of the changed files. A command you set yourself always runs. A project can have "
+                 "its own choice.",
+                 group="Coder", owner="coder", options=["changed", "all", "none"],
+                 tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
                  "Coder background jobs per run",
                  "How many programs one coder run or session may keep running in the background "

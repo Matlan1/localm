@@ -1292,12 +1292,8 @@ def last_result(*, since: float = 0.0) -> Optional[dict]:
     (``update_mechanism.applier.RESULT``): ``{state, from, to, version, note, notes,
     lines, at}``. None when none ended after *since* (seconds since the epoch)."""
     from localm.update_mechanism import applier
-    try:
-        raw = _json.loads((_updates_dir(create=False) / applier.RESULT).read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    if not isinstance(raw, dict) or float(raw.get("at") or 0) < since:
+    raw = applier.read_result(_updates_dir(create=False))
+    if raw is None or float(raw.get("at") or 0) < since:
         return None
     return raw
 

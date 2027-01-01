@@ -189,6 +189,12 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
         sections.append(Section(
             "## Recent log (tail)",
             f"(not collected: {_br._scrub_secrets(str(ctx['log_unavailable']))[:200]})"))
+    printed = ctx.get("update_output")
+    if printed:
+        title = "## Output of uv from the last update that failed"
+        body, failure = _redacted(str(printed), "the output of uv")
+        sections.append(Section(title, f"(not collected: {failure})") if failure
+                        else Section(title, body, LOG, fenced=True))
     stall = "## Server stall (the server stopped answering)"
     hang = ctx.get("hang_traces")
     hang_text, hang_failure = _redacted(str(hang), "the stall text") if hang else ("", "")

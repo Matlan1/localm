@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import doctor, project_checks, script_tests, session_tests, testrunners, verify
+from localm.plugins.coder import change_tests, doctor, project_checks, script_tests, session_tests, testrunners, verify
 from localm.plugins.coder.testrunners import NotRunnable
 from localm.plugins.coder import testresults
 from localm.plugins.coder.testresults import NONE, read_failed
@@ -258,3 +258,16 @@ def test_a_pester_option_without_its_one_value_starts_nothing(project, monkeypat
     _on_path(monkeypatch, pwsh="/usr/bin/pwsh")
     with pytest.raises(NotRunnable, match="once and with a value"):
         script_tests.pester_plan("pester", project, None, "", picks)
+
+
+def test_in_a_large_project_the_tests_of_a_changed_script_are_chosen(tmp_path):
+    _write(tmp_path, {"calc.sh": "", "test/calc.bats": "load ../calc.sh\n", "test/test_helper.bash": "",
+                      **{f"test/other{at}.bats": "" for at in range(change_tests.FEW_TEST_FILES + 1)}})
+    tests = session_tests.SessionTests(tmp_path)
+    tests.begin()
+    (tmp_path / "calc.sh").write_text("echo 1\n")
+    tests.look()
+    assert change_tests.of_the_change(tests).files == ("test/calc.bats",)
+    (tmp_path / "test" / "test_helper.bash").write_text("echo 2\n")
+    tests.look()
+    assert change_tests.of_the_change(tests) is None

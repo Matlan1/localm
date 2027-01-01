@@ -262,7 +262,8 @@ def refusal(agent, check: str, label: str, interactive: bool) -> Optional[str]:
     """None when *check* (``verify``, ``tests`` or ``lint``) may run now, else why
     it does not: a Refusal, or the reason of the hook-run gate. Asks the person
     when their answer is missing."""
-    command = None if check == "tests" and set_by_person(agent, agent.verify_cmd) else agent.verify_cmd
+    command = agent.verify_cmd if agent.verify_cmd is not None else agent.check_at_end() if check == "verify" else None
+    command = None if check == "tests" and set_by_person(agent, command) else command
     state, error = stand(agent, check, command, may_ask=True)
     if state == "yes":
         return None
@@ -283,6 +284,19 @@ def goal_refusal(agent, command) -> str:
                   "(/verify ask to be asked again)."}[state]
 
 
+def tests_said(agent) -> str:
+    """Which tests run at the end of a task in place of all that the command LocaLM found would run, and where that is set;
+    "" when the command runs."""
+    from .which_tests import ALL, FEW_TEST_FILES, NONE
+    if agent.verify_cmd is not None and set_by_person(agent, agent.verify_cmd):
+        return ""
+    value, own = agent.tests_at_end()
+    if value == ALL or value != NONE and len(agent._session_tests._own_tests()) <= FEW_TEST_FILES:
+        return ""
+    return (f"Tests at the end of a task: {'none' if value == NONE else 'those of the changed files'} "
+            f"({'set for this project' if own else 'from the settings'}).")
+
+
 def status_line(agent) -> str:
     """What happens with the session's check command, in one line. *agent* must
     have one."""
@@ -292,6 +306,8 @@ def status_line(agent) -> str:
     state, error = stand(agent, "verify", command)
     runs = (f"Verification: `{command_text(command)}` must exit 0 before a turn that changed "
             "files finishes (/verify off to disable).")
+    if said := tests_said(agent):
+        runs = said
     return {"yes": runs, "each": runs, "nobody": _nobody(command),
             "unreadable": _unreadable(error),
             "refused": f"Check found: `{name}`. Not run: run_shell is disabled in this session.",

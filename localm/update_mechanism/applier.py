@@ -50,7 +50,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import (disk, job, mover, restoring, shared, steps, steps_data, steps_probe, steps_update,
+from . import (disk, job, mover, packages, restoring, shared, steps, steps_data, steps_probe, steps_update,
                window)
 
 #: In the update's folder: what ``check`` found.
@@ -197,6 +197,9 @@ RESTART_MODEL = "LOCALM_RESTART_MODEL"
 
 class Applier:
     """One update being carried out; see the module."""
+
+    #: What uv printed for the failure that ended the update, "" without one.
+    uv_output = ""
 
     def _other_told(self, told: str) -> bool:
         """Whether another version than the one being replaced wrote *told*: an older
@@ -366,6 +369,7 @@ class Applier:
                 raise mover.Refused(why)
             done = job.finish(lock, ask=ask)
         except (*steps.STEP_ERRORS, steps.Failed) as e:
+            self.uv_output = packages.printed(e)
             return self._back(lock, uv, getattr(e, "reason", None) or str(e))
         except BaseException as e:
             self._back(lock, uv, f"{type(e).__name__}: {e}")
@@ -396,7 +400,8 @@ class Applier:
                                          network=restoring.network(self.root),
                                          ask=self._held_back if self.ask is not None else None)
         except steps.STEP_ERRORS as e:
-            back = job.Result("failed", [str(e)])
+            back = job.Result("failed", [str(e)], printed=[packages.printed(e)])
+        self.uv_output = "\n".join(t for t in (self.uv_output, *back.printed) if t)
         steps_update.discard(self.root, self.id)
         if back.state == "new":
             if self.server_ended:
@@ -463,6 +468,7 @@ class Applier:
             raise Abandoned(f"preparing it did not end within {UNSEEN_S / 3600:.0f} hours")
         if failed:
             e = failed[0]
+            self.uv_output = packages.printed(e)
             known = (*steps.STEP_ERRORS, ValueError, LookupError)
             raise Abandoned(str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}")
 
@@ -1004,7 +1010,8 @@ class Applier:
             self.say(line)
             if self.window is not None:
                 self.window.note(line)
-        places = [(self.home / "updates" / RESULT, result)]
+        printed = {"output": self.uv_output} if self.uv_output else {}
+        places = [(self.home / "updates" / RESULT, {**result, **printed})]
         if h["mode"] == COMMAND:
             places.append((mover.update_folder(self.root) / job.result_name(self.id),
                            {**result, job.RESULT_FOR: self.primary}))
@@ -1043,6 +1050,28 @@ def try_again(text: str, answers, say: Callable[[str], None] = restoring.say) ->
     *answers*. True to try again; the end of *answers* counts as cancel."""
     say(text)
     return restoring._try_again(answers, then="", tell=say)
+
+
+def read_result(updates: Path) -> Optional[dict]:
+    """How the last update ended, from :data:`RESULT` in the folder *updates*; None without
+    a readable one."""
+    try:
+        raw = json.loads((updates / RESULT).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def failed_uv_output(updates: Path) -> str:
+    """What uv printed when the last update failed (:func:`read_result`), under a line with
+    the time, the two versions and the state of that update; "" when it succeeded, when uv
+    was not what failed and when no update is recorded."""
+    last = read_result(updates)
+    if not last or last.get("state") == "new" or not isinstance(last.get("output"), str):
+        return ""
+    ended = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last.get("at") or 0)))
+    head = f"{ended} update from {last.get('from')} to {last.get('to')}: {last.get('state')}"
+    return f"{head}\n{last['output']}"
 
 
 def _at_terminal() -> bool:

@@ -112,6 +112,32 @@ def _last(output: str) -> str:
     return " ".join(lines[-3:])[-600:] or "no output"
 
 
+#: Characters of uv's output a refusal carries at most: whole lines from its end.
+OUTPUT_CHARS = 20000
+
+
+def refused(message: str, output: str) -> Refused:
+    """The :class:`.mover.Refused` of a uv command that printed *output*: it says
+    *message* and uv's last lines, and carries the whole output as a note. Of an output
+    longer than :data:`OUTPUT_CHARS` the note holds the whole lines of its end."""
+    error = Refused(f"{message}: {_last(output)}")
+    if len(output) > OUTPUT_CHARS:
+        output = output[-OUTPUT_CHARS:].partition("\n")[2]
+    error.add_note(output)
+    return error
+
+
+def printed(error: Optional[BaseException]) -> str:
+    """What uv printed for *error* (:func:`refused`) or for the error it was raised from,
+    "" without one."""
+    while error is not None:
+        notes = getattr(error, "__notes__", None)
+        if notes:
+            return "\n".join(notes)
+        error = error.__cause__
+    return ""
+
+
 def changes(output: str) -> tuple:
     """``(removed, installed)`` from the output of a uv dry run, each a list of
     ``(canonical name, version, local)``; *local* is true for a package from a folder
@@ -136,7 +162,7 @@ def changes(output: str) -> tuple:
             if found[1] in "+~":
                 installed.append(entry)
     if len(removed) != counts["uninstall"] or len(installed) != counts["install"]:
-        raise Refused(f"what uv would do could not be read: {_last(output)}")
+        raise refused("what uv would do could not be read", output)
     return removed, installed
 
 
@@ -253,7 +279,7 @@ def stage_packages(root, update_id: str, argv: Iterable, *, env: Mapping, projec
     target = _into(full, tree, env, venv if staged is None else stage)
     code, output = run([*target[0], "--dry-run"], str(tree), target[2])
     if code != 0:
-        raise Refused(f"uv cannot prepare the packages: {_last(output)}")
+        raise refused("uv cannot prepare the packages", output)
     removed, installed = changes(output)
     if not removed and not installed:
         return False
@@ -327,7 +353,7 @@ class _Staged:
 def _run(run: Runner, argv: list, root, env: dict) -> None:
     code, output = run(argv, str(root), env)
     if code != 0:
-        raise Refused(f"uv could not install the packages: {_last(output)}")
+        raise refused("uv could not install the packages", output)
 
 
 def _check_allowed(entries: list, project: bool) -> None:
@@ -535,7 +561,7 @@ def forward(root, update_id: str, plan: Plan, argv: Optional[Iterable], *, env: 
         code, output = run([*command(argv, project=project), "--dry-run"], str(root),
                            _environment(env))
         if code != 0:
-            raise Refused(f"uv cannot check the packages: {_last(output)}")
+            raise refused("uv cannot check the packages", output)
         removed, installed = changes(output)
         left = {e[0] for e in {*removed} ^ {*installed}} | {e[0] for e in installed if e[2]}
         if left:

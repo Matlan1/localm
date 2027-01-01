@@ -293,6 +293,9 @@ class SessionSettingsRequest(BaseModel):
     run_nothing: bool | None = None
     # True forgets the answer about the project's own checks (`/verify ask`).
     checks_ask_again: bool | None = None
+    # Which tests run for the project of the session (which_tests.CHOICES); null takes its own choice away.
+    tests_working: str | None = None
+    tests_end: str | None = None
 
 
 class SessionCwdRequest(BaseModel):
@@ -1765,6 +1768,19 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         except SessionUnavailable as e:
             raise HTTPException(409, str(e)) from e
         changed.append("verify")
+    for when in ("working", "end"):
+        if f"tests_{when}" not in sent:
+            continue
+        if session.restricted or session.principal is not None:
+            raise HTTPException(403, "Only the owner's own sessions can change which tests run.")
+        from localm.plugins.coder.which_tests import choose
+        try:
+            choose(session.cwd, when, getattr(req, f"tests_{when}"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, str(e)) from e
+        changed.append(f"tests_{when}")
     if req.checks_ask_again:
         try:
             session.ask_checks_again()
