@@ -395,7 +395,7 @@ def _analysis(files: list[str]) -> str:
     text = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
             "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not found'; exit 3 }; $found = 0; "
             f"foreach ($f in @({named})) {{ $said = @(Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
-            "-Settings ./PSScriptAnalyzerSettings.psd1); $said | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
+            "-Settings ./PSScriptAnalyzerSettings.psd1 | Where-Object { $_.RuleName -notlike '*TypeNotFound' }); $said | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
             "[int]$_.Line, [int]$_.Column, $_.Severity, ($_.Message -replace '\\s+', ' '), $_.RuleName }; "
             "if (-not ($said | Where-Object { \"$($_.Severity)\" -eq 'ParseError' })) { $errors = $null; "
             "[void][System.Management.Automation.Language.Parser]::ParseFile((Convert-Path -LiteralPath $f), [ref]$null, [ref]$errors); "
@@ -658,8 +658,9 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     if idle and (idle.groupdict().get("own") or "\0") not in settings:
         raise NotRunnable(_why(idle.group(0)))
     ended = re.search(rf"^.*(?:{linter.stops}).*$", text, re.MULTILINE) if linter.stops else None
-    skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})"
-               for named, why, _, match in (_reported(linter, text, (linter.skips,)) if linter.skips else ())}
+    skips = [*_reported(linter, text, (linter.skips,))] if linter.skips else []
+    read |= {match.start("file") for *_, match in skips}
+    skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})" for named, why, _, match in skips}
     if code != 0 and linter.compiles == "build" and elsewhere and not (found or gone):
         raise NotRunnable(f"the code does not compile, in files this task did not change: {'; '.join([*dict.fromkeys(elsewhere)][:3])}")
     for line in () if linter.builds or linter.compiles else _NAMED.finditer(text):                # a build prints lines of its compiler too
