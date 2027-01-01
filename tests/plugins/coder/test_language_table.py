@@ -163,6 +163,7 @@ def test_the_table_imports_nothing_that_reads_it():
 # what each is for.
 _OTHER_LISTS = {
     "agent/loop.py _SHELL_FENCE_LANGS": "names of a code block that holds shell commands",
+    "change_tests.py _FOR_EVERY_TEST": "test settings and helper files every test may depend on",
     "compaction_claims.py _PATH": "how a file name looks in the model's text",
     "data_guard.py _SHELLS": "programs that run a command line given to them",
     "grammars.py _PACKAGES": "grammar to its package; test_the_packages_are_those_localm_installs keeps it whole",
