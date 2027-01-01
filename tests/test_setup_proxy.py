@@ -40,7 +40,7 @@ def test_the_proxy_of_the_settings_is_handed_on():
 
 @POSIX
 @pytest.mark.parametrize("answer", [
-    "", "github.com direct\\n", "github.com http://p:1;touch\\n", "github.com ftp://p:1\\n", "nonsense"])
+    "", "github.com direct\\n", "github.com http://a:b;c@p:1;touch\\n", "github.com http://p:1;touch\\n", "github.com ftp://p:1\\n", "nonsense"])
 def test_without_a_usable_proxy_setup_goes_on_as_before(answer):
     assert _shell(_answers(answer)) == "[|||]\n"
 
@@ -54,7 +54,7 @@ def test_a_variable_of_the_person_is_left_alone(name):
 
 @POSIX
 @pytest.mark.parametrize("answer, shown", [
-    ("http://ann:pw@p:1", "http://p:1"), ("http://ann:p@w@p:1", "http://p:1"), ("http://[::1]:3", "http://[::1]:3"),
+    ("http://ann:pw@p:1", "http://p:1"), ("http://ann:p@w@p:1", "http://p:1"), ("http://[::1]:3", "http://[::1]:3"), ("http://ann:p~w!$@p:1", "http://p:1"),
     ("socks://s:2", "socks5h://s:2"), ("socks5://s:2", "socks5h://s:2"), ("socks4://s:2", "socks4://s:2")])
 def test_what_is_shown_of_a_proxy(answer, shown):
     said = _shell(_answers(f"github.com {answer}\\n")).splitlines()
@@ -67,6 +67,8 @@ def test_the_exceptions_of_the_person_come_first():
                   NO_PROXY="intranet.corp", no_proxy="old.corp").splitlines()
     ours = "localhost,127.0.0.1,::1,pypi.org"
     assert said[1:] == [f"[http://p:1|http://p:1|intranet.corp,{ours}|1]", f"old.corp,{ours}|{ours}"]
+    said = _shell(_answers("github.com http://p:1\\npypi.org direct\\n"), no_proxy="old.corp").splitlines()
+    assert said[1] == f"[http://p:1|http://p:1|old.corp,{ours}|1]"
 
 
 def _stubs(tmp_path, **programs):
@@ -107,10 +109,28 @@ def test_gjs_and_python_are_asked_for_the_proxy_of_the_desktop(tmp_path):
 
 
 @POSIX
-def test_the_value_of_a_variable_is_taken_out_of_an_error():
-    said = _shell("echo \"curl: (5) Unsupported proxy syntax in 'http://ann:S#c@h:1' x\" | without_proxy_values",
-                  HTTPS_PROXY="http://ann:S#c@h:1")
-    assert said == "curl: (5) Unsupported proxy syntax in '...' x\n"
+@pytest.mark.parametrize("value, error, left", [
+    ("http://ann:S#c@h:1", "curl: (5) Unsupported proxy syntax in 'http://ann:S#c@h:1' x", "curl: (5) Unsupported proxy syntax in '...' x"),
+    ("http://a:S*c[1]&@h:1", "curl: (5) Unsupported proxy syntax in 'http://a:S*c[1]&@h:1': x", "curl: (5) Unsupported proxy syntax in '...': x"),
+    ("http://ann:12#34@h:1", "curl: (5) Could not resolve proxy: ann", "curl: (5) ..."),
+    ("http://ann:S#c" + "x" * 300 + "@h:1", "curl: (5) Unsupported proxy syntax in 'http://ann:S#c" + "x" * 200, "curl: (5) ..."),
+    ("http://ann:Sec%23@h:1", "curl: (5) Could not resolve proxy: h", "curl: (5) Could not resolve proxy: h"),
+    ("http://ann:S!c@h:1", "curl: (7) Failed to connect to h", "curl: (7) Failed to connect to h"),
+    ("http://h:1", "curl: (6) Could not resolve proxy: h", "curl: (6) Could not resolve proxy: h")])
+def test_the_value_of_a_variable_is_taken_out_of_an_error(value, error, left):
+    assert _shell('printf "%s\\n" "$SAID" | without_proxy_values', HTTPS_PROXY=value, SAID=error) == left + "\n"
+
+
+@POSIX
+def test_a_helper_that_ignores_the_end_is_ended_and_a_stop_leaves_nothing_behind(tmp_path):
+    (tmp_path / "tmp").mkdir()
+    said = _shell("stubborn() { trap '' TERM; sh -c 'echo $PPID' > \"$TMPDIR/../pid\"; while :; do sleep 1; done; }\n"
+                  'echo "[$(within_limit 1 stubborn)]"; [ "$SECONDS" -lt 20 ] && echo "in time"\n'
+                  'first="$(cat "$TMPDIR/../pid")"; kill -0 "$first" 2>/dev/null && echo "still there"\n'
+                  '(within_limit 30 stubborn) & sleep 2; kill -TERM $!; wait $! || echo "ended $?"\n'
+                  'kill -0 "$(cat "$TMPDIR/../pid")" 2>/dev/null && echo "still there"; ls "$TMPDIR"',
+                  TMPDIR=str(tmp_path / "tmp"))
+    assert said == "[]\nin time\nended 130\n"
 
 
 @POSIX
@@ -130,10 +150,10 @@ def test_a_system_that_does_not_answer_is_left_behind():
 def test_a_proxy_that_wants_a_sign_in_is_named(tmp_path, name, variable, says):
     text = (ROOT / name).read_text(encoding="utf-8")
     fetch = re.search(r"^fetch_uv_installer\(\) \{.*?^\}", text, re.M | re.S).group(0)
-    code = ("say() { printf '%s\\n' \"$1\"; }\nUV_INSTALLER_VERSION=1\ncurl() { printf 407; echo no >&2; return 56; }\n"
-            f"{fetch}\nfetch_uv_installer '{tmp_path}/u.sh' 2>/dev/null || true")
+    code = ("say() { printf '%s\\n' \"$1\"; }\nUV_INSTALLER_VERSION=1\ncurl() { printf 407; echo \"no: ${HTTPS_PROXY:-}\" >&2; return 56; }\n"
+            f"{fetch}\nfetch_uv_installer '{tmp_path}/u.sh' 2>&1 || true; echo \"kept: $UV_FETCH_ERROR\"")
     said = _shell(code, **({"HTTPS_PROXY": variable} if variable else {}))
-    assert says in said and "pw" not in said.replace("password", "")
+    assert says in said and "kept: no: " in said and "ann" not in said and "pw" not in said
 
 
 def _powershell(tmp_path, settings, limit="15000", **env):
@@ -176,7 +196,9 @@ def test_every_start_asks_before_its_first_download(name, asks, first):
 
 def _batch(tmp_path, name, part, tail, **env):
     """Run *part* (first words, last words) of the batch file *name* in a folder with an awkward name."""
-    folder = tmp_path / "a folder & more"
+    folder = tmp_path / "a [x] folder & more"
+    (tmp_path / "a x folder & more" / "scripts").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "a x folder & more" / "scripts" / "system_proxy.ps1").write_text("'HTTPS_PROXY=http://other:1'", encoding="utf-8")
     (folder / "scripts").mkdir(parents=True, exist_ok=True)
     (folder / ".localm-setup-tmp").mkdir(exist_ok=True)
     helper = (ROOT / "scripts" / "system_proxy.ps1").read_text(encoding="utf-8")
@@ -202,6 +224,7 @@ BATCH = pytest.mark.parametrize("name", ["setup.bat", "setup-gui.bat"])
 @pytest.mark.parametrize("env, expected", [
     ({}, "[http://p:8080][localhost,127.0.0.1,::1,pypi.org]"),
     ({"NO_PROXY": "mine.corp"}, "[http://p:8080][mine.corp,localhost,127.0.0.1,::1,pypi.org]"),
+    ({"NO_PROXY": "mine.corp; b.corp,c%d"}, "[http://p:8080][mine.corp,b.corp,localhost,127.0.0.1,::1,pypi.org]"),
     ({"HTTPS_PROXY": "http://mine:9"}, "[http://mine:9][]")])
 def test_the_batch_files_take_the_proxy_over(tmp_path, name, env, expected):
     said = _batch(tmp_path, name, ("rem  The proxy of the Windows settings", "if defined LOCALM_SETUP_PROXY echo"),
@@ -246,6 +269,45 @@ def test_the_first_download_of_windows_follows_a_proxy_variable(tmp_path, refusi
     assert "Se#c" not in said and "ann" not in said
     if pair:
         assert "Basic " + base64.b64encode(pair.encode()).decode() in asked[-1]
+
+
+@WINDOWS
+@pytest.mark.parametrize("value, handed_on", [
+    ("p.corp:8080", "http://p.corp:8080"), ("HTTP://p:1/", "http://p:1"), ("CORP\\ann:pw@p:1/", "http://CORP%5Cann:pw@p:1"),
+    ("http://ann:S#c/r%3At@p:1", "http://ann:S%23c%2Fr%3At@p:1"), ("socks5h://p:1", "socks5h://p:1")])
+def test_the_installer_of_uv_gets_the_variable_in_clean_form(tmp_path, value, handed_on):
+    script = tmp_path / "use.ps1"
+    script.write_text(f". '{ROOT / 'scripts' / 'system_proxy.ps1'}' -Use\n"
+                      "& powershell -NoProfile -Command '[Console]::Out.Write($env:HTTPS_PROXY)'\n", encoding="utf-8")
+    ran = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env={**CLEAN, "HTTPS_PROXY": value}, capture_output=True, text=True, timeout=60,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (ran.stdout.strip(), ran.stderr) == (handed_on, "")
+
+
+NO_WAY = "error: Failed to download https://x\n  cause: error sending request for url (https://x)\n"
+IN_USE = "error: failed to remove file: Permission denied (os error 13)\n"
+
+
+@POSIX
+@pytest.mark.parametrize("error, says", [(NO_WAY, "Python could not be downloaded."), (IN_USE, "If a localm process is still running")])
+def test_a_python_that_could_not_be_downloaded_is_named(tmp_path, error, says):
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    make = re.search(r"^create_venv\(\) \{.*?^\}", source, re.M | re.S).group(0)
+    env = {**_stubs(tmp_path, uv='printf "%s" "$SAID" >&2; exit 2'), "SAID": error}
+    said = _shell("YES=1\nPYPREF=\nsay() { printf '%s\\n' \"$1\"; }\nfor n in heartbeat_start heartbeat_stop record_text "
+                  f"record_runtime offer_report; do eval \"$n() {{ :; }}\"; done\n{make}\n(create_venv) || true", **env)
+    assert [line for line in ("Python could not be downloaded.", "If a localm process is still running") if line in said] == [says]
+
+
+@WINDOWS
+@pytest.mark.parametrize("error, says", [(NO_WAY, "Python could not be downloaded."), ("error: odd\n", "a localm process is still running")])
+def test_windows_names_a_python_that_could_not_be_downloaded(tmp_path, error, says):
+    tail = "exit /b 0\n:record_file\nexit /b 0\n:venv_retry\nexit /b 0"
+    (tmp_path / "a [x] folder & more" / ".localm-setup-tmp").mkdir(parents=True)
+    (tmp_path / "a [x] folder & more" / ".localm-setup-tmp" / "localm_uv_err.txt").write_text(error, encoding="utf-8")
+    said = _batch(tmp_path, "setup.bat", (":venv_show_failure\n", 'set "RETRYPICK="'), tail)
+    assert [line for line in ("Python could not be downloaded.", "a localm process is still running") if line in said] == [says]
 
 
 @WINDOWS

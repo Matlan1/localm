@@ -77,16 +77,18 @@ PY
 end_tree() {  # end_tree PID  ->  ends the process and everything it started
   local child
   for child in $(pgrep -P "$1" 2>/dev/null); do end_tree "$child"; done
-  kill "$1" 2>/dev/null || true
+  kill -KILL "$1" 2>/dev/null || true
 }
 
-within_limit() {  # within_limit SECONDS COMMAND...  ->  its output, or nothing when it takes longer
-  # The command may keep files in $LIMIT_DIR, which is removed afterwards.
+within_limit() {  # "$(within_limit SECONDS COMMAND...)"  ->  its output, or nothing when it takes longer
+  # The command may keep files in $LIMIT_DIR, which is removed afterwards, also when setup is
+  # stopped. The trap counts for the shell this runs in, so it is called inside "$( )" alone.
   local seconds="$1" pid left
   shift
   LIMIT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localm-proxy.XXXXXX")" || return 0
   "$@" > "$LIMIT_DIR/said" 2>/dev/null < /dev/null &
   pid=$!
+  trap 'end_tree "$pid"; rm -rf "$LIMIT_DIR"; exit 130' INT TERM HUP
   left=$((seconds * 5))
   while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 0.2; left=$((left - 1)); done
   if [ "$left" -gt 0 ]; then
@@ -100,10 +102,17 @@ within_limit() {  # within_limit SECONDS COMMAND...  ->  its output, or nothing 
 }
 
 without_proxy_values() {  # passes its input on, with the value of every proxy variable replaced by "..."
-  local text value
+  # curl cuts a long value short, and with a raw # / ? in the password it takes the name for the
+  # host. Then only its error number is passed on.
+  local text value account
   text="$(cat)"
   for value in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}" "${ALL_PROXY:-}" "${all_proxy:-}"; do
-    [ -z "$value" ] || text="${text//"$value"/...}"
+    [ -n "$value" ] || continue
+    text="${text//"$value"/...}"
+    account="${value#*://}"
+    case "$account" in *@*) account="${account%@*}" ;; *) continue ;; esac
+    case "$account" in *[#/?]*) ;; *) [ "${#value}" -gt 200 ] || continue ;; esac
+    case "$text" in *"syntax in '...'"*) ;; *) text="$(printf '%s\n' "$text" | sed -n 's/^\(curl: ([0-9]*)\).*/\1 .../p')" ;; esac
   done
   printf '%s\n' "$text"
 }
@@ -118,7 +127,7 @@ use_system_proxy() {
     case "$way" in socks://*|socks5://*) way="socks5h://${way#*://}" ;; esac
     case "$way" in
       http://*|https://*|socks*://*)
-        printf '%s' "$way" | grep -Eq '^[a-z0-9]+://[][A-Za-z0-9._:@%-]+/?$' || continue
+        printf '%s' "$way" | grep -Eq "^[a-z0-9]+://([A-Za-z0-9._~%!\$&'()*+,;=:@-]+@)?[][A-Za-z0-9._:-]+/?\$" || continue
         [ -n "$proxy" ] || proxy="${way%/}" ;;
       ?*) direct="$direct,$host" ;;
     esac
@@ -127,6 +136,7 @@ $found
 EOF
   [ -n "$proxy" ] || return 0
   export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" LOCALM_SETUP_PROXY=1 LOCALM_SETUP_DIRECT="$direct"
+  NO_PROXY="${NO_PROXY:-${no_proxy:-}}"
   export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$direct"
   # curl reads the lower-case name first.
   [ -z "${no_proxy:-}" ] || export no_proxy="$no_proxy,$direct"

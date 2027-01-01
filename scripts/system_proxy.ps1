@@ -6,7 +6,8 @@
 # is reached directly, when a proxy variable is set already, or when Windows has given no
 # answer after 15 seconds.
 # With -Use, dot-sourced: the downloads of this PowerShell follow the person's proxy
-# variable. A variable it cannot follow is left alone, and nothing is printed about it.
+# variable, and programs it starts get that variable with http:// in front and with name and
+# password encoded. A variable it cannot follow is left alone, and nothing is printed about it.
 param([switch]$Use)
 
 function Test-LeftOut([string]$Name) {
@@ -28,13 +29,17 @@ if ($Use) {
             $place = $place.TrimEnd('/')
             if ($place -match '^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?$' -and $account -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') {
                 $way = New-Object Net.WebProxy([Uri]('http://' + $place))
+                $clean = ''
                 if ($account) {
                     $parts = $account.Split(':', 2)
                     $word = ''
                     if ($parts.Count -gt 1) { $word = [Uri]::UnescapeDataString($parts[1]) }
-                    $way.Credentials = New-Object Net.NetworkCredential([Uri]::UnescapeDataString($parts[0]), $word)
+                    $name = [Uri]::UnescapeDataString($parts[0])
+                    $way.Credentials = New-Object Net.NetworkCredential($name, $word)
+                    $clean = [Uri]::EscapeDataString($name) + ':' + [Uri]::EscapeDataString($word) + '@'
                 }
                 [Net.WebRequest]::DefaultWebProxy = $way
+                $env:HTTPS_PROXY = 'http://' + $clean + $place
             }
         }
     } catch { }
@@ -62,8 +67,8 @@ $asking = [PowerShell]::Create().AddScript({
         'HTTPS_PROXY=' + $proxy
         'HTTP_PROXY=' + $proxy
         'LOCALM_SETUP_DIRECT=' + $direct
-        if (-not $env:NO_PROXY) { 'NO_PROXY=' + $direct }
-        elseif ($env:NO_PROXY -match '^[A-Za-z0-9._:/*, \[\]-]+$') { 'NO_PROXY=' + $env:NO_PROXY + ',' + $direct }
+        $mine = @(([string]$env:NO_PROXY) -split '[,; ]+' | Where-Object { $_ -match '^[A-Za-z0-9._:/*\[\]-]+$' })
+        'NO_PROXY=' + (($mine + $direct) -join ',')
     }
 })
 $running = $asking.BeginInvoke()
