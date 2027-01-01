@@ -219,6 +219,11 @@ def _anothers_partial(partial: Path, record: Path) -> bool:
     return models_folder.became_link(models_folder.data_folder(models))
 
 
+def _anothers_partial_text(part_file: Path) -> str:
+    return (f"{part_file} is there already and is not LocaLM's unfinished download, so it "
+            "stays and this download does not start.")
+
+
 def _partial_size(p: Path) -> int:
     """Size of *p* in bytes, or -1 when it cannot be read."""
     try:
@@ -5161,6 +5166,10 @@ def _pull_url_locked(
     already_have = (part_file.stat().st_size
                     if _part_is_resumable(part_file, identity) else 0)
 
+    if not already_have and _anothers_partial(part_file, _part_record_path(part_file)):
+        console.print(f"[red]Download failed:[/red] {escape(_anothers_partial_text(part_file))}")
+        return False
+
     remaining = max(0, total - already_have)
     if not _mm._check_disk_space(_mm.MODELS_DIR, remaining):
         return False
@@ -5368,7 +5377,7 @@ def _register_present_url_file(url: str, name: str, dest: Path,
         name, dest, url, digest=digest, model_type=reg_type, type_user_set=type_user_set,
         architecture=meta.get("architecture"), expert_count=meta.get("expert_count"),
         refresh=bool(recorded) and _entry_has_no_source(name, dest))
-    if registered:
+    if registered and not os.path.lexists(part_file):
         _unlink_quiet(_part_record_path(part_file))
     return _kept_user_type(registered, type_user_set)
 
@@ -5527,10 +5536,22 @@ def _part_is_resumable(part_file: Path, identity: dict) -> bool:
     return rec == identity
 
 
+def _mark_own_partial(part_file: Path) -> None:
+    """Leave a record beside *part_file*, a file of localm's that could not be removed: one that
+    matches no download, so the file is not resumed and still counts as localm's."""
+    try:
+        _part_record_path(part_file).write_text("{}", encoding="utf-8")
+    except OSError as e:
+        logger.debug("could not record that %s is localm's: %s", part_file, e)
+
+
 def _discard_part(part_file: Path) -> None:
-    """Remove the record beside *part_file*, then *part_file* itself."""
+    """Remove the record beside *part_file*, then *part_file* itself. A file that stays keeps a
+    record (:func:`_mark_own_partial`)."""
     _unlink_quiet(_part_record_path(part_file))
     _unlink_quiet(part_file)
+    if os.path.lexists(part_file):
+        _mark_own_partial(part_file)
 
 
 def _start_part(part_file: Path, identity: dict):
@@ -5547,10 +5568,13 @@ def _start_part(part_file: Path, identity: dict):
     """
     rec = _part_record_path(part_file)
     if _anothers_partial(part_file, rec):
-        raise FileExistsError(f"{part_file} is there already and is not LocaLM's unfinished "
-                              "download, so it stays and this download does not start.")
+        raise FileExistsError(_anothers_partial_text(part_file))
     rec.unlink(missing_ok=True)
-    part_file.unlink(missing_ok=True)
+    try:
+        part_file.unlink(missing_ok=True)
+    except OSError:
+        _mark_own_partial(part_file)
+        raise
     f = open(part_file, "xb")
     try:
         rec.write_text(json.dumps(identity), encoding="utf-8")
@@ -5612,6 +5636,10 @@ def _pull_civitai_file_locked(
     # test_a_partial_that_grew_before_the_lock_resumes_from_its_new_end.
     already_have = (part_file.stat().st_size
                     if _part_is_resumable(part_file, identity) else 0)
+
+    if not already_have and _anothers_partial(part_file, _part_record_path(part_file)):
+        console.print(f"[red]Download failed:[/red] {escape(_anothers_partial_text(part_file))}")
+        return False
 
     remaining = max(0, (resolved.size_bytes or 0) - already_have)
     if not _mm._check_disk_space(dest_dir, remaining):

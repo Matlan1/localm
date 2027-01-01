@@ -5,6 +5,7 @@ each surface."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import localm.install_manifest as im
 import localm.model_manager as mm
 from localm import models_folder as mf
 from localm.model_manager import placing, registry as reg_mod
+from tests.test_url_pull_resume import _RangeServer
 
 
 def gguf(path: Path) -> Path:
@@ -1175,3 +1177,59 @@ def test_in_localms_own_folder_an_unfinished_file_without_a_record_still_goes(tm
     part = _part(own, "tiny.gguf", record=False)
     pull._start_part(part, {"url": "v"}).close()
     assert part.read_bytes() == b""
+
+
+def test_another_programs_temp_file_is_not_offered_for_deletion(moved):
+    from localm.model_manager import pending_pulls, pull
+    folder = moved / "models" / "repo" / ".cache" / "huggingface" / "download"
+    folder.mkdir(parents=True)
+    temp = folder / "abc.def.incomplete"
+    temp.write_bytes(b"x" * 100)
+    (folder / "tiny.gguf.lock").write_bytes(b"")
+    assert [o for o in pending_pulls._scan_orphans() if o["path"].name == temp.name] == []
+    pull._write_partial_owner(temp)
+    pull._partial_owner_path(temp).write_text('{"pid": 999999999}', encoding="utf-8")
+    assert [o["path"].name for o in pending_pulls._scan_orphans()] == [temp.name]
+
+
+def _serve(monkeypatch, body: bytes) -> None:
+    """Every request of a URL pull is answered with *body*, with no name lookup."""
+    monkeypatch.setattr("socket.getaddrinfo",
+                        lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    monkeypatch.setattr("localm.netpolicy.pinned_request", _RangeServer(body))
+
+
+def test_a_refused_url_download_is_not_kept_as_an_interrupted_one(moved, monkeypatch):
+    from localm.model_manager import pending_pulls
+    part = _part(moved / "models", "tiny.gguf", record=False)
+    noted = []
+    monkeypatch.setattr(pending_pulls, "note_part", lambda *a, **kw: noted.append(a))
+    _serve(monkeypatch, b"0123456789")
+    assert mm._pull_url("http://example.com/tiny.gguf", "tiny") is False
+    assert part.read_bytes() == b"x" * 100 and noted == []
+
+
+def test_the_record_of_an_unfinished_file_stays_when_the_finished_one_is_there(moved):
+    part = _part(moved / "models", "tiny.gguf", record=True)
+    dest = gguf(moved / "models" / "tiny.gguf")
+    sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+    assert mm._pull_url("http://example.com/tiny.gguf", "tiny", expected_sha256=sha)
+    assert part.with_name(part.name + ".json").exists()
+
+
+def test_localms_unfinished_file_that_cannot_be_removed_keeps_a_record(moved, monkeypatch):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", record=True)
+    real = Path.unlink
+
+    def held(path, *a, **kw):
+        if path == part:
+            raise PermissionError(13, "in use", str(path))
+        return real(path, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", held)
+        with pytest.raises(PermissionError):
+            pull._start_part(part, {"url": "v"})
+        pull._discard_part(part)
+    assert not pull._anothers_partial(part, pull._part_record_path(part))
+    pull._start_part(part, {"url": "v"}).close()
