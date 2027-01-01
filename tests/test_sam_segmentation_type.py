@@ -46,7 +46,7 @@ def _comfy_offline():
 
 
 def _discover(models: Path) -> dict[str, str]:
-    found, _ = _discover_comfy_files(models)
+    found, _ = _discover_comfy_files([models])
     assert found is not None
     return {p.relative_to(models).as_posix(): t for p, t in found.items()}
 

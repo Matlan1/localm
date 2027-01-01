@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """ComfyUI model directory scanner to auto-discover and register media models."""
 
+import os
 from pathlib import Path
 from typing import Optional, NamedTuple
 
@@ -92,7 +93,7 @@ def get_comfy_workdir() -> Optional[str]:
             return workdir
     return cfg.get("comfy_workdir")
 
-def _resolve_explicit_workdir_models_path(workdir: str) -> Path:
+def _resolve_explicit_workdir_models_paths(workdir: str) -> list[Path]:
     """An explicit *workdir* override (the guided Import-from-ComfyUI flow) is
     normally a real ComfyUI checkout root, so its models live at
     <workdir>/models. The one exception is the "Use localm's own ComfyUI"
@@ -104,8 +105,8 @@ def _resolve_explicit_workdir_models_path(workdir: str) -> Path:
     from localm.media.managed_comfy import managed_comfy_paths
     paths = managed_comfy_paths()
     if Path(workdir).resolve() == paths.root.resolve():
-        return paths.models_dir
-    return _models_dir_under(Path(workdir))
+        return [paths.models_dir]
+    return _models_dirs_under(Path(workdir))
 
 
 def _child_dir(parent: Path, name: str) -> Optional[Path]:
@@ -128,12 +129,22 @@ def _looks_like_models_dir(path: Path) -> bool:
         return False
 
 
-def _models_dir_under(root: Path) -> Path:
-    """The models directory for a scan source *root*: a ComfyUI checkout
-    (``root/models``), a StabilityMatrix data directory (``root/Models``) or
-    install folder (``root/Data/Models``), or *root* itself when it already
-    holds model folders. When none exists, ``root/models`` is returned so the
-    caller reports it as not found."""
+def _models_dirs_under(root: Path) -> list[Path]:
+    """The models directories for a scan source *root* (``_models_dir_in``): the one of
+    its ``ComfyUI`` folder when *root* is a portable ComfyUI, and the one of *root*. When
+    neither exists, the ``models`` folder ComfyUI would use is returned so the caller
+    reports it as not found."""
+    from localm.media.comfy_own import comfy_folder
+    places = list(dict.fromkeys((comfy_folder(root), root)))
+    found = [models for models in map(_models_dir_in, places) if models is not None]
+    return found or [places[0] / "models"]
+
+
+def _models_dir_in(root: Path) -> Optional[Path]:
+    """The models directory of *root*: a ComfyUI checkout (``root/models``), a
+    StabilityMatrix data directory (``root/Models``) or install folder
+    (``root/Data/Models``), or *root* itself when it already holds model folders. None
+    when there is none."""
     direct = _child_dir(root, "models")
     if direct is not None:
         return direct
@@ -142,28 +153,26 @@ def _models_dir_under(root: Path) -> Path:
         nested = _child_dir(data, "models")
         if nested is not None:
             return nested
-    if _looks_like_models_dir(root):
-        return root
-    return root / "models"
+    return root if _looks_like_models_dir(root) else None
 
 
-def _resolve_scan_models_path(workdir: Optional[str]) -> Optional[Path]:
-    """Resolve the actual directory scan_comfy_models/preview_comfy_models
+def _resolve_scan_models_paths(workdir: Optional[str]) -> list[Path]:
+    """Resolve the actual directories scan_comfy_models/preview_comfy_models
     should walk. An explicit *workdir* is a one-off override (see
-    _resolve_explicit_workdir_models_path). With none given, this makes the same
+    _resolve_explicit_workdir_models_paths). With none given, this makes the same
     managed-routing check get_comfy_workdir() makes but resolves straight to the
     managed ComfyUI's actual models directory: the managed instance's models
     live directly under <LOCALM_HOME>/comfyui-models, a SIBLING of the checkout
     root, never inside a `models` subfolder under it. Falls back to
-    get_comfy_workdir() + "/models" when not managed. Returns None when nothing
+    get_comfy_workdir() (_models_dirs_under) when not managed. Returns [] when nothing
     is configured or resolvable."""
     if workdir:
-        return _resolve_explicit_workdir_models_path(workdir)
+        return _resolve_explicit_workdir_models_paths(workdir)
     from localm.media.managed_comfy import managed_comfy_active, managed_comfy_paths
     if managed_comfy_active():
-        return managed_comfy_paths().models_dir
+        return [managed_comfy_paths().models_dir]
     wd = get_comfy_workdir()
-    return _models_dir_under(Path(wd)) if wd else None
+    return _models_dirs_under(Path(wd)) if wd else []
 
 
 def get_comfy_api_url() -> str:
@@ -228,27 +237,31 @@ def _type_for_file(path: Path, folder_type: str, component_dirs: dict) -> str:
     return folder_type
 
 
-def _discover_comfy_files(models_path: Path, comfy_url: Optional[str] = None):
-    """Walk *models_path* (pass 1) and, if ComfyUI answers /object_info,
+def _discover_comfy_files(models_paths: list[Path], comfy_url: Optional[str] = None):
+    """Walk *models_paths* (pass 1) and, if ComfyUI answers /object_info,
     reconcile types against its loader specs (pass 2). Shared by scan_comfy_models
     and preview_comfy_models so both use the EXACT same discovery logic.
-    *models_path* is the already-resolved directory to walk (see
-    _resolve_scan_models_path) - a real ComfyUI's <checkout>/models, or the
-    managed instance's own models dir; this function never derives it.
+    *models_paths* are the already-resolved directories to walk (see
+    _resolve_scan_models_paths) - a real ComfyUI's <checkout>/models, or the
+    managed instance's own models dir; this function never derives them. A file
+    that an earlier one of them already gave, through a link, is left out.
 
     Returns (found_files, method). found_files is None (method explains why)
-    only when the models folder itself is missing - the one discovery-level
+    only when no models folder is there - the one discovery-level
     error a caller must treat specially rather than as an empty result."""
-    if not models_path.is_dir():
-        return None, f"none (models folder not found under {models_path})"
+    if not any(models_path.is_dir() for models_path in models_paths):
+        return None, f"none (models folder not found under {models_paths[0]})"
 
     # Pass 1: Walk the local folders
     found_files: dict[Path, str] = {}
     component_dirs: dict[Path, bool] = {}
-    try:
-        folders = sorted(models_path.iterdir())
-    except OSError:
-        folders = []
+    folders: list[Path] = []
+    for models_path in models_paths:
+        try:
+            folders += sorted(models_path.iterdir())
+        except OSError as e:
+            logger.debug("the models folder %s could not be read: %s", models_path, e)
+    seen: dict[str, Path] = {}
     for folder in folders:
         if not folder.is_dir():
             continue
@@ -257,6 +270,8 @@ def _discover_comfy_files(models_path: Path, comfy_url: Optional[str] = None):
             if not path.is_file():
                 continue
             if path.suffix.lower() not in _MODEL_FILE_EXTS:
+                continue
+            if seen.setdefault(os.path.realpath(path), folder.parent) != folder.parent:
                 continue
             found_files[path] = _type_for_file(path, folder_type, component_dirs)
 
@@ -284,11 +299,8 @@ def _discover_comfy_files(models_path: Path, comfy_url: Optional[str] = None):
                                 for opt in options:
                                     opt_norm = opt.replace("\\", "/").lower()
                                     for path in list(found_files):
-                                        try:
-                                            path_rel = path.relative_to(models_path).as_posix().lower()
-                                        except ValueError:
-                                            continue
-                                        if path_rel.endswith(opt_norm):
+                                        if any(path.relative_to(base).as_posix().lower().endswith(opt_norm)
+                                               for base in models_paths if base in path.parents):
                                             found_files[path] = inferred_type
 
     return found_files, method
@@ -306,11 +318,11 @@ def scan_comfy_models(comfy_url: Optional[str] = None, workdir: Optional[str] = 
     which is the one point in this function with a denominator - the directory
     walk above it has none. The GUI route wires this to Job.progress(). A caller
     that passes nothing sees no behavior change."""
-    models_path = _resolve_scan_models_path(workdir)
-    if models_path is None:
+    models_paths = _resolve_scan_models_paths(workdir)
+    if not models_paths:
         return ScanResult(added=0, skipped=0, method="none (comfy_workdir not configured)")
 
-    found_files, method = _discover_comfy_files(models_path, comfy_url)
+    found_files, method = _discover_comfy_files(models_paths, comfy_url)
     if found_files is None:
         return ScanResult(added=0, skipped=0, method=method)
 
@@ -357,12 +369,12 @@ def preview_comfy_models(comfy_url: Optional[str] = None, workdir: Optional[str]
     Returns per-type counts of NEW (not-yet-registered) files plus how many
     discovered files are already registered, so the guided Import-from-ComfyUI
     flow can show what a real scan WOULD do before the user confirms it."""
-    models_path = _resolve_scan_models_path(workdir)
-    if models_path is None:
+    models_paths = _resolve_scan_models_paths(workdir)
+    if not models_paths:
         return ScanPreview(counts={}, already_registered=0,
                             method="none (comfy_workdir not configured)")
 
-    found_files, method = _discover_comfy_files(models_path, comfy_url)
+    found_files, method = _discover_comfy_files(models_paths, comfy_url)
     if found_files is None:
         return ScanPreview(counts={}, already_registered=0, method=method)
 

@@ -932,11 +932,15 @@ def plugin_config(name, key, value):
         console.print(_fmt_field_value(f))
         return
 
+    from ..media import comfy_own
+    before = load_config()
     try:
         _, stored = apply_local_plugin_config(name, key, value)
     except ValueError as e:
         raise click.ClickException(str(e)) from e
     _report_set(name, key, stored)
+    for line in comfy_own.after_save(before, load_config()).lines():
+        console.print(f"[yellow]{escape(line)}[/yellow]")
 
 
 def _report_set(name, key, stored):

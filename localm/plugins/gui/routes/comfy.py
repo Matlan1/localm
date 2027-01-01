@@ -37,7 +37,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 
 from localm import scopes
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
-from localm.inference.http_server import path_formatter, principal_id, require_scope
+from localm.inference.http_server import (caller_is_operator, path_formatter, principal_id,
+                                          require_scope)
 
 # remove_managed_comfy() rmtrees a checkout that can include a full venv and
 # ComfyUI's custom_nodes - potentially tens of thousands of files - with no
@@ -288,7 +289,7 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/api/comfy/remove",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
-    async def comfy_remove(with_models: bool = False):
+    async def comfy_remove(request: Request, with_models: bool = False):
         """Delete localm's managed ComfyUI (and, with with_models, its managed models
         folder) via the shared remove_managed_comfy helper - the same removal the
         `localm comfy remove` CLI runs. The user's own ComfyUI is never touched. A
@@ -319,4 +320,7 @@ def register(app: FastAPI, ctx) -> None:
         if not removed:
             return {"status": "noop",
                     "message": "No managed ComfyUI is installed.", "removed": []}
-        return {"status": "removed", "removed": [str(p) for p in removed]}
+        from localm.media import comfy_own
+        link = await run_in_threadpool_bounded(comfy_own.sync_link, timeout=_REMOVE_TIMEOUT_S)
+        return {"status": "removed", "removed": [str(p) for p in removed],
+                **link.answer(caller_is_operator(request))}

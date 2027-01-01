@@ -2291,6 +2291,30 @@ def restart_comfy(api_url: Optional[str] = None, on_progress=None,
                         workdir=workdir)
 
 
+def _prepare_own_comfy(launch_cmd: str, workdir: Optional[str], cfg: dict, _say) -> str:
+    """Before the person's own ComfyUI is started: make its link match the settings, bring
+    a start script of an earlier LocaLM up to date (``comfy_own.renew_launcher``) and
+    give *launch_cmd* the file of the model folders (``comfy_own.with_paths_file``).
+    Returns the command to run; what could not be written is said and leaves it
+    unchanged."""
+    from localm.media import comfy_own
+    for problem in comfy_own.sync_link(cfg).problems:
+        _say(OwnerText(f"Warning: {problem}", "Warning: the link to LocaLM's models is not as the "
+                                              "settings say."))
+    try:
+        comfy_own.renew_launcher(launch_cmd, workdir)
+    except OSError as e:
+        _say(OwnerText(f"Warning: LocaLM's start script could not be brought up to date ({e}).",
+                       "Warning: LocaLM's start script could not be brought up to date."))
+    try:
+        return comfy_own.with_paths_file(launch_cmd, workdir, cfg)
+    except OSError as e:
+        _say(OwnerText(f"Warning: the list of LocaLM's model folders could not be written ({e}); ComfyUI may not "
+                       "list every model in LocaLM's folder.",
+                       "Warning: ComfyUI may not list every model in LocaLM's folder."))
+        return launch_cmd
+
+
 def _is_managed_target(api_url: str, cfg: Optional[dict] = None) -> bool:
     """Whether *api_url* is localm's own managed ComfyUI and it is the one in
     use. Never raises."""
@@ -2777,6 +2801,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _launched_model_folders[api_url] = registered_folders_in_file()
         _write_launch_record(managed_comfy_paths().extra_model_paths,
                              _launched_model_folders[api_url])
+    elif not own:
+        launch_cmd = _prepare_own_comfy(launch_cmd, workdir, cfg, _say)
 
     _say(OwnerText(f"ComfyUI not running - launching: {launch_cmd}",
                    "ComfyUI is not running - starting it."))

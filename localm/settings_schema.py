@@ -1390,6 +1390,14 @@ CORE_FIELDS: list = [
                  "LocaLM's own ComfyUI\". Mine always uses your own ComfyUI, even when LocaLM has "
                  "one.",
                  group="Media", owner="image", options=["own", "user"], tier=Tier.CONFIG_WRITE),
+    # Owner tier: it decides whether localm writes into the folder of the user's own
+    # ComfyUI. "link" writes custom_nodes/localm_model_paths there (comfy_own.sync_link).
+    SettingField("comfy_downloads", Widget.SELECT, "Downloaded models for your ComfyUI",
+                 "Keep: ComfyUI finds them when LocaLM starts it and its start command takes the folder. "
+                 "Link: at every start with custom nodes on. Save: they lie in your ComfyUI and stay "
+                 "there when LocaLM is removed.",
+                 group="Media", owner="image", options=["localm", "link", "comfyui"],
+                 tier=Tier.OWNER),
     # The GLOBAL fallback behind the per-plugin "Model weight dtype" Media
     # field (MEDIA_PLUGIN_FIELDS "float_type"): the music/video backends read
     # the plugin block's value, else this key. Options must stay identical to

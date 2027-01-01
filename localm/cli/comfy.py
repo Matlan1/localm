@@ -401,7 +401,8 @@ def _report_action(state, payload, what: str) -> None:
 @click.option("-y", "--yes", is_flag=True,
               help="Do not ask for confirmation.")
 @click.option("--models", "with_models", is_flag=True,
-              help="Also delete the managed models folder (comfyui-models). Off "
+              help="Also delete the models folder (comfyui-models), with the models "
+                   "downloaded into it for a ComfyUI of your own. Off "
                    "by default: models are expensive to re-download, so they are "
                    "kept unless you ask.")
 def comfy_remove(yes: bool, with_models: bool) -> None:
@@ -412,6 +413,7 @@ def comfy_remove(yes: bool, with_models: bool) -> None:
     """
     from rich.markup import escape
 
+    from ..media import comfy_own
     from ..media.managed_comfy import (ManagedComfyBusy, managed_comfy_remove_targets,
                                        remove_managed_comfy)
 
@@ -424,6 +426,10 @@ def comfy_remove(yes: bool, with_models: bool) -> None:
     # same reasoning as comfy_status's paths.root/models_dir above.
     listing = "\n".join(f"  {escape(str(t))}" for t in targets)
     console.print(f"This will delete:\n{listing}")
+    theirs = comfy_own.own_downloads() if with_models else []
+    if theirs:
+        console.print(f"[yellow]That includes {len(theirs)} model file(s) downloaded for your own "
+                      "ComfyUI:[/yellow]\n" + "\n".join(f"  {escape(name)}" for name in theirs))
     if not yes and not click.confirm("Remove it?", default=False):
         console.print("[dim]Cancelled.[/dim]")
         return
@@ -443,6 +449,8 @@ def comfy_remove(yes: bool, with_models: bool) -> None:
                       + "\n  ".join(escape(str(f)) for f in failed))
         raise SystemExit(1)
     console.print("[green]Removed localm's managed ComfyUI.[/green]")
+    for line in comfy_own.sync_link().lines():
+        console.print(f"[yellow]{escape(line)}[/yellow]")
 
 
 @comfy_group.command("setup")
@@ -515,6 +523,9 @@ def comfy_setup(copy_custom_nodes) -> None:
     else:
         console.print("Switch to it: localm config comfy_target own "
                       "(currently set to 'user').")
+    from ..media import comfy_own
+    for line in comfy_own.sync_link().lines():
+        console.print(f"[yellow]{escape(line)}[/yellow]")
 
 
 @comfy_group.command("update")

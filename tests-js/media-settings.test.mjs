@@ -293,6 +293,137 @@ test("EXPERIMENTAL comfy_gpu_placement toggle renders in Media and saves via /v1
     "the toggle value reaches the config PATCH");
 });
 
+const DOWNLOADS = { key: "comfy_downloads", widget: "select", label: "Downloaded models for your ComfyUI",
+  help: "help", group: "Media", owner: "image", default: "comfyui", options: ["localm", "link", "comfyui"] };
+const OWN = [{ folder: "D:\\comfy", plugins: ["image", "music", "video"] }];
+const ticks = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+/** The Settings page with the setting of the person's own ComfyUI; *server* has what it answers. */
+async function ownComfyPage(server) {
+  const patches = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const reply = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => "" });
+    if (url === "/v1/config/schema") return reply({ fields: [...SCHEMA.fields, { ...DOWNLOADS, default: server.chosen || "comfyui" }] });
+    if (url === "/v1/media/config") return reply({ ...MEDIA, own_comfy: server.own });
+    if (String(url).startsWith("/v1/media/config/"))
+      return reply({ fields: MEDIA.plugins[0].fields, own_comfy: server.own });
+    if (url === "/api/comfy/managed-status")
+      return reply({ installed: false, state: "not_installed", managed_active: server.managed });
+    if (url === "/v1/config" && opts.method === "PATCH") {
+      patches.push(JSON.parse(opts.body));
+      return reply(server.answer || {});
+    }
+    return reply({ models: [], active: "", conversations: [], plugins: [] });
+  } });
+  await render(win);
+  const find = () => win.document.querySelector('#settings-sec-media select[data-key="comfy_downloads"]');
+  return { win, patches, find };
+}
+
+for (const [answer, said, isError] of [
+  [{ comfy_link_added: true }, /from its next start/, false],
+  [{ warnings: ["The link could not be removed from D:\\comfy: in use."] }, /removed from D:\\comfy: in use/, true],
+]) {
+  test(`saving "Downloaded models for your ComfyUI" says ${Object.keys(answer)[0]}`, async () => {
+    const { win, patches, find } = await ownComfyPage({ own: OWN, answer });
+    const select = find();
+    assert.deepEqual([...select.options].map((o) => o.textContent), ["Keep them in LocaLM's folder",
+      "Keep them in LocaLM's folder and add a link in this ComfyUI", "Save them into this ComfyUI's models folder"]);
+    select.value = "link";
+    select.closest(".media-comfy-box").querySelector("button.btn-primary").click();
+    await ticks();
+    assert.deepEqual(patches, [{ comfy_downloads: "link" }]);
+    const toast = win.document.getElementById("toast");
+    assert.match(toast.textContent, said);
+    assert.equal(toast.className.includes("error"), isError);
+  });
+}
+
+test("where downloads for the own ComfyUI go stands with its folder, one sentence for the choice", async () => {
+  const { win, find } = await ownComfyPage({ own: OWN });
+  const box = find().closest(".media-comfy-box");
+  assert.match(box.textContent, /My own ComfyUI/);
+  assert.match(box.textContent, /Folder: D:\\comfy/);
+  const says = () => find().closest("[data-field-key]").querySelector(".setting-help").textContent;
+  assert.match(says(), /are in your ComfyUI and stay there/);
+  for (const [value, text] of [["localm", /when LocaLM starts it/], ["link", /custom nodes on/]]) {
+    find().value = value;
+    find().dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.match(says(), text);
+  }
+});
+
+test("the line under LocaLM's folder says which ComfyUI cannot be told, and stays right", async () => {
+  const other = { folder: "E:\\other", plugins: ["image"], can_be_told: true };
+  const server = { own: [{ ...OWN[0], can_be_told: false }, other] };
+  const { win, find } = await ownComfyPage(server);
+  const says = () => find().closest("[data-field-key]").querySelector(".setting-help").textContent;
+  assert.match(says(), /are in your ComfyUI and stay there/, "the other choices keep their sentence");
+  find().value = "localm";
+  find().dispatchEvent(new win.Event("change", { bubbles: true }));
+  assert.equal(says(), "LocaLM cannot tell the ComfyUI in D:\\comfy about its folder at the start, so it does not "
+    + "find the files. With the link it finds them.");
+
+  // A save elsewhere changes which one that is; the choice not saved yet stays picked.
+  const save = async (own) => {
+    server.own = own;
+    const sub = win.document.querySelector('.media-subsection[data-plugin="image"]');
+    const box = sub.querySelector('[data-key="delete_outputs"]');
+    box.checked = !box.checked;
+    sub.querySelector(".media-save").click();
+    await ticks();
+    assert.equal(find().value, "localm");
+  };
+  await save([{ ...OWN[0], can_be_told: true }, { ...other, can_be_told: false }]);
+  assert.match(says(), /^LocaLM cannot tell the ComfyUI in E:\\other /);
+  assert.doesNotMatch(says(), /D:\\comfy/);
+  await save([{ ...OWN[0], can_be_told: true }, other]);
+  assert.match(says(), /when LocaLM starts it/);
+});
+
+test("the line is right as soon as the page opens with LocaLM's folder chosen", async () => {
+  const { find } = await ownComfyPage({ own: [{ ...OWN[0], can_be_told: false }], chosen: "localm" });
+  assert.match(find().closest("[data-field-key]").querySelector(".setting-help").textContent,
+    /^LocaLM cannot tell the ComfyUI in D:\\comfy /);
+});
+
+test("the setting is not there without an own ComfyUI in use, and comes and goes with it", async () => {
+  const server = { own: [], managed: true };
+  const { win, find } = await ownComfyPage(server);
+  assert.equal(find(), null);
+  const host = win.document.createElement("div");
+  const again = async (own, managed) => {
+    Object.assign(server, { own, managed });
+    await win.renderManagedComfyPanel(host, {});
+    await ticks();
+  };
+  await again(OWN, false);
+  assert.ok(find(), "LocaLM's own ComfyUI was removed");
+  await again([], true);
+  assert.equal(find(), null, "LocaLM's own ComfyUI is in use again");
+});
+
+test("the setting follows a folder saved for one of the three", async () => {
+  const server = { own: [] };
+  const { win, find } = await ownComfyPage(server);
+  server.own = [OWN[0], { folder: "E:\\other", plugins: ["image"] }];
+  const sub = win.document.querySelector('.media-subsection[data-plugin="image"]');
+  sub.querySelector('[data-key="delete_outputs"]').checked = true;
+  sub.querySelector(".media-save").click();
+  await ticks();
+  assert.match(find().closest(".media-comfy-box").textContent, /Folder for Image: E:\\other/);
+});
+
+test("the settings search finds the setting in its box", async () => {
+  const { win, find } = await ownComfyPage({ own: OWN });
+  const search = win.document.getElementById("settings-filter");
+  search.value = "comfy_downloads";
+  search.dispatchEvent(new win.Event("input", { bubbles: true }));
+  const row = find().closest("[data-field-key]");
+  assert.ok(!row.classList.contains("filter-hidden") && !row.classList.contains("view-hidden"));
+  assert.ok(row.closest(".settings-section").classList.contains("active"));
+});
+
 test("R14: in each media subsection the dropdown renders before the checkboxes", async () => {
   // The server field order: folders and text, then selects, then toggles.
   const ORDERED = { plugins: [{ plugin: "image", label: "Image", fields: [

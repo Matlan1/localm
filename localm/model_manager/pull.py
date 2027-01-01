@@ -2820,12 +2820,16 @@ def _pull_gguf_file(
         with contextlib.ExitStack() as locks:
             for part in all_parts:
                 locks.enter_context(_part_lock(part))
-            return _pull_gguf_file_locked(
+            done = _pull_gguf_file_locked(
                 repo_id, all_parts, remote_dir, model_name, base_dir, stage_dir,
                 expected_sha256=expected_sha256, redownload=redownload, register=register,
                 model_type=model_type, dest_dir=dest_dir, type_is_auto=type_is_auto,
                 mmproj_spec=mmproj_spec, pinned_starter=pinned_starter, revision=revision,
                 type_user_set=type_user_set)
+        if done and dest_dir is not None:
+            from localm.media.comfy_own import note_download
+            note_download(dest)
+        return done
     except PullInFlight as e:
         console.print(f"[red]Download already in progress:[/red] {escape(str(e))}")
         return False
@@ -6126,8 +6130,7 @@ def _pull_civitai_file(
     """Download one file from a CivitAI model VERSION id and register it into
     localm's own registry.json eagerly.
 
-    The file goes into the ComfyUI-subfoldered tree of whichever ComfyUI
-    instance is currently active (managed or external - see
+    The file goes into the folder for the ComfyUI the image plugin uses (see
     media.managed_comfy.comfy_models_dest_dir), and into localm's own models
     folder when no ComfyUI is set up, where the native media backends find it
     through the registry.
@@ -6157,6 +6160,7 @@ def _pull_civitai_file(
     from rich.markup import escape
 
     from . import sources as _sources
+    from localm.media.comfy_own import note_download
     from localm.media.managed_comfy import comfy_models_dest_dir
 
     try:
@@ -6175,7 +6179,7 @@ def _pull_civitai_file(
 
     reg_type = resolved.model_type if model_type == "auto" else model_type
 
-    dest_dir = comfy_models_dest_dir(resolved.comfy_subfolder)
+    dest_dir = comfy_models_dest_dir(resolved.comfy_subfolder, plugin="image")
     if dest_dir is None:
         dest_dir = _mm.MODELS_DIR
 
@@ -6257,10 +6261,13 @@ def _pull_civitai_file(
                 return _already_here()
             if redownload and _civitai_refuse_replacing(dest, resolved):
                 return False
-            return _pull_civitai_file_locked(
+            done = _pull_civitai_file_locked(
                 version_id, resolved, dest, verify_digest=verify_digest,
                 register=register, model_name=model_name, reg_type=reg_type,
                 type_user_set=type_user_set)
+        if done:
+            note_download(dest)
+        return done
     except PullInFlight as e:
         console.print(f"[red]Download already in progress:[/red] {escape(str(e))}")
         return False

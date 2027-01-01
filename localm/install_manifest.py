@@ -39,7 +39,8 @@ while it could touch the user's profile is reported as a note.
 
 Stdlib only, plus ``localm._home_cfg``, ``localm.models_folder`` (the names localm uses in
 its data folder) and, inside the functions that read the manifest and list the files to
-remove, ``localm.storekit`` and ``localm.procs``; these need the stdlib only themselves.
+remove, ``localm.storekit``, ``localm.procs`` and ``localm.comfy_link`` (the link in a
+ComfyUI of the user's own); these need the stdlib only themselves.
 """
 
 from __future__ import annotations
@@ -1757,12 +1758,19 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
         items.append(_Item("Your web browser", "note", "note",
                            "it may keep copies of recent chats until you clear its "
                            "site data for the address LocaLM ran on"))
+    from localm import comfy_link
     for d, mode, pre, parents, recorded, others in _data_dirs(root, m):
         dp = Path(d)
         if not dp.exists():
             if recorded:
                 items.append(_Item(d, "data", "gone"))
             continue
+        for comfy in comfy_link.read_state(dp)["links"]:
+            if not comfy_link.link_folder(comfy).is_dir():
+                continue
+            items.append(_Item(comfy, "comfy-link", "keep" if others else "remove",
+                               "the LocaLM install in " + ", ".join(others)
+                               + " uses the link in this ComfyUI too" if others else "", d))
         size, count, complete = _tree_size(dp)
         info = {"path": d, "mode": mode, "bytes": size, "files": count,
                 "complete": complete, "delete": purge_data, "entries": [],
@@ -2408,6 +2416,23 @@ def _classify(report: dict, it: _Item, *, force: bool, dry_run: bool,
             report["failed"].append((label, f"could not edit it: {e}"))
             return
         if n:
+            report["removed"].append(label)
+        else:
+            report["skipped"].append((label, "already gone"))
+        return
+    if it.kind == "comfy-link":
+        from localm import comfy_link
+        label = str(comfy_link.link_folder(it.path))
+        if dry_run:
+            report["removed"].append(label)
+            return
+        try:
+            gone = comfy_link.remove_link(it.path, it.root)
+        except OSError as e:
+            report["refused"].append((label, f"could not remove it: {e} - delete it by hand"))
+            report["partial"] = True
+            return
+        if gone:
             report["removed"].append(label)
         else:
             report["skipped"].append((label, "already gone"))

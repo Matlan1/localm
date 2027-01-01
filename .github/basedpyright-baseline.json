@@ -3262,16 +3262,6 @@
                 }
             }
         ],
-        "./localm/media/managed_comfy.py": [
-            {
-                "code": "reportOptionalMemberAccess",
-                "range": {
-                    "startColumn": 28,
-                    "endColumn": 31,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./localm/media/managed_comfy_provision.py": [
             {
                 "code": "reportAttributeAccessIssue",

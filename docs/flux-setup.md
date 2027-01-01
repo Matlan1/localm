@@ -164,7 +164,8 @@ ComfyUI. This needs a running ComfyUI. **Launch ComfyUI** on the same card start
 for music, run `localm plugin config music workdir PATH`.
 
 In Settings > Media, you set these for images, music and video separately. An empty field uses the shared value. Only **ComfyUI to use**,
-the launch timeout, **Suppress ComfyUI's web page on launch** and **Split media across GPUs** apply to all three there.
+the launch timeout, **Suppress ComfyUI's web page on launch**, **Split media across GPUs** and **Downloaded models for your ComfyUI**
+apply to all three there. The last one is in the box **My own ComfyUI**, which is there while your own ComfyUI is in use.
 
 | Setting | Key | Default |
 |---|---|---|
@@ -179,9 +180,39 @@ the launch timeout, **Suppress ComfyUI's web page on launch** and **Split media 
 | Fast GGUF dequant (fp16) | `comfy_fast_dequant` | On. Speeds up GGUF models of the FLUX type. |
 | Model weight dtype, for music and video | `comfy_float_type` | The workflow's own. The `fp8` choices need less memory. No effect on GGUF models. |
 | Split media across GPUs (experimental) | `comfy_gpu_placement` | Off. Puts text encoder and VAE on a second card. |
+| Downloaded models for your ComfyUI | `comfy_downloads` | `comfyui`: in the `models` folder of your ComfyUI. See [below](#where-downloaded-models-go). |
 
 The folder, command and address are not used while localm's own ComfyUI is installed and in use. The environment variable
 `FLUX_API_URL` still is: if it is set, localm uses that address in place of its own ComfyUI.
+
+## Where downloaded models go
+
+When you download a model from CivitAI, or one that a workflow needs, for your own ComfyUI, the setting **Downloaded models for your
+ComfyUI** in Settings > Media decides where it goes. In a terminal it is `localm config comfy_downloads VALUE`.
+
+| Value | Where the file goes | When your ComfyUI lists it |
+|---|---|---|
+| `comfyui` (default) | The `models` folder of your ComfyUI | Always |
+| `localm` | `comfyui-models` in the [data folder](data.md) | When localm started ComfyUI and could tell it about the folder |
+| `link` | The same folder | However you start ComfyUI, from its next start |
+
+- **`localm`:** when localm starts ComfyUI, it adds `--extra-model-paths-config` with a file that names its folders. It does so only if
+  the start command runs `main.py` with Python, or a script that passes its arguments on to `main.py` (`%*` in a `.bat` file, `"$@"` in
+  a `.sh` file). The start script that localm itself can create does; the `run_nvidia_gpu.bat` of the portable ComfyUI does not.
+
+  If localm cannot tell your ComfyUI, also because it runs on another computer, it says so under the choice and when you save the setting.
+- **`link`:** localm puts a small folder, `localm_model_paths`, into `custom_nodes` of your ComfyUI. ComfyUI reads localm's folders
+  through it at every start, unless custom nodes are switched off. Another choice, another ComfyUI folder or uninstalling localm
+  removes it again. If it cannot be written, or your ComfyUI folder is on the network, the setting is not saved and localm says why.
+
+With `localm` or `link`, ComfyUI also gets the folders of the models you added to localm yourself, as they were when localm last
+started it or you last changed these settings. Files that are already in your ComfyUI stay there.
+
+If the folder you set has ComfyUI in a `ComfyUI` folder, as the portable package does, downloads go to the `models` folder in there,
+the one ComfyUI always lists. A `models` folder beside it stays as it is, and localm still finds the models in it.
+
+A model from CivitAI goes to the ComfyUI that images use. All of this is about your own ComfyUI, not
+[localm's own](managed-comfyui.md).
 
 ## Copies that ComfyUI keeps
 

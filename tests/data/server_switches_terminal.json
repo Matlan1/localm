@@ -11,6 +11,7 @@
  "localm/inference/backends/llamacpp/llama.py": 1,
  "localm/install_manifest.py": 1,
  "localm/media/comfy_client.py": 1,
+ "localm/media/comfy_own.py": 1,
  "localm/media/koboldcpp/runtime.py": 1,
  "localm/media/managed_comfy.py": 1,
  "localm/media/sdcpp/pairing.py": 3,

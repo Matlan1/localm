@@ -99,7 +99,7 @@ class TestGetComfyWorkdirManagedAwareness:
         asked = []
         with patch.object(scan, "comfy_object_info",
                           side_effect=lambda url, *a, **k: asked.append(url)):
-            scan._discover_comfy_files(models)
+            scan._discover_comfy_files([models])
         assert asked == [_COMFY_LOOPBACK_DEFAULT]
 
     def test_api_url_plugin_override_to_a_lan_host_is_kept(self, comfy_home):

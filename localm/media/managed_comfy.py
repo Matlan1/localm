@@ -21,7 +21,8 @@ ComfyUI is NEVER modified.
 Layout under LOCALM_HOME:
   <HOME>/comfyui/          the managed ComfyUI checkout + its own venv (S2/S3)
   <HOME>/comfyui-models/   the localm-managed models dir (extra_model_paths.yaml
-                           also points ComfyUI at the user's existing models)
+                           also points ComfyUI at the user's existing models); it also
+                           holds downloads for a ComfyUI of the user's own (comfy_own)
 """
 
 from __future__ import annotations
@@ -84,7 +85,7 @@ REGISTERED_TYPE_FOLDERS = {
     "textual-inversion": "embeddings",
 }
 REGISTERED_SECTION = "localm_registered"
-_GENERATED_SECTIONS = ("localm_managed", "user_comfyui", REGISTERED_SECTION)
+_GENERATED_SECTIONS = ("localm_managed", "user_comfyui", "user_comfyui_beside", REGISTERED_SECTION)
 
 
 @dataclass(frozen=True)
@@ -398,6 +399,17 @@ class ComfyTarget:
     managed: bool
 
 
+def plugin_comfy_blocks(cfg: dict, plugin: Optional[str] = None) -> dict[str, dict]:
+    """``{media plugin: its comfy settings}`` as they count in *cfg*
+    (``media_config.resolve_config``), for *plugin* alone or for every media plugin."""
+    from localm.plugins.media_config import MEDIA_PLUGINS, resolve_config
+    out = {}
+    for name in (plugin,) if plugin else MEDIA_PLUGINS:
+        block = resolve_config(name, cfg)[0].get("comfy")
+        out[name] = block if isinstance(block, dict) else {}
+    return out
+
+
 def resolve_comfy_target(cfg: Optional[dict] = None,
                          plugin: Optional[str] = None) -> ComfyTarget:
     """THE single coexistence resolver. Returns the managed instance's (api_url,
@@ -427,10 +439,7 @@ def resolve_comfy_target(cfg: Optional[dict] = None,
     from localm.media.comfy_client import default_api_url
     workdir = cfg.get("comfy_workdir")
     if plugin:
-        from localm.plugins.media_config import resolve_config
-        block, _warning = resolve_config(plugin, cfg)
-        comfy_blk = block.get("comfy") if isinstance(block.get("comfy"), dict) else {}
-        workdir = comfy_blk.get("workdir") or workdir
+        workdir = plugin_comfy_blocks(cfg, plugin)[plugin].get("workdir") or workdir
     return ComfyTarget(api_url=default_api_url(),
                        workdir=workdir, launch_cmd=None,
                        managed=False)
@@ -438,21 +447,22 @@ def resolve_comfy_target(cfg: Optional[dict] = None,
 
 def comfy_models_dest_dir(subfolder: str, cfg: Optional[dict] = None,
                           plugin: Optional[str] = None) -> Optional[Path]:
-    """Absolute ``models/<subfolder>`` directory for whichever ComfyUI
-    ``resolve_comfy_target()`` says is currently active - the destination a
-    downloaded model file needs to land in for THAT ComfyUI to see it.
+    """Where a downloaded *subfolder* model for the ComfyUI in use
+    (``resolve_comfy_target()``) goes.
 
     Managed -> ``<LOCALM_HOME>/comfyui-models/<subfolder>``. External with a
     configured workdir (per-plugin when *plugin* is given, else the legacy
-    global ``comfy_workdir``) -> ``<workdir>/models/<subfolder>``. External
-    with no workdir configured anywhere -> None: there is no known-safe
-    filesystem location to write into, and the caller must say so plainly
-    rather than guessing."""
+    global ``comfy_workdir``) -> ``<folder with main.py>/models/<subfolder>``, or the
+    managed one's folder unless ``comfy_downloads`` is ``comfyui``. External with no workdir
+    configured anywhere -> None: there is no known-safe filesystem location to
+    write into, and the caller must say so plainly rather than guessing."""
+    from localm.media import comfy_own
+    cfg = cfg if cfg is not None else localm_config.load_config()
     target = resolve_comfy_target(cfg, plugin=plugin)
-    if target.managed:
+    if target.managed or (target.workdir and comfy_own.choice(cfg) != comfy_own.SAVE_THERE):
         return managed_comfy_paths().models_dir / subfolder
     if target.workdir:
-        return Path(target.workdir) / "models" / subfolder
+        return comfy_own.comfy_folder(target.workdir) / "models" / subfolder
     return None
 
 
@@ -466,29 +476,29 @@ def comfy_models_dest_dir(subfolder: str, cfg: Optional[dict] = None,
 #  code.                                                                       #
 # --------------------------------------------------------------------------- #
 
+def models_dir_entry(base: Path) -> dict:
+    """The extra_model_paths entry for a folder *base* laid out like ComfyUI's ``models``."""
+    return {"base_path": str(base), **{t: t for t in _MODEL_FOLDER_TYPES}}
+
+
 def build_extra_model_paths_config(cfg: Optional[dict] = None) -> dict:
     """The extra_model_paths structure as a plain dict: one entry per model
     source, each ``{base_path, <type>: <subdir>, ...}``.
 
     Always includes the localm-managed models dir. When ``comfy_workdir`` is
     known, also includes the user's existing ComfyUI models dir
-    (``<comfy_workdir>/models``), so the managed ComfyUI sees the user's models
-    with zero copying. Structured so the user can hand-add more entries."""
+    (``models`` in its folder with ``main.py``) and the ``models`` folder in
+    ``comfy_workdir`` itself when that is another (``comfy_own.model_folders``), so the
+    managed ComfyUI sees the user's models with zero copying. Structured so the user can hand-add more entries."""
     cfg = cfg if cfg is not None else localm_config.load_config()
+    from localm.media.comfy_own import model_folders
     paths = managed_comfy_paths()
-
-    def _entry(base: Path) -> dict:
-        e = {"base_path": str(base)}
-        for t in _MODEL_FOLDER_TYPES:
-            e[t] = t
-        return e
-
-    config: dict = {"localm_managed": _entry(paths.models_dir)}
+    config: dict = {"localm_managed": models_dir_entry(paths.models_dir)}
 
     workdir = cfg.get("comfy_workdir")
     if workdir:
-        # Standard ComfyUI stores models under <workdir>/models/<type>.
-        config["user_comfyui"] = _entry(Path(workdir) / "models")
+        for name, folder in zip(("user_comfyui", "user_comfyui_beside"), model_folders(workdir), strict=False):
+            config[name] = models_dir_entry(folder)
     registered = registered_model_folders()
     if registered:
         config[REGISTERED_SECTION] = registered
@@ -687,6 +697,26 @@ def _yaml_squote(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
+def section_yaml(config: dict) -> list[str]:
+    """The sections of *config* (``build_extra_model_paths_config``) as YAML lines, an
+    empty line after each."""
+    lines: list[str] = []
+    for name, entry in config.items():
+        lines.append(f"{name}:")
+        if "base_path" in entry:
+            lines.append(f"  base_path: {_yaml_squote(str(entry['base_path']))}")
+        for key, val in entry.items():
+            if key == "base_path":
+                continue
+            if isinstance(val, list):
+                lines.append(f"  {key}: |-")
+                lines.extend(f"    {item}" for item in val)
+            else:
+                lines.append(f"  {key}: {_yaml_squote(str(val))}")
+        lines.append("")
+    return lines
+
+
 def render_extra_model_paths(cfg: Optional[dict] = None,
                              problems: Optional[list] = None,
                              previous: Optional[str] = None) -> str:
@@ -703,27 +733,17 @@ def render_extra_model_paths(cfg: Optional[dict] = None,
         "# Tells this ComfyUI where to find models WITHOUT copying them:",
         "#   localm_managed = localm's own managed models dir",
         "#   user_comfyui   = your existing ComfyUI's models (when localm knows it)",
+        "#   user_comfyui_beside = the models folder beside your ComfyUI's folder, if there is one",
         f"#   {REGISTERED_SECTION} = the folders of the models registered with localm",
         "#   user_extra_<name> = the model locations in your ComfyUI's own extra_model_paths.yaml",
         "# Rewritten before localm starts this ComfyUI. A section of your own is kept.",
         "",
+        *section_yaml(config),
     ]
-    for name, entry in config.items():
-        lines.append(f"{name}:")
-        if "base_path" in entry:
-            lines.append(f"  base_path: {_yaml_squote(str(entry['base_path']))}")
-        for key, val in entry.items():
-            if key == "base_path":
-                continue
-            if isinstance(val, list):
-                lines.append(f"  {key}: |-")
-                lines.extend(f"    {item}" for item in val)
-            else:
-                lines.append(f"  {key}: {_yaml_squote(str(val))}")
-        lines.append("")
     workdir = (cfg if cfg is not None else localm_config.load_config()).get("comfy_workdir")
     if workdir:
-        copied = user_extra_model_paths_sections(Path(workdir), problems)
+        from localm.media.comfy_own import comfy_folder
+        copied = user_extra_model_paths_sections(comfy_folder(workdir), problems)
         if copied:
             lines.append("# Copied from your ComfyUI's own extra_model_paths.yaml:")
             lines.extend(copied)

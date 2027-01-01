@@ -64,7 +64,8 @@ connections from this computer only.
 Models are shared, not copied. localm's own ComfyUI sees the files in:
 
 - `comfyui-models` in the [data folder](data.md)
-- the `models` folder of your own ComfyUI, if `comfy_workdir` is set, and the folders in its `extra_model_paths.yaml`
+- the `models` folder of your own ComfyUI, if `comfy_workdir` is set, and the folders in its `extra_model_paths.yaml`. A portable
+  ComfyUI has both in its `ComfyUI` folder. If the folder you set also has a `models` folder of its own, those models count too.
 - the folders of models that you added to localm, if ComfyUI can use their type
 
 It reads this list when it starts. If you add a model while it runs, restart it with `localm comfy restart`.
@@ -75,6 +76,8 @@ To use a model that ComfyUI has in localm too, open **Models** and look under "A
 |---|---|
 | **Re-scan ComfyUI folder** | The models of the ComfyUI in use |
 | **Import from ComfyUI...** | A ComfyUI folder you choose |
+
+If that folder has a `ComfyUI` folder in it and a `models` folder beside that one, localm looks in both.
 
 ## Start, stop and check
 
@@ -126,6 +129,9 @@ localm comfy update --reinstall-requirements
 localm comfy remove              # keeps the models
 localm comfy remove --models     # also deletes the comfyui-models folder
 ```
+
+`comfyui-models` also holds what you [downloaded for your own ComfyUI](flux-setup.md#where-downloaded-models-go). With `--models`,
+the command names those files before it asks.
 
 This deletes the whole `comfyui` folder in the data folder, after asking, with the results and custom nodes in it. Images,
 music and videos then use your own ComfyUI if you have one set up, or localm's built-in engines.

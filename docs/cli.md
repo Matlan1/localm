@@ -767,7 +767,7 @@ localm comfy stop
 | `--media NAME` | `start` | Uses the settings of `image`, `music` or `video` | the first one installed |
 | `--reinstall-requirements` | `update` | Also updates its Python packages, which can be several GB | |
 | `--commit ID` | `update` | Moves to this ComfyUI commit | the version for this LocaLM |
-| `--models` | `remove` | Also deletes the `comfyui-models` folder | keeps it |
+| `--models` | `remove` | Also deletes the `comfyui-models` folder, with the models downloaded for your own ComfyUI | keeps it |
 | `-y`, `--yes` | `remove` | Does not ask | asks |
 
 - `start` and `restart` need a running LocaLM server.

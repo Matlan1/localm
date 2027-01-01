@@ -1176,7 +1176,7 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_schedules`, `coder_tests_while_working`, `coder_tests_at_end`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
 | Browser | `browser_enabled`, `browser_engine`, `browser_allow`, `browser_deny`, `browser_custom_domain_rules` |
 | Knowledge | `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode` |
-| ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir` |
+| ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir`, `comfy_downloads` |
 | Page | `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `canvas_allow_navigation`, `settings_view`, `settings_custom`, `settings_help` |
 | Updates and reports | `update_url`, `update_token`, `update_allow_prerelease`, `update_ignore_net_policy`, `bugreport_upload_url`, `bugreport_upload_token` |
 

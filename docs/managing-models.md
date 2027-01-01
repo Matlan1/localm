@@ -48,7 +48,8 @@ localm pull bartowski/Qwen2.5-7B-Instruct-GGUF:Qwen2.5-7B-Instruct-Q4_K_M.gguf -
 - A model split into several files is downloaded completely if you name one of its parts.
 - A whole repository means every file in it. GGUF repositories often hold the same model in many sizes, so name one file there.
 - Language models that are not GGUF need [PyTorch](gpu-setup.md#huggingface-transformers-pytorch) to run.
-- Files go to the `models` folder in your [data folder](data.md). A CivitAI file can go to ComfyUI instead.
+- Files go to the `models` folder in your [data folder](data.md). If a ComfyUI is set up, a CivitAI file
+  goes to the `comfyui-models` folder beside it, or, with a ComfyUI of your own, [where you chose](flux-setup.md#where-downloaded-models-go).
 - LocaLM compares a file from Hugging Face with the checksum published there, and says so if there is none.
 
 Two useful options are `--name`, which sets the name in LocaLM, and `--sha256`, which refuses a single file with another checksum.
