@@ -186,4 +186,14 @@ LINTERS = (
            reads=("*.cmake", "vcpkg.json", "conanfile.*"),
            finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*):(?P<line>\d+):\d+: (?:fatal )?(?P<rest>error: .+)$",   # gcc, clang
                     r"^[ \t]*(?:\d+>)?(?P<file>\S.*?)\((?P<line>\d+)(?:,\d+)?\) ?: (?:fatal )?(?P<rest>error C\d+: .+?)(?: \[[^\[\]\n]*\])?$")),
+    Linter("shellcheck", ("shell",), "shellcheck", ("--format=gcc",), (".shellcheckrc", "shellcheckrc"),
+           finding=(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*):(?P<line>\d+):\d+: (?P<rest>(?:error|warning|note): .+)$",),
+           skips=r"^(?P<file>[^:\n]+):(?P<line>\d+):\d+: error: (?P<rest>ShellCheck only supports .+) \[SC1071\]$"),
+    Linter("shfmt", ("shell",), "shfmt", ("--filename={file}",), formats=True,
+           says={".editorconfig": r"^\[[^\]\n]*\b(?:sh|bash|bats)\b[^\]\n]*\][^\n]*\n(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*"
+                                  r"(?:indent_style|shell_variant|binary_next_line|switch_case_indent|space_redirects|function_next_line"
+                                  r"|keep_padding|simplify)[ \t]*="}),
+    Linter("PSScriptAnalyzer", ("powershell",), "pwsh", ("-NoProfile", "-NonInteractive", "-Command", "{analyze}"),
+           ("PSScriptAnalyzerSettings.psd1",), over="project", count=r"^analyzed (?P<count>\d+) files$",
+           instead=((r"PSScriptAnalyzer was not found", "the module PSScriptAnalyzer is not installed"),)),
 )

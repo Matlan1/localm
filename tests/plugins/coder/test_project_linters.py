@@ -131,6 +131,15 @@ _CASES = {
                    (0, "\n1 file inspected, no offenses detected\n"), (1, "psych/parser.rb:62: (ROOT/.standard.yml): did not find expected node content (Psych::SyntaxError)\n"),
                    "lib/a.rb: C: [Correctable] Layout/SpaceInsideParens", "did not find expected node content"),
 }
+_CASES |= {
+    "shellcheck": ({".shellcheckrc": ""}, "run.sh", (1, "run.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]\n"),
+                   (0, ""), (2, "shellcheck: .shellcheckrc: openBinaryFile: permission denied\n"), "run.sh: note: Double quote",
+                   "permission denied"),
+    "PSScriptAnalyzer": ({"PSScriptAnalyzerSettings.psd1": "@{}"}, "a.ps1",
+                         (1, "./a.ps1:1:1: Warning: 'gci' is an alias. [PSAvoidUsingCmdletAliases]\nanalyzed 1 files\n"),
+                         (0, "analyzed 1 files\n"), (3, "PSScriptAnalyzer was not found\n"), "a.ps1: Warning: 'gci' is an alias",
+                         "the module PSScriptAnalyzer is not installed"),
+}
 # Formatter: its settings, a file, its text, the text it wants, the error output of a run with broken settings.
 _FORMATTERS = {
     "black": ({"pyproject.toml": "[tool.black]\n"}, "src/a.py", _BAD_PY, "def add(a, b):\n    return a + b\n", "Error: Could not open file 'pyproject.toml': Expected ']' at the end of a table declaration"),
@@ -139,8 +148,10 @@ _FORMATTERS = {
     "rustfmt": ({"rustfmt.toml": ""}, "src/a.rs", "pub fn   add(a:i32)->i32{a}\n", "pub fn add(a: i32) -> i32 {\n    a\n}\n", "Could not parse TOML: TOML parse error at line 1, column 14"),
     "clang-format": ({".clang-format": ""}, "src/a.c", "int   add(int a){return a;}\n", "int add(int a) { return a; }\n", "ROOT/.clang-format:2:16: error: Could not find closing ]!"),
 }
+_FORMATTERS["shfmt"] = ({".editorconfig": "[*.sh]\nindent_style = space\n"}, "run.sh", "if true; then\n\techo a\nfi\n",
+                        "if true; then\n    echo a\nfi\n", "run.sh:1:1: not a valid statement")
 # Those that do not say which files they look at, or say it in a file of the build that is not there in these cases.
-_SILENT = {"phpstan", "psalm", "phpcs", "golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
+_SILENT = {"shellcheck", "phpstan", "psalm", "phpcs", "golangci-lint", "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "ktlint", "detekt", "dotnet format", "fantomas", "clang-tidy"}
 
 
 class _Bench:
@@ -280,6 +291,8 @@ _STARTED = {
     "phpcs": "php vendor/bin/phpcs -q --no-cache --report=emacs src/A.php", "pint": "php vendor/bin/pint --test src/A.php",
     "rubocop": f"ruby -S rubocop {_LINE_ENDS}--force-exclusion --cache false --format emacs --format simple lib/a.rb", "standardrb": f"ruby -S standardrb {_LINE_ENDS}--no-fix --force-exclusion --format emacs --format simple lib/a.rb",
     "clang-tidy": "clang-tidy --quiet -p BUILD bad.c", "black": "python3 -m black -q - --stdin-filename src/a.py", "prettier": "prettier --stdin-filepath src/a.js",
+    "shellcheck": "shellcheck --format=gcc run.sh", "shfmt": "shfmt --filename=run.sh",
+    "PSScriptAnalyzer": f"pwsh -NoProfile -NonInteractive -Command {predone_checks._analysis(['a.ps1'])}",
     "biome format": "biome format --stdin-file-path=src/a.js", "rustfmt": "rustfmt --edition 2015 --emit stdout", "clang-format": "clang-format --assume-filename=src/a.c",
 }
 _RUST, _NPM = {"RUSTUP_AUTO_INSTALL": "0", "CARGO_NET_OFFLINE": "true"}, {"npm_config_offline": "true"}

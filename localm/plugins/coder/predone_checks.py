@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -272,6 +273,8 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
         return next(([str(place)] for place in places if place.is_file()), None)
     exe = find_ruff() if start == "ruff" else (
         context.tool(linter.languages[0], start, cwd) if context is not None else None) or resolve_tool(start, cwd)
+    if not exe and start == "pwsh" and sys.platform == "win32":        # Windows PowerShell reads the same
+        exe = (context.tool(linter.languages[0], "powershell", cwd) if context is not None else None) or resolve_tool("powershell", cwd)
     return [exe] if exe else None
 
 
@@ -383,6 +386,21 @@ def _tool_command(cwd: Path, name: str, files: list[str],
 _GO_REPORTS = ("json", "tab", "html", "checkstyle", "code-climate", "junit-xml", "teamcity", "sarif")
 
 
+def _analysis(files: list[str]) -> str:
+    """The PowerShell text that has PSScriptAnalyzer check *files* with the project's ``PSScriptAnalyzerSettings.psd1``, one line
+    for each problem. Raises ``NotRunnable`` when the names are too long for one command."""
+    from .script_tests import _COMMAND_ROOM, _quoted
+    named = ",".join(_quoted(f"./{file}") for file in files)
+    text = ("$ErrorActionPreference = 'Stop'; if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not "
+            f"found'; exit 3 }}; $found = 0; foreach ($f in @({named})) {{ Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
+            "-Settings ./PSScriptAnalyzerSettings.psd1 | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
+            "[int]$_.Line, [int]$_.Column, $_.Severity, ($_.Message -replace '\\s+', ' '), $_.RuleName } }; "
+            f"'analyzed {len(files)} files'; if ($found) {{ exit 1 }}")
+    if len(text) > _COMMAND_ROOM:
+        raise NotRunnable("there are too many files to name in one command")
+    return text
+
+
 def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     """*argv* with its ``{words}`` filled in: the first of the *files*, the edition of its Rust crate, the id of the
     execution that sets up Maven's checkstyle, where Go takes modules from, the options with which golangci-lint prints
@@ -410,6 +428,8 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             return "vendor" if (cwd / "vendor" / "modules.txt").is_file() else "readonly"
         if word.group(1) == "patterns":
             return ",".join(map(_pattern, files))
+        if word.group(1) == "analyze":
+            return _analysis(files)
         if word.group(1) == "cache":
             cache = replace(_BY_NAME["black"], reports=("cache[-_]dir",))
             return "--no-cache" if any([*_named_files(folder / "pyproject.toml", cache)] for folder in (cwd / file).parents
@@ -430,7 +450,7 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
     return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
+        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database|analyze)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
