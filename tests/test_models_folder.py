@@ -1025,3 +1025,69 @@ def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(
     assert (models / "Theirs-Q4.gguf").exists() and not (models / "localm").exists()
     for gone in ("config.json", mf.FILE, mf.FILE + ".bak", "tmp", "locks"):
         assert not (home / gone).exists(), gone
+
+
+# ---------------------------------------------------------------- a link of an older install, pointed elsewhere
+
+@pytest.fixture
+def linked_at_first(tmp_path, use):
+    """An install of before the record whose models folder was a link, with one model in it."""
+    home = _files(tmp_path / "home", "registry.json")
+    gguf(tmp_path / "ext" / "Old-Q4.gguf")
+    link(home / "models", tmp_path / "ext")
+    use(home)
+    scan()
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+    return home
+
+
+def _point(home: Path, target: Path) -> None:
+    unlink(home / "models")
+    link(home / "models", target)
+
+
+def test_a_link_pointed_elsewhere_deletes_nothing_unasked(linked_at_first, tmp_path, use):
+    theirs = gguf(tmp_path / "lms" / "Old-Q4.gguf")
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (False, True)}
+    mm.remove_models(["Old-Q4"])
+    assert theirs.exists() and (tmp_path / "ext" / "Old-Q4.gguf").exists()
+
+
+def test_a_link_pointed_back_is_localms_again(linked_at_first, tmp_path, use):
+    gguf(tmp_path / "lms" / "Old-Q4.gguf")
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    _point(linked_at_first, tmp_path / "ext")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+def test_what_localm_puts_there_after_the_repoint_is_its_own(linked_at_first, tmp_path, use):
+    (tmp_path / "lms").mkdir()
+    _point(linked_at_first, tmp_path / "lms")
+    use(linked_at_first)
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "New-Q4.gguf")), store="copy")
+    assert deletes("New-Q4") == {"New-Q4": (True, False)}
+
+
+def test_a_record_without_the_place_gets_it_and_changes_nothing(linked_at_first, use):
+    file = linked_at_first / mf.FILE
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    assert kept.pop("target")
+    for name in (file, file.with_name(mf.FILE + ".bak")):
+        name.write_text(json.dumps(kept), encoding="utf-8")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+    assert json.loads(file.read_text(encoding="utf-8"))["target"]
+
+
+def test_a_place_that_is_away_for_a_while_changes_nothing(linked_at_first, tmp_path, use):
+    before = json.loads((linked_at_first / mf.FILE).read_text(encoding="utf-8"))
+    os.rename(tmp_path / "ext", tmp_path / "away")
+    use(linked_at_first)
+    assert json.loads((linked_at_first / mf.FILE).read_text(encoding="utf-8")) == before
+    os.rename(tmp_path / "away", tmp_path / "ext")
+    use(linked_at_first)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
