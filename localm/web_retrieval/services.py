@@ -92,13 +92,15 @@ _NO_RESULTS_RE = re.compile(r"\bno (?:search )?results?\b", re.IGNORECASE)
 class ServiceFailure(SearchProviderError):
     """One service gave no result. ``reason`` is one of ``REASONS``;
     ``retry_after`` the seconds the service asked to wait, or None; ``detail``
-    the HTTP status or the kind of transport failure, for the log. The message
+    the HTTP status or the kind of transport failure, for the log; ``way_out``
+    the sentence about the proxy that stood in the way, or "". The message
     holds the reason only."""
 
     def __init__(self, reason: str, retry_after: Optional[float] = None,
-                 detail: str = ""):
+                 detail: str = "", way_out: str = ""):
         super().__init__(reason)
         self.reason = reason
+        self.way_out = way_out
         self.retry_after = retry_after
         self.detail = detail
 
@@ -176,9 +178,11 @@ class Exchange:
         try:
             return netpolicy.pinned_request(
                 method, url, max_bytes=MAX_RESPONSE_BYTES, **kwargs)
-        except netpolicy.UnresolvableHost:
-            self.words_sent = sent_before
-            raise ServiceFailure(UNREACHABLE) from None
+        except netpolicy.UnresolvableHost as exc:
+            if not getattr(exc, "sent", False):
+                self.words_sent = sent_before
+            raise ServiceFailure(UNREACHABLE, way_out=(
+                netpolicy.told(exc) if isinstance(exc, netpolicy.NotReached) else "")) from None
         except netpolicy.NetworkPolicyError:
             self.words_sent = sent_before
             raise

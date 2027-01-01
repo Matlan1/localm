@@ -157,13 +157,16 @@ def describe_failure(exc: BaseException, url: str = "") -> str:
     """A plain-language clause (no trailing period) saying why a request to
     *url* failed, naming its host. *url* defaults to the URL the exception
     carries. A host name that did not resolve (``UnresolvableHost``) is told
-    as such; any other ``NetworkPolicyError`` or a ``SearchProviderError`` keeps
+    as such, what stands in the way through a proxy (``NotReached``) in the words a
+    model may read; any other ``NetworkPolicyError`` or a ``SearchProviderError`` keeps
     its own message; an unrecognised exception yields its message, or its type name
     when the message is empty. At most 300 characters."""
-    from localm.netpolicy import NetworkPolicyError, UnresolvableHost
+    from localm.netpolicy import NetworkPolicyError, NotReached, UnresolvableHost, told
 
     from .contracts import SearchProviderError
 
+    if isinstance(exc, NotReached):
+        return told(exc).rstrip(".")[:_TEXT_CAP]
     if isinstance(exc, UnresolvableHost):
         # The host that failed is the one the exception names: after a
         # redirect it is not the host of *url*.

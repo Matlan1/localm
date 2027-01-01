@@ -42,7 +42,8 @@ class SearchNotice:
     are the ids switched on, in order, Wikipedia aside (``wikipedia``).
     ``answered`` is the id of the service whose results were used, or "".
     ``asked`` holds one entry per service that gave none: its id, the reason
-    (``services.REASONS``) and whether it got the search words.
+    (``services.REASONS``) and whether it got the search words. ``way_out`` is
+    the sentence about a proxy that kept every service out of reach, or "".
 
     Every value is an id, a reason or a flag of localm's own; no text from a
     service is in it."""
@@ -52,6 +53,7 @@ class SearchNotice:
     wikipedia: bool = True
     answered: str = ""
     asked: list[dict] = field(default_factory=list)
+    way_out: str = ""
 
     def add(self, service_id: str, reason: str, *, got_words: bool) -> None:
         self.asked.append({"service": service_id, "label": label(service_id),
@@ -100,7 +102,7 @@ class SearchNotice:
                     else "Only Wikipedia was searched.")
         every = {a["reason"] for a in self.asked}
         if every and every <= {UNREACHABLE}:
-            return "LocaLM could not reach the internet."
+            return " ".join(filter(None, ["LocaLM could not reach the internet.", self.way_out]))
         if every and every <= {NOTHING}:
             return ("The search services found nothing." if self.services
                     else "Wikipedia found nothing.")
@@ -149,4 +151,5 @@ class SearchNotice:
                 "wikipedia": self.wikipedia, "answered": self.answered,
                 "answered_label": label(self.answered) if self.answered else "",
                 "only_wikipedia": self.only_wikipedia,
-                "asked": [dict(a) for a in self.asked], "text": self.text()}
+                "asked": [dict(a) for a in self.asked],
+                "text": self.text()}

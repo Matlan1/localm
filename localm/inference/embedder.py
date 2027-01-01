@@ -1013,6 +1013,8 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
         from huggingface_hub import hf_hub_download
 
         from localm.model_source_credentials import get_hf_token
+        from localm.wayout.hub import use_ways
+        use_ways()
         dest.parent.mkdir(parents=True, exist_ok=True)
         logger.info("downloading embedding model %s/%s (one-time)...", repo, filename)
         extra: dict = {"tqdm_class": _download_progress_class(

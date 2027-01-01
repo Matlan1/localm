@@ -337,10 +337,12 @@ only.
 
 ## Internet access
 
-[Internet access](network.md) explains what LocaLM may fetch and how to switch it off. Two points matter for security:
+[Internet access](network.md) explains what LocaLM may fetch and how to switch it off. Three points matter for security:
 
 - `net_mode off` stops requests a model starts. Your own downloads still work if you turned on `net_allow_model_downloads`, and
   [some connections are not covered](network.md#what-the-policy-does-not-govern).
+- Behind a proxy only the proxy sees where a name leads. LocaLM checks the certificate of a site instead, and
+  [a few things stay possible](network.md#what-is-checked-behind-a-proxy).
 - Text from the web can try to give the model orders. Read approval questions with care after the model has read a page.
 
 ## Updates

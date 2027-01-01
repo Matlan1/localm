@@ -156,7 +156,7 @@ def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None
         return _open_decoded(Image, raw, budget)
 
     from localm.netpin import HeadStalled, ReadStalled
-    from localm.netpolicy import RequestCancelled, safe_fetch_bytes
+    from localm.netpolicy import NotReached, RequestCancelled, safe_fetch_bytes, told
     try:
         _final_url, _content_type, raw = safe_fetch_bytes(
             url, max_bytes=_IMAGE_MAX_BYTES, stall=True, cancelled=cancelled)
@@ -165,6 +165,9 @@ def decode_image_url(url: str, budget: ImageBudget | None = None, cancelled=None
         from localm.inference.backends.base import VisionInputError
         raise VisionInputError(
             f"The attached image could not be fetched: {str(e) or 'the request was cancelled'}") from e
+    except NotReached as e:
+        from localm.inference.backends.base import VisionInputError
+        raise VisionInputError(f"The attached image could not be fetched: {told(e)}") from e
     return _open_decoded(Image, raw, budget)
 
 

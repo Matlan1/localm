@@ -37,6 +37,7 @@ def tool_fetch_url(
     """
     import sys as _sys
 
+    from localm import netpolicy
     from localm.netpolicy import NetworkPolicyError, RequestCancelled, fetch_text
 
     if _privacy:
@@ -55,7 +56,7 @@ def tool_fetch_url(
     except RequestCancelled:
         return ToolResult.error("Stopped: the run was cancelled before the page was read.")
     except NetworkPolicyError as e:
-        return ToolResult.error(str(e))
+        return ToolResult.error(netpolicy.told(e))
     except Exception as e:
         from localm.web_retrieval.errors import describe_failure
         return ToolResult.error(
@@ -104,6 +105,7 @@ def tool_web_search(
     ``untrusted_span``, which neutralises it and records it as an untrusted
     range; the grounding label stays trusted.
     """
+    from localm import netpolicy
     from localm.netpolicy import NetworkPolicyError, RequestCancelled
     from localm.textguard import compose, neutralise, untrusted_span
     from localm.web_retrieval import retrieve
@@ -125,7 +127,7 @@ def tool_web_search(
     except RequestCancelled:
         return ToolResult.error("Stopped: the run was cancelled before the search finished.")
     except NetworkPolicyError as e:
-        return ToolResult.error(str(e))
+        return ToolResult.error(netpolicy.told(e))
     except Exception as e:
         from localm.web_retrieval.errors import describe_failure
         return ToolResult.error(f"Web search failed: {describe_failure(e)}")

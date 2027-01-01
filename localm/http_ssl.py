@@ -33,6 +33,7 @@ redirect it refuses.
 
 from __future__ import annotations
 
+import http.client
 import ssl
 import urllib.error
 import urllib.parse
@@ -306,20 +307,53 @@ class CredentialRedirect(urllib.request.HTTPRedirectHandler):
     http_error_401 = http_error_403 = _refused
 
 
-class _ProxyForElsewhere(urllib.request.ProxyHandler):
-    """The proxies of the environment or of the system's settings, for every request but
-    one to this machine. Each hop of a redirect is judged by its own address."""
+class _WayHTTPSConnection(http.client.HTTPSConnection):
+    """An https connection that leaves this computer by the ways of ``localm.wayout``."""
+
+    def connect(self):
+        from localm.wayout import hub
+        try:
+            sock, way = hub.connect(self.host, self.port, self.timeout)
+        except hub.WayUnknown as exc:
+            raise OSError(str(exc)) from exc
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)   # type: ignore[attr-defined]
+        except BaseException as exc:
+            sock.close()
+            if isinstance(exc, ssl.SSLCertVerificationError) and not way.direct:
+                exc.localm_behind = (way, self.host)   # type: ignore[attr-defined]
+            raise
+
+
+class _HTTPSByWay(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_WayHTTPSConnection, req, context=self._context)   # type: ignore[attr-defined]
+
+
+class _HTTPByWay(urllib.request.ProxyHandler):
+    """The proxy for an http request, asked for each hop of a redirect by its own
+    address: none for this machine."""
+
+    def __init__(self):
+        super().__init__({"http": "asked for each request"})
 
     def proxy_open(self, req, proxy, type):
-        from localm.bindhost import is_this_machine
-        if is_this_machine(req.full_url):
+        from localm.wayout import routes
+        try:
+            way = routes.ways(req.full_url)[0]
+        except routes.WayUnknown as exc:
+            raise urllib.error.URLError(str(exc)) from exc
+        if way.direct:
             return None
-        return super().proxy_open(req, proxy, type)
+        if way.kind != "http":
+            raise urllib.error.URLError(f"The proxy {way.label} takes no http request.")
+        account = "".join((urllib.parse.quote(way.user, safe=""), ":",
+                           urllib.parse.quote(way.password, safe=""), "@")) if way.user else ""
+        return super().proxy_open(req, f"http://{account}{way.label}", type)
 
 
 def _open(req, timeout, context, handlers):
-    opener = urllib.request.build_opener(
-        *handlers, _ProxyForElsewhere(), urllib.request.HTTPSHandler(context=context))
+    opener = urllib.request.build_opener(*handlers, _HTTPByWay(), _HTTPSByWay(context=context))
     return opener.open(req, timeout=timeout)
 
 
@@ -351,13 +385,14 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
     A redirect off HTTPS is refused (:class:`HttpsOnlyRedirect`, raising
     :class:`RedirectDowngradeRefused`) unless *handlers* carries a redirect
     policy of its own. *handlers* are extra ``urllib.request`` handler classes
-    installed ahead of the HTTPS handler. An address of this machine is asked without a
-    proxy. Returns whatever the underlying open
-    call returns (a context-manager-compatible response).
+    installed ahead of the HTTPS handler. The request leaves by the ways of
+    ``localm.wayout``; an address of this machine is asked without a proxy. Returns
+    whatever the underlying open call returns (a context-manager-compatible response).
     """
+    from localm.wayout.certificates import add_trusted_here
     handlers = _with_redirect_guard(handlers)
     try:
-        return _open(req, timeout, ssl.create_default_context(), handlers)
+        return _open(req, timeout, add_trusted_here(ssl.create_default_context()), handlers)
     except urllib.error.URLError as e:
         if not isinstance(e.reason, ssl.SSLCertVerificationError):
             raise
@@ -371,4 +406,13 @@ def verified_urlopen(req, *, timeout: Optional[float] = None,
             logger.debug("certifi CA bundle unavailable (%s); the native-store "
                          "failure above is the real error", ce)
             raise e from ce
-        return _open(req, timeout, ctx, handlers)
+        try:
+            return _open(req, timeout, ctx, handlers)
+        except urllib.error.URLError as last:
+            behind_reason: Any = last.reason
+            behind = getattr(behind_reason, "localm_behind", None)
+            if behind is None:
+                raise
+            from localm.wayout.proof import refused
+            way, host = behind
+            raise urllib.error.URLError(refused(way, host, behind_reason)) from last

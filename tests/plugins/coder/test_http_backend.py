@@ -381,7 +381,7 @@ def _fake_pinned_session(calls, ips):
     """Records every socket.getaddrinfo-derived pin (the validated address
     list netpin.pinned_session receives) and every session.request() call,
     and returns a fake session in netpin.pinned_session's shape."""
-    def _make(pinned):
+    def _make(pinned, **_k):
         ips.append([pinned] if isinstance(pinned, str) else list(pinned))
         session = MagicMock()
 

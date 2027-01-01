@@ -274,7 +274,7 @@ def test_ipv4_only_keeps_the_address_of_an_ipv4_server_on_an_ipv6_network(monkey
     dialled = []
     monkeypatch.setattr(netpolicy, "_resolve_pinned_all",
                         lambda host, **_k: ["2606:4700::1111", "64:ff9b::808:808"])
-    monkeypatch.setattr("localm.netpin.pinned_session", dialled.append)
+    monkeypatch.setattr("localm.netpin.pinned_session", lambda ips, **_k: dialled.append(ips))
     netpolicy._session_for(EXA_URL, ipv4_only=True)
     assert dialled == [["64:ff9b::808:808"]]
 
@@ -289,7 +289,7 @@ def test_ipv4_only_leaves_no_ipv6_address_to_dial(monkeypatch, ipv4_only,
         (23, 1, 6, "", ("2606:4700::6810:1", 0, 0, 0)),
         (2, 1, 6, "", ("93.184.216.34", 0))])
     dialled = []
-    monkeypatch.setattr("localm.netpin.pinned_session", dialled.append)
+    monkeypatch.setattr("localm.netpin.pinned_session", lambda ips, **_k: dialled.append(ips))
     netpolicy._session_for(EXA_URL, ipv4_only=ipv4_only)
     assert sorted(dialled[0]) == expected
 
