@@ -201,6 +201,21 @@ def test_a_long_note_does_not_push_the_request_out_of_what_is_summarised(work):
     assert "USER: rename thing 1" in "\n".join(agent.backend.asked)
 
 
+def test_the_digest_in_place_of_a_summary_keeps_them_apart_too(work, monkeypatch):
+    agent = _agent(work, ["- fact"])
+    lines = "[session record: " + "x" * 3000 + "]"
+    agent._messages = [m for i in range(6) for m in (
+        _user(f"rename thing {i}"), {"role": "assistant", "content": lines + "\n\nDone.", "ours": [lines]})]
+
+    def refuse(messages, **kw):
+        raise RuntimeError("no model")
+    monkeypatch.setattr(agent.backend, "chat", refuse)
+    assert agent._compact_history() is True
+    digest = str(agent._messages[0]["content"])
+    assert "ASSISTANT: Done." in digest and "LOCALM: session record:" in digest and "USER: rename thing 1" in digest
+    assert "ASSISTANT: [session record:" not in digest
+
+
 def test_running_the_tests_again_by_a_click_leaves_no_line_in_the_models_words(work):
     agent = _agent(work, [_tc("write_file", path="a.txt", content="1\n"), "I wrote it."], verify_cmd=CHECK)
     agent.run_task("write a.txt")

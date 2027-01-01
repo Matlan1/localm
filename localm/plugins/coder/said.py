@@ -95,6 +95,16 @@ def by_the_model(messages: list) -> list:
     return shown
 
 
+def each_apart(messages: list) -> list:
+    """*messages* with LocaLM's lines taken out of each message of the model, as a message of the role
+    ``localm`` right behind it: what a summary is made from."""
+    shown = []
+    for message in messages:
+        ours, text = apart(message)
+        shown += [{**message, "content": text}, {"role": "localm", "content": about(ours)}] if ours else [message]
+    return shown
+
+
 def ours_at_the_end(messages: list) -> list[str]:
     """LocaLM's lines in the messages of the model that *messages* ends with."""
     found: list[str] = []
