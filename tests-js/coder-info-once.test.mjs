@@ -258,3 +258,30 @@ test("a session that took over another model says so and shows its name", async 
   changed("c");
   assert.equal(s.info.model, "b", "a line of an earlier time does not change the model shown");
 });
+
+// Lines a session sends without a code, as the server writes them, and the page's sentence for each.
+const START_LINES = [
+  ["MCP servers 'wetter' in Z:/proj/.localcoder/mcp.json are not trusted, so none were started. Review them and trust them with /hooks trust or --trust-hooks (or the coder's hooks button in the GUI), or remove them from the file.", "said.notTrusted"],
+  ["The project settings and files in Z:/proj are not trusted, so they are not used: auto_approve. Review them and trust them with /hooks trust or --trust-hooks.", "said.notTrusted"],
+  ["User instructions Z:/proj/AGENTS.md are not used: the project is not trusted (/hooks to review and trust it)", "said.notTrusted"],
+  ["Resumed your last finished session here (saved 2027-01-01 03:10, 4 turns). Your next message continues this conversation.", "said.resumed"],
+];
+
+for (const code of ["en", "de", "es", "fr"]) {
+  test(`a line of a session that the page has a sentence for is said with it in ${code}, also in the export`, () => {
+    const window = pageIn(code);
+    for (const [text, key] of START_LINES) {
+      const s = session(window), said = window.t(key);
+      assert.notEqual(said, key);
+      window.handleCoderEvent(s, { type: "info", text });
+      assert.deepEqual(infoLines(s), [said]);
+      assert.ok(window.coderLogToMarkdown([{ type: "info", text }], "# t").includes(`> ${said}`));
+    }
+  });
+}
+
+test("several lines with the same sentence stand there once", () => {
+  const window = pageIn("de"), s = session(window);
+  for (const [text] of START_LINES) window.handleCoderEvent(s, { type: "info", text });
+  assert.deepEqual(infoLines(s), [window.t("said.notTrusted"), window.t("said.resumed")]);
+});
