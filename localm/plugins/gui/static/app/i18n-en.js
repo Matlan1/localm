@@ -936,6 +936,8 @@ export const I18N_EN = {
   "coder.final.turnsTokens.other": "{turns} turns, {tokens} tokens",
   "coder.final.testsFail": "tests fail: {tests}",
   "coder.final.cut": "the last test run did not finish",
+  "coder.final.halted": "stopped before all tests had run",
+  "coder.final.record": "Record of this task",
   "coder.final.answerBroke": "the answer broke off",
   "coder.final.noAnswer": "there is no final answer",
   "coder.final.repeating": "the model only repeated itself",

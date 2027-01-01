@@ -779,6 +779,8 @@
   "coder.final.turnsTokens.other": "{turns} tours, {tokens} tokens",
   "coder.final.testsFail": "des tests échouent : {tests}",
   "coder.final.cut": "la dernière exécution des tests ne s'est pas terminée",
+  "coder.final.halted": "arrêté avant la fin de tous les tests",
+  "coder.final.record": "Journal de cette tâche",
   "coder.final.answerBroke": "la réponse s'interrompt",
   "coder.final.noAnswer": "il n'y a pas de réponse finale",
   "coder.final.repeating": "le modèle ne faisait que se répéter",

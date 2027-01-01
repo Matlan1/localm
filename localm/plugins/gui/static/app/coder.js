@@ -885,9 +885,9 @@ function paintLiveBlock(s) {
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
 
-// The bracketed lines the harness appends to a run's final text.
+// The lines the harness appends to a run's final text: the bracketed ones and the one about changed tests and checks.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)(?:\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|(?:session record|unverified code|refused, not run|tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|stopped before all tests had run|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]|This session changed files a passing check cannot vouch for[^\n]*(?:\n +[^\n]*)*)$/;
 // What an info event says: the page's sentence for its code, or its own text where the page has none.
 const infoText = (ev, key = `coder.info.${ev.code}`) => ev.code === "child_unasked_step"
   ? t(key, { name: seen(ev.name), step: stepLine(ev, { ok: true }) }) : hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
@@ -906,6 +906,16 @@ export function splitFinalNotes(text) {
   return { body, notes };
 }
 
+/** The *notes* of a run apart: those the last line says too, from what *tests* holds, with the
+ *  session record, and the others. */
+function notesApart(notes, tests = {}) {
+  const said = [[/^\[tests fail: /, tests.red?.length], [/^\[the tests did not finish/, tests.cut], [/^\[failed and is no longer there/, tests.gone?.length],
+    [/^\[stopped before all tests/, tests.halted], [/^\[refused edits were never made/, tests.left?.length], [/^\[no scheduled job/, tests.no_job],
+    [/^\[a name that was taken away/, tests.named?.length], [/^\[not checked: /, tests.not_checked?.length], [/^\[session record: /, true]];
+  const known = (n) => said.some(([start, held]) => held && start.test(n));
+  return [notes.filter(known), notes.filter((n) => !known(n))];
+}
+
 /** Up to three *names*, each at most 80 characters with its mark behind it, and how many more there are. */
 function fewNames(names, marks = []) {
   const shown = names.slice(0, 3).map((n, i) => (n.length > 80 ? n.slice(0, 79) + "…" : n) + (marks[i] || "")).join(", ");
@@ -915,7 +925,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating, of_change: ofChange = [], others = 0, every = 0 } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], taken = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [], repeating, of_change: ofChange = [], others = 0, every = 0, halted } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -925,6 +935,7 @@ export function finalLine(ev) {
     parts.push(t("coder.final.testsFail", { tests: fewNames(red.flatMap((r) => r.tests), marks) }));
   }
   if (cut) parts.push(t("coder.final.cut"));
+  if (halted) parts.push(t("coder.final.halted"));
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
   if (ev.ok && !parts.length && (passed || why)) {
     const key = `coder.why.${why?.group}`;
@@ -1037,7 +1048,7 @@ export function feedInfoOnce(s, text) {
   return true;
 }
 
-/** Put the *command* that the line *line* is about behind it, folded away. */
+/** Put the *command* that the line *line* is about, or other text, behind it, folded away. */
 function foldCommand(line, command) {
   const fold = el("details", "info-command");
   fold.append(el("summary", "", line.textContent), el("code", "", command));
@@ -1705,6 +1716,7 @@ export function handleCoderEvent(s, ev) {
     }
     case "info": {
       flushAssistantBlock(s);
+      if (ev.code === "run_end") break;     // the last line and what stands above it say it
       if (ev.code === "asks_kept") {
         if (!s.replaying) s.asksGone = ev.names;
         (s.shownInfo = s.shownInfo || new Set()).add(`[${ev.text}]`);
@@ -1822,9 +1834,15 @@ export function handleCoderEvent(s, ev) {
         }
         // The line of the end names the files that changed while a check ran.
         const fresh = notes.filter((n) => !infoShown(s, n) && !/^\[While .* ran, files changed: /.test(n));
-        if (fresh.length) {
-          feedInfoOnce(s, fresh.join(" · "));
-          for (const n of fresh) s.shownInfo.add(n);
+        const [folded, open] = notesApart(fresh, ev.tests);
+        if (open.length) {
+          feedInfoOnce(s, open.join(" · "));
+          for (const n of open) s.shownInfo.add(n);
+        }
+        if (folded.length) {
+          const record = el("div", "feed-info", t("coder.final.record"));
+          foldCommand(record, folded.join("\n"));
+          feedAppend(s, record);
         }
       }
       const line = finalLineEl(ev);

@@ -387,6 +387,7 @@ def test_the_button_stays_after_a_stop(tmp_path):
     with patch.object(agent, "_run_verify_gate", side_effect=lambda *_a: agent.request_stop() or None):
         agent.run_all_tests_now()
     assert agent._run_end.end == "stopped" and agent.may_run_all_tests()
+    assert "[stopped before all tests had run]" in agent._run_end.notes() and agent._run_end.tests()["halted"]
     answer = agent.run_all_tests_now()
     assert f"[all tests pass ({MANY} test files)]" in answer
 
@@ -400,6 +401,20 @@ def test_a_stopped_click_offers_nothing_after_a_later_task(tmp_path):
     with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: agent.request_stop() or ""):
         agent.run_task("what is this")
     assert agent._run_end.end == "stopped" and not agent.may_run_all_tests()
+
+
+def test_a_stop_at_the_question_about_the_next_language_is_a_stop(tmp_path):
+    root = _with_javascript(_project(tmp_path))
+    agent = _agent(root)
+    _run(agent, _change())
+    asked = agent._verify_refusal
+
+    def refusal(label, interactive, check="verify"):
+        return (agent.request_stop() or "you said no") if label.startswith("tests: npm") else asked(label, interactive, check)
+    with patch.object(agent, "_verify_refusal", side_effect=refusal):
+        agent.run_all_tests_now()
+    assert agent._run_end.end == "stopped" and "[stopped before all tests had run]" in agent._run_end.notes()
+    assert "js" not in _ran(root) and agent.may_run_all_tests()
 
 
 def test_a_whole_run_the_model_typed_counts_as_all(tmp_path):

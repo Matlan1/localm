@@ -779,6 +779,8 @@
   "coder.final.turnsTokens.other": "{turns} turnos, {tokens} tokens",
   "coder.final.testsFail": "fallan estas pruebas: {tests}",
   "coder.final.cut": "la última ejecución de pruebas no terminó",
+  "coder.final.halted": "detenido antes de que se ejecutaran todas las pruebas",
+  "coder.final.record": "Registro de esta tarea",
   "coder.final.answerBroke": "la respuesta se interrumpe",
   "coder.final.noAnswer": "no hay respuesta final",
   "coder.final.repeating": "el modelo solo se repetía",

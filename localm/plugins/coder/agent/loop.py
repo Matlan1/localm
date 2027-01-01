@@ -1362,7 +1362,7 @@ class _LoopMixin:
         names = ", ".join(runner for runner, _ in todo)
         if (refusal := self._verify_refusal(f"tests: {names}", interactive, "tests")) is not None:
             self._report_not_checked(st, refusal, f"the tests with {names} were not run: they run code the project controls and {refusal}")
-            return
+            todo = []
         for runner, path in todo:
             if self.run_nothing or self.stop_pending:
                 break
@@ -3915,7 +3915,7 @@ class _LoopMixin:
             # What changed while a check ran was said when it happened.
             rest = replace(self._run_end, facts=replace(self._run_end.facts, by_check=())).notes()
             if rest and not self._run_end.ok:
-                self._emit("info", text=rest.strip())
+                self._emit("info", text=rest.strip(), **({} if self.parent else {"code": "run_end"}))
                 self._audit.notice("run_end", notes.strip())
             left = [self._review_partial, *self._hook_objections.still_open()]
             if self.parent is None:
@@ -4023,7 +4023,8 @@ class _LoopMixin:
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
                      of_change=chosen.files if chosen and left_out else (), others=others,
-                     every=len(tests._own_tests()) if self._every_test and passed and not (left_out or unsure) else 0, touched=tests.touched(),
+                     every=len(tests._own_tests()) if self._every_test and passed and not (left_out or unsure) else 0,
+                     halted=self._every_test and self._user_stopped, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),

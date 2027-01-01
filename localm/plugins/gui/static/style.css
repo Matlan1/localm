@@ -1512,7 +1512,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   white-space: pre;
 }
 
-.info-command > code { display: block; margin: 4px 0 0 14px; overflow-wrap: anywhere; }
+.info-command > code { display: block; margin: 4px 0 0 14px; overflow-wrap: anywhere; white-space: pre-line; }
 .info-command > summary { cursor: pointer; }
 .feed-info {
   max-width: var(--thread-max);

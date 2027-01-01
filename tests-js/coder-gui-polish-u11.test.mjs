@@ -26,7 +26,7 @@ function json(body, ok = true) {
 
 const ANSWER = "## What I did\n1. fixed it";
 
-test("a max-turns run whose answer was streamed shows the answer once and the notes as one line", () => {
+test("a max-turns run whose answer was streamed shows the answer once, why it ended, and folds the record away", () => {
   const { window } = loadApp();
   const s = session(window);
   window.handleCoderEvent(s, { type: "token", text: ANSWER });
@@ -35,7 +35,7 @@ test("a max-turns run whose answer was streamed shows the answer once and the no
     text: `${ANSWER}\n\n[max_turns=40 reached]\n\n[session record: 4 file(s) changed: a.py]` });
   const lines = infoLines(s);
   assert.ok(!lines.some((l) => l.includes("What I did")), JSON.stringify(lines));
-  assert.deepEqual(lines, ["[max_turns=40 reached] \u00b7 [session record: 4 file(s) changed: a.py]"]);
+  assert.deepEqual(lines, ["[max_turns=40 reached]", "Record of this task[session record: 4 file(s) changed: a.py]"]);
 });
 
 test("a final text that differs from the streamed one still shows, without its notes", () => {
