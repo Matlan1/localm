@@ -71,7 +71,7 @@ from .constants import (
     _SHELL_UNSCOPED_TOOLS,
     _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
     _UNDOABLE_TOOLS, _call_target_paths,
-    _WRITE_LOOP_FIRE, _WRITE_LOOP_HARD, _WRITE_LOOP_NEW_METHOD_FIRE, _WRITE_LOOP_TOOLS,
+    _FAILED_WRITES_ABORT, _SAME_TEXT_CHARS, _SAME_TEXT_RATIO, _WRITE_LOOP_FIRE, _WRITE_LOOP_HARD, _WRITE_LOOP_NEW_METHOD_FIRE, _WRITE_LOOP_TOOLS,
     _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
@@ -434,6 +434,34 @@ def _write_failure_kind(output: str) -> str:
     first = next((ln for ln in (output or "").splitlines() if ln.strip()), "")
     first = _KIND_PATH_RE.sub("", _KIND_QUOTED_RE.sub("", first))
     return re.sub(r"\s+", " ", re.sub(r"\d+", "", first)).strip().lower()[:80]
+
+
+def _replaced(call, refused=()) -> tuple[str, str]:
+    """``(path, text)`` of a write tool's call: the file it writes and the text it
+    replaces, "" for a whole file. For edit_files those of the first of *refused*, its edits
+    that do not fit (``refused_edits``), else of its first edit; for patch_file the
+    lines the first part of the diff finds in the file."""
+    args = getattr(call, "args", None) or {}
+    if call.name == "edit_files":
+        if edit := next(iter(refused), None):
+            return os.path.normpath(str(edit.path)), str(edit.old)
+        edits = args.get("edits")
+        first = edits[0] if isinstance(edits, list) and edits else {}
+        args = first if isinstance(first, dict) else {}
+    text = args.get("diff" if call.name == "patch_file" else "old")
+    if call.name == "patch_file" and isinstance(text, str):
+        part = re.split(r"(?m)^@@.*$", text, maxsplit=2)[1:2]
+        text = "\n".join(line[1:] for line in "".join(part).split("\n") if line[:1] in ("-", " "))
+    return os.path.normpath(str(args.get("path", ""))), text if isinstance(text, str) else ""
+
+
+def _another_write(one: tuple[str, str], other: tuple[str, str]) -> bool:
+    """Whether two failed writes (``_replaced``) are about different places: another
+    file, or a text of which the first ``_SAME_TEXT_CHARS`` characters are less alike than
+    ``_SAME_TEXT_RATIO``."""
+    from .loop import response_similarity
+    return one[0] != other[0] or response_similarity(
+        one[1][:_SAME_TEXT_CHARS], other[1][:_SAME_TEXT_CHARS]) < _SAME_TEXT_RATIO
 
 
 def _write_target(call) -> tuple[str, str]:
@@ -3384,6 +3412,16 @@ class _ExecutionMixin:
                 signatures[call.name] = signature
                 if previous is not None and previous != signature:
                     self._consecutive_errors.pop(call.name, None)
+            if call.name in _WRITE_LOOP_TOOLS:
+                failed = self.__dict__.setdefault("_failed_write", {})
+                edits = [edit for edit in refused_edits(self.cwd, call.args.get("edits")).values()
+                         if not edit.times] if call.name == "edit_files" else []
+                now, (before, count) = _replaced(call, edits), failed.get(call.name, (None, 0))
+                if count + 1 >= _FAILED_WRITES_ABORT:
+                    self._consecutive_errors[call.name] = count
+                elif before is not None and _another_write(before, now):
+                    self._consecutive_errors.pop(call.name, None)
+                failed[call.name] = now, count + 1
             streak = self._consecutive_errors.get(call.name, 0) + 1
             self._consecutive_errors[call.name] = streak
             from dataclasses import replace
@@ -3414,6 +3452,7 @@ class _ExecutionMixin:
         else:
             self._consecutive_errors.pop(call.name, None)
             self.__dict__.setdefault("_failure_signature", {}).pop(call.name, None)
+            self.__dict__.setdefault("_failed_write", {}).pop(call.name, None)
             self._global_error_streak = 0
         return result
 
