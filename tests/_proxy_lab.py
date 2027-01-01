@@ -164,7 +164,7 @@ class Net:
         self._open.append(listener)
         return f"127.0.0.1:{listener.getsockname()[1]}"
 
-    def script(self, answer, text=None):
+    def script(self, answer, text=None, path="p.pac"):
         """The address of a proxy script whose every answer is *answer*, or whose text is
         *text*; with None for *answer* the server takes the connection and never says
         anything."""
@@ -179,7 +179,7 @@ class Net:
                          f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
         listener = _listen(handle)
         self._open.append(listener)
-        return f"http://127.0.0.1:{listener.getsockname()[1]}/p.pac"
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/{path}"
 
     def socks(self, account=""):
         """The ``host:port`` of a SOCKS5 proxy that takes names."""

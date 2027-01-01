@@ -787,11 +787,14 @@ def test_the_answer_of_a_script(net, answer, expected):
 @pytest.mark.parametrize("text, how", [
     ("function FindProxyForURL(url, host) {", "is broken"), ("var a = 1;", "is broken"),
     ("function FindProxyForURL(url, host) { throw 'x'; }", "is broken"),
-    ("<html>Sign in</html>", "is a web page and no script"), ("", "is empty"),
+    ("<html>Sign in</html>", "is broken"), ("<html>Sign in</html> ", "is a web page and no script"),
+    ("", "is empty"),
     (None, "cannot be reached")])
 def test_a_script_windows_cannot_use_is_passed_by(net, monkeypatch, text, how):
+    """Windows takes a web page for a script when its address ends in ``.pac``."""
     monkeypatch.setattr(system, "_out", {})
-    address = "http://127.0.0.1:9/p.pac" if text is None else net.script("", text=text)
+    address = "http://127.0.0.1:9/p.pac" if text is None else net.script(
+        "", text=text, path="proxy" if "web page" in how else "p.pac")
     found = system._windows_ways(("windows", address, "", ""), "https", "example.com", 443)
     assert [way.direct for way in found] == [True] and how in found[0].note
     assert system._windows_ways(("windows", address, "q:2", ""), "https", "example.com", 443)[0].label == "q:2"
