@@ -484,3 +484,46 @@ def test_the_note_has_no_lines_when_nothing_is_like_the_text_and_few_when_they_a
     assert agent._exact_lines("gone.py", "def g1():") == "" and agent._exact_lines("f.py", "") == ""
     text = str(agent._exact_lines("long.py", f"v20 = '{'x' * 900}'"))
     assert "v20 = " in text and len(text) < 3200 and text.count("\nv") >= 2
+
+
+def _classes(folder) -> list[str]:
+    lines = [f"class C{i}:\n    def __init__(self):\n        self.v = {i}\n" for i in range(40)]
+    (folder / "c.py").write_text("FIRST = 1\n" + "\n".join(lines), encoding="utf-8")
+    return (folder / "c.py").read_text(encoding="utf-8").split("\n")
+
+
+def _note(agent) -> str:
+    return next(u for u in _users(agent) if "has now failed 4 times" in u).partition("[loop]")[2]
+
+
+@pytest.mark.parametrize("call", [
+    _tc("edit_file", path="c.py", old="    def __init__(self):\n        self.v = 30\n        self.w = 1", new="x"),
+    _tc("edit_files", edits=[{"path": "c.py", "old": "FIRST = 1", "new": "FIRST = 2"},
+                             {"path": "c.py", "old": "    def __init__(self):\n        self.v = 30\n        self.w = 1", "new": "x"}]),
+    _tc("patch_file", path="c.py", diff="--- a/c.py\n+++ b/c.py\n@@ -122,3 +122,3 @@\n     def __init__(self):\n"
+                                        "-        self.v = 30\n         self.w = 1\n+        self.v = 3\n"),
+], ids=["edit_file", "edit_files", "patch_file"])
+def test_the_lines_are_those_of_the_place_with_most_of_the_text(tmp_path, call):
+    lines = _classes(tmp_path)
+    agent = _agent(tmp_path, *JSON, max_turns=20)
+    _run(agent, TASK, [call] * 4 + ["I stop here."])
+    shown = _note(agent).partition("exactly as they are now:\n")[2]
+    assert "self.v = 30" in shown and "FIRST" not in shown
+    assert shown.split("\n")[0] in lines
+
+
+def test_no_lines_when_the_text_fits_several_places_as_well(tmp_path):
+    _classes(tmp_path)
+    agent = _agent(tmp_path, *JSON, max_turns=20)
+    assert agent._exact_lines("c.py", "    def __init__(self):\n        pass") == ""
+
+
+def test_failed_writes_in_many_files_with_reads_between_end_too(tmp_path):
+    for i in range(20):
+        _numbers(f"f{i}.py", tmp_path)
+    agent = _agent(tmp_path, *JSON, max_turns=60)
+    replies = [_tc(name, path=f"f{i}.py", **rest) for i in range(20)
+               for name, rest in (("read_file", {}), ("edit_file", {"old": f"    return {900 + i}", "new": "x = 1"}))]
+    result = _run(agent, TASK, replies)
+    assert "circuit breaker: edit_file failed 9 times in a row" in result
+    assert agent.turns == 18

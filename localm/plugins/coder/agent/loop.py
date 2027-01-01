@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -51,7 +52,7 @@ from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_afte
 from ..run_end import Order
 from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
-    _EXACT_LINES_CHARS,
+    _EXACT_LINES_CHARS, _EXACT_LINES_MAX_LINES,
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _PATCH_MODE_ELIGIBLE_TOOLS, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
     _REPEAT_HISTORY_MAX, _REPEAT_RESPONSE_ABORT, _REPEAT_SIMILARITY,
@@ -974,6 +975,7 @@ class _LoopMixin:
 
     if TYPE_CHECKING:
         _own_texts: list[str]
+        _patch_overlay: Any
         # Set by Agent (core.py) through _PlanModeMixin.
         @property
         def plan_mode(self) -> bool: ...
@@ -5341,7 +5343,7 @@ class _LoopMixin:
                               f"{_other_method(tool)}. If you cannot go on, give your final "
                               f"answer and say what blocks you. One more {tool} failure in a "
                               "row stops the task.",
-                              self._exact_lines(*self.__dict__.get("_failed_write", {}).get(tool, ("", "")))),
+                              self._exact_lines(*self.__dict__.get("_failed_write", {}).get(tool, (("", ""), 0))[0])),
                 stop=(f"[circuit breaker: {tool} failed {streak} times in a row, also "
                       "after a note that asked for a different method - stopping so "
                       "you can take a look instead of burning more turns. The "
@@ -5415,10 +5417,11 @@ class _LoopMixin:
         return None
 
     def _exact_lines(self, path: str, old: str):
-        """The lines of *path* around the one most like the first line of *old*, as they
-        stand in the file, with a sentence in front; "" when none is like it or the file
+        """The lines of *path* at the place that has the most lines of *old*, as they stand in
+        the file, with a sentence in front. "" when places far apart have as many, when no line is
+        there or alike, and when the file is longer than ``_EXACT_LINES_MAX_LINES`` lines or
         cannot be read without asking. At most ``_EXACT_LINES_CHARS`` characters of the file."""
-        wanted = next((line.strip() for line in old.splitlines() if line.strip()), "")
+        wanted = [(n, line.strip()) for n, line in enumerate(old.split("\n")[:200]) if line.strip()]
         target = self._unasked_read_target(path) if wanted else None
         if target is None:
             return ""
@@ -5427,12 +5430,22 @@ class _LoopMixin:
             lines = textfile.line_feeds(overlaid if overlaid is not None else textfile.read_text(target)).split("\n")
         except OSError:
             return ""
-        from difflib import get_close_matches
-        bare = [line.strip() for line in lines]
-        near = [wanted] if wanted in bare else get_close_matches(wanted[:400], bare[:20_000], n=1, cutoff=0.6)
-        if not near:
+        if len(lines) > _EXACT_LINES_MAX_LINES:
             return ""
-        at = bare.index(near[0])
+        places: dict[str, list[int]] = {}
+        for i, line in enumerate(lines):
+            places.setdefault(line.strip(), []).append(i)
+        votes = Counter(i - n for n, line in wanted for i in places.get(line, ()))
+        if not votes:
+            from difflib import get_close_matches
+            n, line = max(wanted, key=lambda one: len(one[1]))
+            votes = Counter(i - n for near in get_close_matches(line[:400], list(places), n=1, cutoff=0.6)
+                            for i in places[near])
+        most = max(votes.values(), default=0)
+        best = [i for i, count in votes.items() if count == most]
+        if not best or max(best) - min(best) > 20:
+            return ""
+        at = min(max(0, min(best)), len(lines) - 1)
         first, last = max(0, at - 10), min(len(lines), at + 30)
         while last - first > 1 and len("\n".join(lines[first:last])) > _EXACT_LINES_CHARS:
             first, last = (first + 1, last) if at - first >= last - 1 - at else (first, last - 1)
