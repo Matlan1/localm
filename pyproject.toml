@@ -87,7 +87,7 @@ dependencies = [
     # bind serves HTTPS out of the box. Core, not an extra - encryption on an
     # exposed bind must never be opt-in. See localm/tls.py and docs/tls.md.
     "cryptography>=50.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "cryptography>=48.0.1,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography>=48.0.1,<52; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     # QR codes: the companion pairing flow renders a key QR server-side and the
     # GUI/CLI print LAN-URL QRs. Core so phone pairing works out of the box.
     "qrcode>=8.2",
