@@ -61,6 +61,9 @@ A small model can get stuck and write the same text again and again. LocaLM ends
 - In the answer, once its last 20,000 characters are one text over and over. A reply that reaches **Max tokens per reply** first
   (4,096 as delivered) ends there as always.
 
+A number with a point or a bracket at the start of a line, as in a list, does not make a text new: lines that are the same but
+for that number count as one text over and over. Numbers anywhere else in a line do make it new.
+
 If the model was thinking, the button **Answer without thinking** asks once more without it. The first reply stays beside the
 new one.
 

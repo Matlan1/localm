@@ -1677,7 +1677,7 @@ def _note_marker_flood() -> None:
 
 
 # A reply that only repeats itself: one text of at most _REPEAT_UNIT characters, over and
-# over at the end of what was written. In the thinking it ends the reply once it stands there
+# over at the end of what was written, whatever running number opens its lines. In the thinking it ends the reply once it stands there
 # _REPEAT_TIMES times and fills _REPEAT_THINKING characters, in the answer once it fills
 # _REPEAT_ANSWER characters.
 _REPEAT_UNIT = 4000
@@ -1709,6 +1709,40 @@ def _repeated_unit(tail: str, answer: Optional[int] = None) -> int:
     return 0
 
 
+# The number that opens a line of a list, also behind a quote, bullet, heading or bold mark.
+_BOLD = r"(?:\*\*|__)?"
+_BEFORE_NUMBER = r"[ \t]{0,40}(?:>[ \t]{0,9})?(?:[-*+][ \t]{1,9})?(?:#{1,6}[ \t]{1,9})?" + _BOLD
+_LINE_NUMBER = re.compile(rf"(?m)^({_BEFORE_NUMBER})\d{{1,9}}({_BOLD}[.)]{_BOLD}[ \t])")
+# A last line that was cut before its opening was whole.
+_LINE_NUMBER_BEGUN = re.compile(rf"{_BEFORE_NUMBER}\d{{1,9}}{_BOLD}[.)]?{_BOLD}")
+# A line longer than this has its opening behind it: longer than any _LINE_NUMBER.
+_LINE_OPENING = 200
+
+
+class _Unnumbered:
+    """The end of a text that arrives in pieces, without the number that opens a line."""
+
+    def __init__(self) -> None:
+        self._tail = ""
+        self._line = ""        # the current line, while its opening is not certain
+        self._inside = False   # the opening of the current line is in _tail
+
+    def feed(self, text: str) -> str:
+        """Note *text*; the last ``_REPEAT_ANSWER`` characters so far."""
+        if self._inside:
+            head, end, text = text.partition("\n")
+            self._tail += head + end
+            self._inside = not end
+        text = self._line + text
+        start = text.rfind("\n") + 1
+        self._tail = (self._tail + _LINE_NUMBER.sub(r"\1\2", text[:start]))[-_REPEAT_ANSWER:]
+        self._line = text[start:]
+        if len(self._line) > _LINE_OPENING:
+            self._tail += _LINE_NUMBER.sub(r"\1\2", self._line)
+            self._line, self._inside = "", True
+        return (self._tail + _LINE_NUMBER.sub(r"\1\2", self._line))[-_REPEAT_ANSWER:]
+
+
 class RepeatWatch:
     """Finds the place where a reply only repeats itself, whatever the pieces it arrives
     in. *thinking* says whether the text fed is thinking (True) or an answer (False); None
@@ -1720,6 +1754,7 @@ class RepeatWatch:
         self._thinking = thinking
         self._parts: list[str] = []
         self._tail = ""
+        self._unnumbered = _Unnumbered()
         self._new: list[str] = []
         self._new_size = 0
         self._answer = False     # the repeated text at the end was seen to be no thinking
@@ -1733,15 +1768,17 @@ class RepeatWatch:
         self._new_size += len(piece)
         if self._new_size < _REPEAT_LOOK:
             return False
-        self._tail = (self._tail + "".join(self._new))[-_REPEAT_ANSWER:]
+        new = "".join(self._new)
+        self._tail = (self._tail + new)[-_REPEAT_ANSWER:]
+        looks = (self._tail, self._unnumbered.feed(new))
         self._new, self._new_size = [], 0
-        if self._thinking is not False and _repeated_unit(self._tail):
+        if self._thinking is not False and any(_repeated_unit(end) for end in looks):
             if self._thinking or not self._answer and self._ends_in_thinking():
                 return True
             self._answer = True
         else:
             self._answer = False
-        return not self._thinking and bool(_repeated_unit(self._tail, _REPEAT_ANSWER))
+        return not self._thinking and any(_repeated_unit(end, _REPEAT_ANSWER) for end in looks)
 
     def _ends_in_thinking(self) -> bool:
         text = "".join(self._parts)
@@ -1753,16 +1790,36 @@ class RepeatWatch:
 
 def first_round(text: str) -> str:
     """*text* up to the end of the first round when it only repeats itself at its end
-    (``_REPEAT_TIMES`` times and ``_REPEAT_THINKING`` characters or more), else *text*."""
+    (``_REPEAT_TIMES`` times and ``_REPEAT_THINKING`` characters or more), also when only
+    the number that opens its lines changes; else *text*."""
+    end = _first_round_end(text)
+    if end is not None:
+        return text[:end]
+    last = text.rfind("\n") + 1
+    whole = text[:last] if _LINE_NUMBER_BEGUN.fullmatch(text, last) else text
+    numbers = [(m.end(1), m.start(2) - m.end(1)) for m in _LINE_NUMBER.finditer(whole)]
+    end = _first_round_end(_LINE_NUMBER.sub(r"\1\2", whole)) if numbers else None
+    if end is None:
+        return text
+    for at, size in numbers:
+        if at >= end:
+            break
+        end += size
+    return text[:end]
+
+
+def _first_round_end(text: str) -> Optional[int]:
+    """Where the first round of the text that *text* repeats at its end is over; None
+    when it repeats none."""
     unit = _repeated_unit(text[-_REPEAT_ANSWER:])
     if not unit:
-        return text
+        return None
     start = len(text) - unit
     while start >= unit and text[start - unit:start] == text[start:start + unit]:
         start -= unit
     while start and text[start - 1] == text[start - 1 + unit]:
         start -= 1
-    return text[:start + unit]
+    return start + unit
 
 
 def _marker_end(buf: str, at: int) -> int:
