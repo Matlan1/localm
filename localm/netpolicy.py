@@ -915,6 +915,8 @@ class NotReached(UnresolvableHost):
     def __init__(self, message: str, plain: str = ""):
         super().__init__(message)
         self.plain = plain or message
+        #: True when the request may have reached the server before the connection ended.
+        self.sent = False
 
 
 class NotTrusted(NotReached):
@@ -1015,9 +1017,13 @@ class _Route:
                 raise
             except tunnel.ProxyFault as exc:
                 failed = exc
+        if failed is not None:
+            raise _why_not_encrypted(self.host) or NotReached(
+                f"{self.host} has no encrypted version, and the plain one was not reached. {failed}",
+                _behind_proxy(self.host)) from failed
         raise _why_not_encrypted(self.host) or NotReached(
             f"{self.host} has no encrypted version. Behind the proxy LocaLM cannot check where "
-            "the plain one leads, so it was not opened.", _behind_proxy(self.host)) from failed
+            "the plain one leads, so it was not opened.", _behind_proxy(self.host))
 
     def judge(self, sock) -> None:
         """Raise ServerNotProven when a proxy, or a placeholder address, led to *sock* and
@@ -1044,9 +1050,11 @@ class _Route:
         for the direct way."""
         if self._way is None or self._way.direct:
             return
-        raise (_why_not_encrypted(self.host) if self.scheme == "http" else None) or NotReached(
+        fault = (_why_not_encrypted(self.host) if self.scheme == "http" else None) or NotReached(
             f"The connection to {self.host} through the proxy {self._way.label} broke "
-            f"off before an answer came.", _behind_proxy(self.host)) from exc
+            "off before an answer came.", _behind_proxy(self.host))
+        fault.sent = True
+        raise fault from exc
 
 
 #: How long LocaLM remembers whether a host answers over https behind a proxy.

@@ -71,16 +71,17 @@ def parse_proxy(text: str, source: str) -> Optional[Way]:
     text = text.strip()
     if not text or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
         return None
-    if "://" not in text:
-        text = "http://" + text
+    scheme, _, rest = text.partition("://") if "://" in text.partition("@")[0] else ("http", "", text)
+    account, _, place = rest.rpartition("@")
+    user, _, password = account.partition(":")
     try:
-        parts = urllib.parse.urlsplit(text)
-        kind, port = _KINDS[parts.scheme.lower()]
+        kind, port = _KINDS[scheme.lower()]
+        parts = urllib.parse.urlsplit("//" + place)
         host = (parts.hostname or "").rstrip(".")
-        if not host:
+        if not host or parts.query or parts.fragment:
             return None
-        return Way(kind, host, parts.port or port, urllib.parse.unquote(parts.username or ""),
-                   urllib.parse.unquote(parts.password or ""), source)
+        return Way(kind, host, parts.port or port, urllib.parse.unquote(user),
+                   urllib.parse.unquote(password), source)
     except (KeyError, ValueError):
         return None
 
@@ -240,11 +241,12 @@ def detected(url: str) -> list:
     no other proxy is set, *url* is not left out by ``NO_PROXY``, and nothing outside answers
     directly. One look, found or not,
     holds for ``DETECTED_S``."""
+    from localm.bindhost import is_this_machine
     from localm.wayout import system
     parts = urllib.parse.urlsplit(url)
     scheme, host = parts.scheme.lower(), (parts.hostname or "").rstrip(".")
     port = parts.port or _DEFAULT_PORTS.get(scheme, 443)
-    if left_out(host, port, _variable("no_proxy")):
+    if is_this_machine(url) or left_out(host, port, _variable("no_proxy")):
         return []
     with _detecting:
         if _detected[1] < time.monotonic():

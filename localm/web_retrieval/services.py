@@ -179,7 +179,8 @@ class Exchange:
             return netpolicy.pinned_request(
                 method, url, max_bytes=MAX_RESPONSE_BYTES, **kwargs)
         except netpolicy.UnresolvableHost as exc:
-            self.words_sent = sent_before
+            if not getattr(exc, "sent", False):
+                self.words_sent = sent_before
             raise ServiceFailure(UNREACHABLE, way_out=(
                 netpolicy.told(exc) if isinstance(exc, netpolicy.NotReached) else "")) from None
         except netpolicy.NetworkPolicyError:

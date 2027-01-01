@@ -5,6 +5,7 @@ proxy, and what a server behind it has to show before anything is sent to it."""
 import hashlib
 import ssl
 import sys
+import time
 import urllib.error
 
 import pytest
@@ -140,6 +141,18 @@ def test_a_password_is_not_in_the_text_of_a_way():
     assert "s3cret" not in repr(way) + way.label + tunnel.named(way)
 
 
+@pytest.mark.parametrize("text, user, password, label", [
+    ("http://bob:2024#Secret@p:1", "bob", "2024#Secret", "p:1"), ("bob:a/b@p:1", "bob", "a/b", "p:1"),
+    ("http://b%40x:a%3Ab@p:1/", "b@x", "a:b", "p:1"), ("http://p:1/?x", None, None, None),
+    ("http://p:1#x", None, None, None), ("http://bob:pw@", None, None, None)])
+def test_name_and_password_with_special_characters(text, user, password, label):
+    way = routes.parse_proxy(text, "environment")
+    if label is None:
+        assert way is None
+    else:
+        assert (way.user, way.password, way.label) == (user, password, label)
+
+
 @pytest.mark.parametrize("entries, host, port, out", [
     ("<local>", "intranet", 80, True), ("<local>", "127.0.0.1", 80, False),
     ("*.corp.example;x", "a.corp.example", 443, True), ("10.*", "10.1.2.3", 80, True),
@@ -172,6 +185,14 @@ def test_a_proxy_on_the_network_is_looked_for_only_when_nothing_answers(monkeypa
     routes.forget()
     monkeypatch.setattr(routes, "_outside_reached", lambda: False)
     assert routes.detected("https://example.com/") == found
+
+
+def test_this_computer_is_not_asked_for_through_a_proxy_on_the_network(monkeypatch):
+    monkeypatch.setattr(system, "detects", lambda: True)
+    monkeypatch.setattr(system, "detected_ways", lambda *_a: [Way("http", "wpad", 8, source="detected")])
+    monkeypatch.setattr(routes, "_outside_reached", lambda: False)
+    for url in ("https://127.0.0.1:9/", "http://localhost:9/", "http://[::1]:9/"):
+        assert routes.detected(url) == []
 
 
 def test_no_script_on_the_network_is_remembered(monkeypatch):
@@ -369,6 +390,17 @@ def test_a_proxy_that_opens_encrypted_connections(net, authorities, monkeypatch)
     assert [host for host, _ in net.requests] == ["site.example"]
 
 
+def test_fixed_hosts_that_failed_once_are_asked_again_soon(net, authorities, monkeypatch):
+    net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
+    _through(monkeypatch, net.proxy(opens=authorities["Firma CA"]))
+    _refused(net, "https://site.example/")
+    for host in proof.FIXED_HOSTS:
+        net.serve(host, 443, tls=authorities["Public CA"].server(host))
+    now = proof.time.monotonic()
+    monkeypatch.setattr(proof.time, "monotonic", lambda: now + proof._FAILED_KEPT_S + 1)
+    assert _read("https://site.example/") == "hello"
+
+
 def test_only_fixed_hosts_teach_the_key_of_a_proxy(net, authorities, monkeypatch):
     net.serve("wiki.inside.example", 443, tls=authorities["Firma CA"].server("wiki.inside.example"))
     net.serve("mail.inside.example", 443, tls=authorities["Firma CA"].server("mail.inside.example"))
@@ -411,6 +443,36 @@ def test_http_goes_to_the_address_looked_up_here(net, monkeypatch):
     _through(monkeypatch, net.proxy())
     assert _read("http://old.example/") == "old page"
     assert net.asked[-1] == "CONNECT 93.184.216.34:80 HTTP/1.1"
+
+
+def test_a_proxy_that_allows_no_plain_http_is_named(net, monkeypatch):
+    net.looked_up["old.example"] = "93.184.216.34"
+    _through(monkeypatch, net.proxy(answer="HTTP/1.1 403 no\r\nContent-Length: 0\r\n\r\n"))
+    assert "does not allow 93.184.216.34 (answer 403)" in _refused(
+        net, "http://old.example/", _plain("old.example"))
+
+
+def test_search_words_that_reached_a_service_are_not_denied(net, authorities, monkeypatch):
+    from localm.web_retrieval import services
+    net.serve("search.example", 443, tls=authorities["Public CA"].server("search.example"), cut=True)
+    _through(monkeypatch, net.proxy())
+    with pytest.raises(netpolicy.NotReached) as broken:
+        netpolicy.pinned_request("POST", "https://search.example/", json={"q": "words"}, timeout=5)
+    assert broken.value.sent and net.requests == [("search.example", "POST / HTTP/1.1")]
+    _through(monkeypatch, "127.0.0.1:9")
+    with pytest.raises(netpolicy.NotReached) as silent:
+        netpolicy.pinned_request("POST", "https://search.example/", json={"q": "words"}, timeout=5)
+    assert not silent.value.sent
+    exchange = services.Exchange.__new__(services.Exchange)
+    for fault, sent in ((broken.value, True), (silent.value, False)):
+        exchange.__dict__.update(finish_by=time.monotonic() + 9, cancelled=None, words_sent=False,
+                                 _ipv4_only=False, _notify=lambda _url: None)
+        def stopped(*_a, fault=fault, **_k):
+            raise fault
+        monkeypatch.setattr(netpolicy, "pinned_request", stopped)
+        with pytest.raises(services.ServiceFailure):
+            exchange.send("POST", "https://search.example/", words=True)
+        assert exchange.words_sent is sent
 
 
 @pytest.mark.parametrize("host", ["intranet", "nas.local", "a.svc", "wiki.firma.example", "x.home.arpa"])
@@ -534,6 +596,38 @@ def test_a_proxy_on_the_network_opens_pages_and_own_downloads(net, authorities, 
     assert net.asked == ["CONNECT site.example:443 HTTP/1.1"] * 2
 
 
+def test_a_proxy_on_the_network_takes_over_when_the_address_does_not_answer(net, authorities, monkeypatch):
+    import socket
+    net.looked_up["site.example"] = "93.184.216.34"
+    net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
+    way = routes.parse_proxy(net.proxy(), "detected")
+    monkeypatch.setattr(system, "detects", lambda: True)
+    monkeypatch.setattr(system, "detected_ways", lambda *_a: [way])
+    monkeypatch.setattr(routes, "_outside_reached", lambda: False)
+    real = socket.socket.connect
+
+    def connect(self, at):
+        if at[0] == "93.184.216.34":
+            raise ConnectionRefusedError("closed")
+        return real(self, at)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    assert _read("https://site.example/") == "hello"
+    assert net.asked == ["CONNECT site.example:443 HTTP/1.1"]
+
+
+def test_hugging_face_is_set_up_once_and_xet_follows_the_way(monkeypatch):
+    hf = pytest.importorskip("huggingface_hub")
+    made = []
+    monkeypatch.setattr(hf, "set_client_factory", made.append)
+    monkeypatch.setattr(hub, "_in_use", False)
+    monkeypatch.setattr(hf.constants, "HF_HUB_DISABLE_XET", False)
+    for source, off in (("script", True), ("environment", False)):
+        monkeypatch.setattr(hub, "ways", lambda _url, s=source: [Way("http", "p", 1, source=s)])
+        hub.use_ways()
+        assert hf.constants.HF_HUB_DISABLE_XET is off
+    assert made == [hub._client]
+
+
 def test_hugging_face_goes_through_the_proxy_and_says_its_fault_at_once(net, authorities, monkeypatch):
     httpx2 = pytest.importorskip("httpx2")
     net.serve("site.example", 443, tls=authorities["Public CA"].server("site.example"))
@@ -549,3 +643,45 @@ def test_hugging_face_goes_through_the_proxy_and_says_its_fault_at_once(net, aut
 def test_xet_is_used_only_where_it_finds_the_way(monkeypatch, source, finds):
     monkeypatch.setattr(hub, "ways", lambda _url: [Way("http", "p", 1, source=source)])
     assert hub._xet_finds_the_way() is finds
+
+
+# --------------------------------------------------------------------------- #
+#  The proxy script of Windows, evaluated by Windows                          #
+# --------------------------------------------------------------------------- #
+
+windows = pytest.mark.skipif(sys.platform != "win32", reason="WinHTTP is part of Windows")
+
+
+@windows
+@pytest.mark.parametrize("answer, expected", [
+    ("PROXY p:1; HTTPS q:2; SOCKS s:3; DIRECT",
+     [("http", "p:1"), ("https", "q:2"), ("socks4", "s:3"), ("direct", "")]),
+    ("PROXY p", [("http", "p:80")]), ("DIRECT", [("direct", "")])])
+def test_the_answer_of_a_script(net, answer, expected):
+    found = system._windows_ways(("windows", net.script(answer), "", ""), "https", "example.com", 443)
+    assert [(way.kind, way.label) for way in found] == expected
+
+
+@windows
+def test_an_answer_that_comes_late_hurts_nobody(monkeypatch):
+    """WinHTTP calls back after the wait for a script has ended. In a process of its own,
+    which the callback can end."""
+    import subprocess
+    code = """
+from tests._proxy_lab import Net
+from localm.wayout import system
+net = Net()
+system.LIMIT_S = 1.0
+for script in ("http://127.0.0.1:9/x.pac", net.script(None), "http://127.0.0.1:9/y.pac"):
+    try:
+        system._windows_script(script, "https://example.com/")
+    except system.WayUnknown:
+        pass
+good = net.script("PROXY p:1")
+for _ in range(40):
+    assert system._windows_script(good, "https://example.com/")[0].label == "p:1"
+print("through")
+"""
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (ran.returncode, ran.stdout.strip()) == (0, "through"), ran.stderr[-2000:]

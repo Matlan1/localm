@@ -56,6 +56,7 @@ def _client() -> Any:
     import httpcore2
     import httpx2
     from httpcore2._backends.sync import SyncStream
+    from huggingface_hub import constants
     from huggingface_hub.utils._http import hf_request_event_hook
 
     from localm.wayout.proof import refused, tls_context
@@ -79,6 +80,8 @@ def _client() -> Any:
         def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
             try:
                 sock, way = connect(host, port, timeout)
+                if way.source == "detected":
+                    constants.HF_HUB_DISABLE_XET = True
                 return SyncStream(sock) if way.direct else Tunnel(sock, way, host)
             except (ProxyFault, WayUnknown) as exc:
                 raise httpcore2.ProxyError(str(exc)) from exc
@@ -100,7 +103,8 @@ def _client() -> Any:
 def _xet_finds_the_way() -> bool:
     """Whether Xet, the library's transfer program for large files, gets out by itself: it
     reads the proxy variables and the fixed proxy of the Windows and macOS settings, no
-    script and no settings of a Linux desktop."""
+    script, no settings of a Linux desktop and no proxy found on the network. The last is
+    known only once a connection used it, which turns Xet off (``_client``)."""
     try:
         found = ways("https://huggingface.co/")
     except WayUnknown:

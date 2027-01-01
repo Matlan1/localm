@@ -109,11 +109,14 @@ class Net:
         for listener in self._open:
             listener.close()
 
-    def serve(self, host, port, body="hello", tls=None, status="200 OK", headers=""):
+    def serve(self, host, port, body="hello", tls=None, status="200 OK", headers="", cut=False):
+        """*cut* ends the connection after the request, without an answer."""
         def handle(peer):
             if tls is not None:
                 peer = tls.wrap_socket(peer, server_side=True)
             self.requests.append((host, _head(peer).split("\r\n")[0]))
+            if cut:
+                return
             peer.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nContent-Type: text/plain\r\n"
                          f"{headers}Connection: close\r\n\r\n{body}".encode())
         listener = _listen(handle)
@@ -160,6 +163,21 @@ class Net:
         listener = _listen(handle)
         self._open.append(listener)
         return f"127.0.0.1:{listener.getsockname()[1]}"
+
+    def script(self, answer):
+        """The address of a proxy script whose every answer is *answer*; with None the
+        server takes the connection and never says anything."""
+        def handle(peer):
+            _head(peer)
+            if answer is None:
+                peer.recv(1)
+                return
+            body = f'function FindProxyForURL(url, host) {{ return "{answer}"; }}'
+            peer.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n"
+                         f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
+        listener = _listen(handle)
+        self._open.append(listener)
+        return f"http://127.0.0.1:{listener.getsockname()[1]}/p.pac"
 
     def socks(self, account=""):
         """The ``host:port`` of a SOCKS5 proxy that takes names."""

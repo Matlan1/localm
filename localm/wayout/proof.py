@@ -30,6 +30,8 @@ FIXED_HOSTS = ("github.com", "pypi.org", "files.pythonhosted.org")
 #: How long the keys of a proxy are used again.
 KEYS_KEPT_S = 600.0
 _LEARN_TIMEOUT_S = 10.0
+#: How long a fixed host that did not answer is not asked again.
+_FAILED_KEPT_S = 20.0
 _CONTEXT_KEPT_S = 600.0
 
 
@@ -118,25 +120,27 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
     from localm.wayout.tunnel import open_tunnel
     name = (way.kind, way.host, way.port)
     with _lock:
-        keys, asked, until = _keys.get(name, (frozenset(), (), 0.0))
+        keys, asked, until = _keys.get(name, (frozenset(), {}, 0.0))
         if until < time.monotonic():
-            keys, asked, until = frozenset(), (), time.monotonic() + KEYS_KEPT_S
+            keys, asked, until = frozenset(), {}, time.monotonic() + KEYS_KEPT_S
+        asked = dict(asked)
     for host in FIXED_HOSTS:
         if wanted in keys:
             break
-        if host in asked:
+        if asked.get(host, 0.0) > time.monotonic():
             continue
-        asked += (host,)
         try:
             with open_tunnel(way, host, 443, _LEARN_TIMEOUT_S) as plain:
                 with tls_context().wrap_socket(plain, server_hostname=host) as sock:
                     chain = verified_chain(sock)
             if chain and not is_public(chain):
                 keys |= {_signer(chain)[0]}
+            asked[host] = until
         except (OSError, ValueError) as exc:
+            asked[host] = time.monotonic() + _FAILED_KEPT_S
             logger.debug("proof: %s through %s showed no certificate: %s", host, way.label, exc)
     with _lock:
-        before = _keys.get(name, (frozenset(), (), 0.0))[0]
+        before = _keys.get(name, (frozenset(), {}, 0.0))[0]
         _keys[name] = (keys | before, asked, until)
     return wanted in keys
 

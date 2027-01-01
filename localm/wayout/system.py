@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import itertools
 import queue
 import re
 import sys
@@ -134,7 +135,23 @@ def _winhttp() -> Any:
     lib.WinHttpFreeProxyResult.argtypes = [c.POINTER(Result)]
     lib.WinHttpFreeProxyResult.restype = None
     lib.WinHttpCloseHandle.argtypes = [c.c_void_p]
+
+    def answered(_handle, question, status, info, _length):
+        asked = _questions.get(question)
+        if asked is None:
+            return
+        if status == _ERROR:
+            asked[1].append(c.cast(info, c.POINTER(c.c_size_t * 2)).contents[1] & 0xFFFFFFFF)
+        asked[0].set()
+
+    lib.answered = lib.Callback(answered)
     return lib
+
+
+#: The running questions to a script: number -> (event that it is done, codes of errors).
+#: WinHTTP calls back with the number, also after nobody waits any more.
+_questions: dict = {}
+_numbers = itertools.count(1)
 
 
 def _windows_settings() -> Optional[tuple]:
@@ -163,7 +180,9 @@ def _windows_settings() -> Optional[tuple]:
 _ERROR, _DONE = 0x00200000, 0x01000000
 _ASYNC, _NO_PROXY, _SCRIPT = 0x10000000, 1, 2
 _DETECT, _DETECT_BOTH = 1, 3
-_SOCKS, _PENDING = 3, 997
+_PENDING = 997
+#: WinHTTP's number for the scheme of a proxy -> its kind and usual port.
+_SCHEMES = {1: ("http", 80), 2: ("https", 443), 4: ("socks4", 1080)}
 
 
 def _windows_script(script: Optional[str], url: str) -> list:
@@ -171,24 +190,20 @@ def _windows_script(script: Optional[str], url: str) -> list:
     import ctypes as c
     lib, name = _winhttp(), script or "of this network"
     done, failed = threading.Event(), []
-
-    def called(_handle, _context, status, info, _length):
-        if status == _ERROR:
-            failed.append(c.cast(info, c.POINTER(c.c_size_t * 2)).contents[1] & 0xFFFFFFFF)
-        done.set()
-
+    number = next(_numbers)
     session = lib.WinHttpOpen("LocaLM", _NO_PROXY, None, None, _ASYNC)
     if not session:
         raise script_silent(name)
-    resolver, keep = c.c_void_p(), lib.Callback(called)
+    resolver = c.c_void_p()
+    _questions[number] = (done, failed)
     try:
         lib.WinHttpSetTimeouts(session, *[int(LIMIT_S * 1000)] * 4)
-        lib.WinHttpSetStatusCallback(session, keep, _ERROR | _DONE, None)
+        lib.WinHttpSetStatusCallback(session, lib.answered, _ERROR | _DONE, None)
         if lib.WinHttpCreateProxyResolver(session, c.byref(resolver)):
             raise script_silent(name)
         options = (lib.Options(_SCRIPT, 0, script, None, 0, False) if script else
                    lib.Options(_DETECT, _DETECT_BOTH, None, None, 0, False))
-        code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), None)
+        code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), number)
         if code not in (0, _PENDING) or not done.wait(LIMIT_S) or failed:
             raise script_silent(name)
         result = lib.Result()
@@ -197,18 +212,17 @@ def _windows_script(script: Optional[str], url: str) -> list:
         try:
             found = []
             for entry in result.entries[:result.count]:
-                if entry.proxy and entry.name:
-                    found.append(Way("socks4" if entry.scheme == _SOCKS else "http", entry.name,
-                                     entry.port or (1080 if entry.scheme == _SOCKS else 80),
-                                     source="script"))
+                if entry.proxy and entry.name and entry.scheme in _SCHEMES:
+                    kind, usual = _SCHEMES[entry.scheme]
+                    found.append(Way(kind, entry.name, entry.port or usual, source="script"))
                 elif not entry.proxy:
                     found.append(DIRECT)
             return found
         finally:
             lib.WinHttpFreeProxyResult(c.byref(result))
     finally:
+        _questions.pop(number, None)
         if resolver:
-            lib.WinHttpSetStatusCallback(resolver, lib.Callback(), 0, None)
             lib.WinHttpCloseHandle(resolver)
         lib.WinHttpCloseHandle(session)
 
