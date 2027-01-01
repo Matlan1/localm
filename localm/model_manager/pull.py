@@ -206,6 +206,19 @@ def _partial_candidates(incomplete_path: Path) -> "list[Path]":
     return out
 
 
+def _anothers_partial(partial: Path, record: Path) -> bool:
+    """Whether the unfinished download *partial* may be another program's, so it is neither
+    deleted nor taken over: one with content and no *record* of localm's beside it, in a models
+    folder where only the notes tell localm's files (``models_folder.became_link``). Never one
+    outside the models folder or in localm's staging folder there."""
+    models = _mm.MODELS_DIR
+    if (_partial_size(partial) <= 0 or record.exists()
+            or models_folder.below(partial.parent, models) is None
+            or models_folder.below(partial.parent, models / _REPO_FOLDER_STAGING) is not None):
+        return False
+    return models_folder.became_link(models_folder.data_folder(models))
+
+
 def _partial_size(p: Path) -> int:
     """Size of *p* in bytes, or -1 when it cannot be read."""
     try:
@@ -2648,6 +2661,7 @@ def _take_over_partials(old_base: Path, new_base: Path, rel: str) -> None:
         with _hold_download_lock(get_local_download_paths(old_base, rel).lock_path):
             for f in found:
                 if (not _partial_owner_is_gone(f, lock_held=True)
+                        or _anothers_partial(f, _partial_owner_path(f))
                         or os.path.lexists(target / f.name)):
                     continue
                 placing.put_new(f, target / f.name)
@@ -3781,6 +3795,8 @@ def _unlink_temp_files(files: "list[Path]") -> int:
     freed."""
     freed = 0
     for f in files:
+        if _anothers_partial(f, _partial_owner_path(f)):
+            continue
         size = _partial_size(f)
         try:
             f.unlink()
@@ -3830,6 +3846,8 @@ def discard_partial_download(spec: str, name: Optional[str] = None) -> int:
             return 0
         part_file = _mm.MODELS_DIR / (filename + ".part")
         with _part_lock(filename):
+            if _anothers_partial(part_file, _part_record_path(part_file)):
+                return 0
             freed = max(0, _partial_size(part_file))
             _discard_part(part_file)
         return freed
@@ -5523,10 +5541,14 @@ def _start_part(part_file: Path, identity: dict):
     is written after it (see
     test_a_restart_that_cannot_truncate_leaves_no_record_beside_the_old_bytes).
     Raises OSError when the earlier record or file cannot be removed or the new one
-    cannot be created. A new record that cannot be written is logged and left absent,
+    cannot be created, and FileExistsError for a file that may be another program's
+    (:func:`_anothers_partial`), which stays. A new record that cannot be written is logged and left absent,
     which makes the partial unresumable. Returns the open file.
     """
     rec = _part_record_path(part_file)
+    if _anothers_partial(part_file, rec):
+        raise FileExistsError(f"{part_file} is there already and is not LocaLM's unfinished "
+                              "download, so it stays and this download does not start.")
     rec.unlink(missing_ok=True)
     part_file.unlink(missing_ok=True)
     f = open(part_file, "xb")

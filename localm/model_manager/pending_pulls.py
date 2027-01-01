@@ -819,8 +819,8 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
     Raises ``pull.PullInFlight`` when a download holds one of those locks and
     :class:`DownloadComplete` when the folder it would remove holds a finished
     download. Returns ``(bytes freed, files that could not be deleted)``."""
-    from .pull import (_SNAPSHOT_LOCK_WAIT_SECONDS, _delete_hf_temp_files,
-                       _hold_download_lock, _part_lock, _part_record_path,
+    from .pull import (_SNAPSHOT_LOCK_WAIT_SECONDS, _anothers_partial, _delete_hf_temp_files,
+                       _hold_download_lock, _part_lock, _part_record_path, _partial_owner_path,
                        _snapshot_bytes_on_disk, _snapshot_dest_lock)
     freed = 0
     left: list[Path] = []
@@ -834,10 +834,13 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
             continue
         with _hold_download_lock(paths.lock_path, wait=_SNAPSHOT_LOCK_WAIT_SECONDS):
             for t in _hf_temp_files(base, rel, etag):
-                freed += _unlink_checked(t, left)
+                if not _anothers_partial(t, _partial_owner_path(t)):
+                    freed += _unlink_checked(t, left)
 
     for part, lock in loc.parts:
         with _part_lock(lock):
+            if _anothers_partial(part, _part_record_path(part)):
+                continue
             try:
                 _part_record_path(part).unlink(missing_ok=True)
             except OSError as e:

@@ -1106,3 +1106,72 @@ def test_no_place_is_written_down_while_the_link_leads_nowhere(linked_at_first, 
     use(linked_at_first)
     assert json.loads(file.read_text(encoding="utf-8"))["target"]
     assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+# ---------------------------------------------------------------- unfinished downloads of others
+
+def _part(folder: Path, name: str, record: bool) -> Path:
+    """An unfinished download *name*.part in *folder*, with localm's record beside it or not."""
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / (name + ".part")
+    part.write_bytes(b"x" * 100)
+    if record:
+        part.with_name(part.name + ".json").write_text('{"url": "u"}', encoding="utf-8")
+    return part
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_download_replaces_only_its_own_unfinished_file(moved, ours):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", ours)
+    if ours:
+        pull._start_part(part, {"url": "v"}).close()
+        assert part.read_bytes() == b""
+    else:
+        with pytest.raises(FileExistsError, match="is not LocaLM's unfinished download"):
+            pull._start_part(part, {"url": "v"})
+        assert part.read_bytes() == b"x" * 100
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_discarding_a_url_download_spares_another_programs_unfinished_file(moved, ours):
+    from localm.model_manager import pull
+    part = _part(moved / "models", "tiny.gguf", ours)
+    assert pull.discard_partial_download("https://example.invalid/tiny.gguf") == (100 if ours else 0)
+    assert part.exists() is not ours
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_another_programs_temp_files_are_neither_deleted_nor_taken_over(moved, ours):
+    from huggingface_hub._local_folder import _short_hash, get_local_download_paths
+    from localm.model_manager import pull
+    paths = get_local_download_paths(moved / "models", "tiny.gguf")
+    folder = paths.metadata_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    temp = folder / (_short_hash(paths.metadata_path.name) + ".abc.incomplete")
+    temp.write_bytes(b"x" * 100)
+    if ours:
+        pull._write_partial_owner(temp)
+    stage = moved / "models" / pull._REPO_FOLDER_STAGING
+    pull._take_over_partials(moved / "models", stage, "tiny.gguf")
+    if not ours:
+        assert temp.exists()
+    assert pull.discard_partial_download("o/r:tiny.gguf") == (100 if ours else 0)
+    assert temp.exists() is not ours
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_deleting_an_unfinished_download_spares_another_programs_part(moved, ours):
+    from localm.model_manager import pending_pulls
+    part = _part(moved / "models", "tiny.gguf", ours)
+    pending_pulls._delete_partials({"request": {}, "files": [], "snapshot": None,
+                                    "parts": [{"path": str(part), "lock": "tiny.gguf"}]})
+    assert part.exists() is not ours
+
+
+def test_in_localms_own_folder_an_unfinished_file_without_a_record_still_goes(tmp_path, use):
+    from localm.model_manager import pull
+    own = use(tmp_path / "home")
+    part = _part(own, "tiny.gguf", record=False)
+    pull._start_part(part, {"url": "v"}).close()
+    assert part.read_bytes() == b""
