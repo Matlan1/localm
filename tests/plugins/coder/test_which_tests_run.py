@@ -178,6 +178,21 @@ def test_the_model_is_not_reminded_to_test(tmp_path, choice, rounds, count):
     assert ("[no tests ran]" in answer) is (choice == "none")
 
 
+@pytest.mark.parametrize("calls, asked", [((_call("run_tests", tests="tests/test_mod3.py"),), False), ((_call("run_tests"),), False), ((), False),
+                                          ((_call("run_tests", tests="tests/test_mod4.py"),), False)])
+def test_a_change_whose_tests_passed_is_not_to_be_verified_again(tmp_path, calls, asked):
+    root = _project(tmp_path)
+    _answer, read = _run(_agent(root, self_verify=True), _change(), *calls)
+    assert ("[self-verification]" in read) is asked and _ran(root)["mod3"] == 1
+
+
+def test_a_change_without_a_test_is_still_to_be_verified(tmp_path):
+    root = _project(tmp_path)
+    (root / "lonely.py").write_text("def value():\n    return 3\n", encoding="utf-8")
+    _answer, read = _run(_agent(root, self_verify=True), _change("lonely.py"))
+    assert "[self-verification]" in read
+
+
 def test_none_holds_in_a_small_project_and_a_run_of_the_coder_counts(tmp_path):
     root = _project(tmp_path, 3)
     config.update_config(lambda c: c.update(coder_tests_at_end="none"))
