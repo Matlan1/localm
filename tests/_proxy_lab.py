@@ -174,7 +174,8 @@ class Net:
                 peer.recv(1)
                 return
             body = text if text is not None else f'function FindProxyForURL(url, host) {{ return "{answer}"; }}'
-            peer.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n"
+            kind = "text/html" if body.startswith("<") else "application/x-ns-proxy-autoconfig"
+            peer.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n"
                          f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
         listener = _listen(handle)
         self._open.append(listener)
