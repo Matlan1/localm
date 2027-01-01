@@ -53,8 +53,8 @@ def _ask_script(script: str, ask) -> list:
         found = ask()
     except ScriptOut as exc:
         if fault is None:
-            logger.warning("way out: %s Until it can be used LocaLM takes the fixed proxy of this "
-                           "computer, or goes out directly without one.", exc)
+            logger.info("way out: %s Until it can be used LocaLM takes the fixed proxy of this "
+                        "computer, or goes out directly without one.", exc)
         _out[key] = (time.monotonic() + SCRIPT_AGAIN_S, exc)
         raise
     _out.pop(key, None)
