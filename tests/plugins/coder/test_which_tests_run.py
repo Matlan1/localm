@@ -186,6 +186,21 @@ def test_a_change_whose_tests_passed_is_not_to_be_verified_again(tmp_path, calls
     assert ("[self-verification]" in read) is asked and _ran(root)["mod3"] == 1
 
 
+def test_a_change_after_the_run_is_tested_again(tmp_path):
+    root = _project(tmp_path)
+    answer, _ = _run(_agent(root, self_verify=True), _change(), _call("run_tests", tests="tests/test_mod3.py"), _change("mod3.py", "    x = 3", "    x = 2 + 1"))
+    assert _ran(root)["mod3"] == 2 and PASS_ONE in answer
+
+
+def test_a_test_of_the_change_the_model_left_out_runs_too(tmp_path):
+    root = _project(tmp_path)
+    more = (root / "tests/test_mod3.py").read_text(encoding="utf-8").replace("mod3\\n", "more\\n")
+    (root / "tests/test_mod3_more.py").write_text(more, encoding="utf-8")
+    answer, read = _run(_agent(root, self_verify=True), _change(), _call("run_tests", tests="tests/test_mod3.py"))
+    assert _ran(root) == Counter({"mod3": 1, "more": 1}) and "[self-verification]" not in read
+    assert "[tests of the changed files pass: tests/test_mod3.py, tests/test_mod3_more.py; " in answer
+
+
 def test_a_change_without_a_test_is_still_to_be_verified(tmp_path):
     root = _project(tmp_path)
     (root / "lonely.py").write_text("def value():\n    return 3\n", encoding="utf-8")
