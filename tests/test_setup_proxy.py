@@ -61,8 +61,9 @@ def test_a_name_and_password_are_not_shown():
 @POSIX
 def test_a_system_that_does_not_answer_is_left_behind():
     said = _shell("slow() { sleep 30; echo late; }\nquick() { echo here; }\nbroken() { return 3; }\n"
-                  'echo "[$(within_limit 1 slow)][$(within_limit 5 quick)][$(within_limit 5 broken)]"')
-    assert said == "[][here][]\n"
+                  'echo "[$(within_limit 1 slow)][$(within_limit 5 quick)][$(within_limit 5 broken)]"\n'
+                  '[ "$SECONDS" -lt 20 ] && echo "in time"')
+    assert said == "[][here][]\nin time\n"
 
 
 @POSIX
