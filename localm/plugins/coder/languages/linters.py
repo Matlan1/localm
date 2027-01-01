@@ -193,7 +193,7 @@ LINTERS = (
     Linter("shfmt", ("shell",), "shfmt", ("{ignored}", "--filename={file}"), formats=True,
            says={".editorconfig": r"^[ \t]*(?:shell_variant|binary_next_line|switch_case_indent|space_redirects|function_next_line"
                                   r"|keep_padding)[ \t]*=|^\[(?:\[shell\]|[^\]\n]{0,80}\b(?:sh|bash|bats)\b[^\]\n]{0,80})\][^\n]*\n"
-                                  r"(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*indent_style[ \t]*="}),
+                                  r"(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*(?:indent_style|simplify)[ \t]*="}),
     Linter("PSScriptAnalyzer", ("powershell",), "pwsh", ("-NoProfile", "-NonInteractive", "-Command", "{analyze}"),
            ("PSScriptAnalyzerSettings.psd1",), over="project", count=r"^analyzed (?P<count>\d+) files$",
            instead=((r"PSScriptAnalyzer was not found", "the module PSScriptAnalyzer is not installed"),)),

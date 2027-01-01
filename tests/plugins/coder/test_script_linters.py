@@ -86,3 +86,16 @@ def test_the_analyzer_checks_files_with_the_settings_of_the_project(tmp_path):
     run = predone_checks.run_lint(tmp_path, ["sub/a b's [1].ps1", "ok.ps1"])
     assert run.state == "failed" and [found.split(":")[0] for found in run.findings] == ["sub/a b's [1].ps1"], (run.state, run.notes, run.output)
     assert "ok.ps1" not in run.output and "PSAvoidUsingWriteHost" not in run.output     # the project's settings, also below it
+
+
+def test_the_analyzer_leaves_the_encoding_of_the_console_alone():
+    assert "Encoding =" not in predone_checks._analysis(["a.ps1"])
+
+
+@pytest.mark.skipif(not ANALYZER, reason="PowerShell is not installed")
+def test_a_module_that_is_not_here_is_no_finding(tmp_path):
+    _analyzer_or_skip()
+    _write(tmp_path, {"PSScriptAnalyzerSettings.psd1": "@{ Severity = @('Error','Warning') }\n",
+                      "a.ps1": "using module NotThereModule\nfunction Get-A { }\n"})
+    run = predone_checks.run_lint(tmp_path, ["a.ps1"])
+    assert not run.findings, (run.state, run.notes, run.output)

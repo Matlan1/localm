@@ -392,16 +392,21 @@ def _analysis(files: list[str]) -> str:
     when the names are too long for one command."""
     from .script_tests import _COMMAND_ROOM, _quoted
     named = ",".join(_quoted(f"./{file}") for file in files)
-    text = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
-            "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not found'; exit 3 }; $found = 0; "
+    # The lines go out as UTF-8 bytes: setting the console's encoding would change the console localm itself runs in.
+    text = ("$ErrorActionPreference = 'Stop'; "
+            "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not found'; exit 3 }; "
+            "$lines = New-Object 'Collections.Generic.List[string]'; $unknown = 'TypeNotFound|ModuleNotFoundDuringParse'; "
             f"foreach ($f in @({named})) {{ $said = @(Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
-            "-Settings ./PSScriptAnalyzerSettings.psd1 | Where-Object { $_.RuleName -notlike '*TypeNotFound' }); $said | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
-            "[int]$_.Line, [int]$_.Column, $_.Severity, ($_.Message -replace '\\s+', ' '), $_.RuleName }; "
+            "-Settings ./PSScriptAnalyzerSettings.psd1 | Where-Object { $_.RuleName -notmatch $unknown }); "
+            "$said | ForEach-Object { $lines.Add(('{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, [int]$_.Line, [int]$_.Column, $_.Severity, "
+            "($_.Message -replace '\\s+', ' '), $_.RuleName)) }; "
             "if (-not ($said | Where-Object { \"$($_.Severity)\" -eq 'ParseError' })) { $errors = $null; "
             "[void][System.Management.Automation.Language.Parser]::ParseFile((Convert-Path -LiteralPath $f), [ref]$null, [ref]$errors); "
-            "$errors | Where-Object { $_.ErrorId -notlike '*TypeNotFound' } | ForEach-Object { $found++; '{0}:{1}:{2}: ParseError: {3} [{4}]' "
-            "-f $f, $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, ($_.Message -replace '\\s+', ' '), $_.ErrorId } } }; "
-            f"'analyzed {len(files)} files'; if ($found) {{ exit 1 }}")
+            "$errors | Where-Object { $_.ErrorId -notmatch $unknown } | ForEach-Object { $lines.Add(('{0}:{1}:{2}: ParseError: {3} [{4}]' "
+            "-f $f, $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, ($_.Message -replace '\\s+', ' '), $_.ErrorId)) } } }; "
+            f"$found = $lines.Count; $lines.Add('analyzed {len(files)} files'); "
+            "$bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join \"`n\") + \"`n\"); "
+            "[Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length); if ($found) { exit 1 }")
     if len(text) > _COMMAND_ROOM:
         raise NotRunnable("there are too many files to name in one command")
     return text
