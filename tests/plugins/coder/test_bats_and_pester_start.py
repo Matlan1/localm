@@ -271,3 +271,22 @@ def test_in_a_large_project_the_tests_of_a_changed_script_are_chosen(tmp_path):
     (tmp_path / "test" / "test_helper.bash").write_text("echo 2\n")
     tests.look()
     assert change_tests.of_the_change(tests) is None
+
+
+_HOSTILE = ["a b", "it's", "x'; Write-Output INJECTED; '", "\u2018y\u2019; Write-Output INJECTED; \u201a\u201b",
+            '$(Write-Output INJECTED) "q" & ; |']
+
+
+@pytest.mark.parametrize("name", ["pwsh", "powershell"])
+def test_hostile_test_names_reach_the_real_powershell_as_they_are(project, monkeypatch, name):
+    shell_path = shutil.which(name)
+    if not shell_path:
+        pytest.skip(f"{name} is not installed")
+    monkeypatch.setattr(script_tests, "_which", lambda program, cwd: shell_path if program == "pwsh" else None)
+    [(_, argv)] = script_tests.pester_plan("pester", project, None, "tests/Calc.Tests.ps1", ("-FullNameFilter", *_HOSTILE)).steps
+    echo = ("& { [CmdletBinding()] param([string[]]$Path, [string[]]$FullNameFilter) [Console]::OutputEncoding = "
+            "[Text.UTF8Encoding]::new($false); $FullNameFilter }")
+    argv = list(argv)
+    argv[4] = argv[4].replace(script_tests._PESTER, echo)
+    done = subprocess.run(argv, capture_output=True, encoding="utf-8", timeout=60)
+    assert done.stdout.splitlines() == _HOSTILE, (done.stdout, done.stderr)
