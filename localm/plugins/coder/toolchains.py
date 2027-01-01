@@ -206,10 +206,56 @@ def of_project(path: str, cwd: Path) -> bool:
         return True
 
 
+def _app_link(data: bytes) -> list[str]:
+    """The texts of the *data* of a Windows app execution alias (the package it belongs to, the application, the program it
+    starts, the kind), [] for the data of any other reparse point."""
+    # The data: the tag, its length and two bytes more, then a version and the texts, each ended by a zero.
+    if int.from_bytes(data[:4], "little") != 0x8000001B:      # IO_REPARSE_TAG_APPEXECLINK
+        return []
+    return [part for part in data[12:].decode("utf-16-le", "replace").split("\0") if part]
+
+
+def _reparse_data(path: str) -> bytes:
+    """What the reparse point *path* holds, on Windows; b"" for a file that is none. Raises OSError when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                   wintypes.DWORD, wintypes.HANDLE]
+    kernel.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                       wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    # No access to the content, every sharing, an existing file, the reparse point itself.
+    handle = kernel.CreateFileW(path, 0, 7, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        data, size = ctypes.create_string_buffer(16384), wintypes.DWORD()
+        if not kernel.DeviceIoControl(handle, 0x000900A8, None, 0, data, len(data), ctypes.byref(size), None):
+            if ctypes.get_last_error() == 4390:      # not a reparse point
+                return b""
+            raise ctypes.WinError(ctypes.get_last_error())
+        return data.raw[:size.value]
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def _store_alias(path: str) -> bool:
-    """True for a path in a ``WindowsApps`` folder (the Windows Store's
-    ``python.exe`` alias)."""
-    return "windowsapps" in path.lower().replace("/", "\\").split("\\")
+    """True for a stand-in in a ``WindowsApps`` folder that opens the Microsoft Store in place of a program that is not
+    installed: on Windows an app execution alias that leads to the App Installer's Python redirector (``python.exe`` before Python
+    is installed). A program installed from the Store is not one. Also True for a file there that cannot be read, and on
+    other systems for every program in such a folder."""
+    if "windowsapps" not in path.lower().replace("/", "\\").split("\\"):
+        return False
+    if sys.platform != "win32":
+        return True
+    try:
+        texts = _app_link(_reparse_data(path))
+    except OSError as e:
+        _log().debug("toolchains: %s could not be read and is left out (%s)", path, e)
+        return True
+    return any(text.lower().endswith("\\appinstallerpythonredirector.exe") for text in texts)
 
 
 # --------------------------------------------------------------------------- #
