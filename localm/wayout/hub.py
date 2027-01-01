@@ -24,12 +24,13 @@ _xet_off = False
 
 def connect(host: str, port: int, timeout: float | None) -> tuple[socket.socket, Way]:
     """A socket to *host*:*port* by the first way that opens one, at last by a proxy found
-    on the network, and that way. Raises ProxyFault or WayUnknown with a sentence for the person, and
-    OSError for a direct way that failed."""
+    on the network, and that way. Raises ProxyFault or WayUnknown with a sentence for the
+    person, and OSError for a direct way that failed."""
     scheme = "http" if port == 80 else "https"
     name = f"[{host}]" if ":" in host else host
     url = f"{scheme}://{name}:{port}/"
     failed: OSError | None = None
+    note = ""
 
     def in_turn():
         yield from ways(url)
@@ -48,7 +49,9 @@ def connect(host: str, port: int, timeout: float | None) -> tuple[socket.socket,
         except ProxyFault:
             raise
         except OSError as exc:
-            failed = failed or exc
+            failed, note = failed or exc, note or way.note
+    if note:
+        raise ProxyFault(f"{host} was not reached directly. {note}") from failed
     raise failed or OSError(f"no way to {host}")
 
 

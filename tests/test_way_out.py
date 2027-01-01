@@ -116,14 +116,82 @@ def test_the_system_is_asked_once_for_the_same_address(monkeypatch):
     assert len(asked) == 1
 
 
-def test_a_script_that_cannot_be_used_is_an_error_each_time(monkeypatch):
+def test_a_script_that_names_no_usable_way_is_an_error_each_time(monkeypatch):
     def broken(*_a):
-        raise system.script_silent("http://pac/")
+        return system._usable([], "http://pac/")
     monkeypatch.setattr(system, "settings", lambda: ("x",))
     monkeypatch.setattr(system, "ways", broken)
     for _ in range(2):
         with pytest.raises(WayUnknown, match="http://pac/"):
             routes.ways("https://example.com/")
+
+
+@pytest.fixture
+def script(monkeypatch):
+    """The script of the Windows settings, stood in for: its answer is ``script.ways``,
+    None while it cannot be reached. ``script.asked`` counts."""
+    class Script:
+        ways, asked, fixed, left_out = None, 0, "", ""
+
+        def settings(self):
+            return ("windows", "http://pac.firma.example/p.pac", self.fixed, self.left_out)
+
+        def answer(self, name, _url):
+            self.asked += 1
+            if self.ways is None:
+                raise system.script_silent(name)
+            return self.ways
+    script = Script()
+    monkeypatch.setattr(system, "_out", {})
+    monkeypatch.setattr(system, "settings", script.settings)
+    monkeypatch.setattr(system, "_windows_script", script.answer)
+    return script
+
+
+def test_at_home_the_script_of_the_company_is_passed_by(script):
+    first, second = (routes.ways(url)[0] for url in ("https://a.example/", "https://b.example/"))
+    assert first.direct and second.direct
+    assert "http://pac.firma.example/p.pac that is set on this computer cannot be reached" in first.note
+    assert script.asked == 1
+
+
+@pytest.mark.parametrize("change", ["time", "network"])
+def test_the_script_is_used_again_once_it_is_there(script, monkeypatch, change):
+    assert routes.ways("https://a.example/")[0].direct
+    script.ways = [Way("http", "p", 1, source="script")]
+    assert routes.ways("https://a.example/")[0].direct
+    if change == "time":
+        now = system.time.monotonic()
+        monkeypatch.setattr(system.time, "monotonic", lambda: now + system.SCRIPT_AGAIN_S + 1)
+    else:
+        monkeypatch.setattr(system, "own_address", lambda: "10.9.9.9")
+        monkeypatch.setattr(routes, "own_address", lambda: "10.9.9.9")
+    assert _labels("https://a.example/") == ["p:1"]
+
+
+def test_the_fixed_proxy_beside_a_script_that_is_out(script):
+    script.fixed, script.left_out = "q:2", "*.left.example"
+    assert _labels("https://a.example/") == ["q:2"]
+    assert _labels("https://x.left.example/") == ["direct"]
+    routes.forget()
+    system._out.clear()
+    script.ways = [DIRECT]
+    assert _labels("https://a.example/") == ["direct"]
+
+
+def test_the_script_is_named_when_the_direct_way_fails_too(script, monkeypatch):
+    import socket
+
+    def no_name(*_a, **_k):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+    monkeypatch.setattr(socket, "getaddrinfo", no_name)
+    monkeypatch.setattr(netpolicy, "_config", dict)
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+    with pytest.raises(netpolicy.NotReached, match="http://pac.firma.example/p.pac") as said:
+        netpolicy.safe_fetch("https://a.example/")
+    assert "pac.firma.example" not in netpolicy.told(said.value)
+    with pytest.raises(tunnel.ProxyFault, match="http://pac.firma.example/p.pac"):
+        hub.connect("a.example", 443, 5)
 
 
 def test_a_way_that_did_not_answer_is_tried_last(monkeypatch):
@@ -660,6 +728,24 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="WinHTTP is part of
 def test_the_answer_of_a_script(net, answer, expected):
     found = system._windows_ways(("windows", net.script(answer), "", ""), "https", "example.com", 443)
     assert [(way.kind, way.label) for way in found] == expected
+
+
+@windows
+@pytest.mark.parametrize("text, how", [
+    ("function FindProxyForURL(url, host) {", "is broken"), ("<html>Sign in</html>", "is broken"),
+    ("", "is broken"), (None, "cannot be reached")])
+def test_a_script_windows_cannot_use_is_passed_by(net, monkeypatch, text, how):
+    monkeypatch.setattr(system, "_out", {})
+    address = "http://127.0.0.1:9/p.pac" if text is None else net.script("", text=text)
+    found = system._windows_ways(("windows", address, "", ""), "https", "example.com", 443)
+    assert [way.direct for way in found] == [True] and how in found[0].note
+    assert system._windows_ways(("windows", address, "q:2", ""), "https", "example.com", 443)[0].label == "q:2"
+
+
+@windows
+def test_a_way_that_windows_does_not_hand_on_is_not_gone_around(net):
+    with pytest.raises(WayUnknown, match="names a way"):
+        system._windows_ways(("windows", net.script("SOCKS5 s:1"), "q:2", ""), "https", "example.com", 443)
 
 
 @windows

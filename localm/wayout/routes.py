@@ -36,7 +36,9 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 @dataclass(frozen=True)
 class Way:
     """One way out. *kind* is ``direct``, ``http``, ``https``, ``socks5`` or ``socks4``;
-    *source* says who named it: ``environment``, ``system``, ``script`` or ``detected``."""
+    *source* says who named it: ``environment``, ``system``, ``script`` or ``detected``.
+    *note* on a direct way is a sentence for the person: the script that should have named
+    the way could not be used."""
 
     kind: str = "direct"
     host: str = ""
@@ -44,6 +46,7 @@ class Way:
     user: str = field(default="", repr=False)
     password: str = field(default="", repr=False)
     source: str = ""
+    note: str = field(default="", compare=False)
 
     @property
     def direct(self) -> bool:
@@ -63,6 +66,19 @@ DIRECT = Way()
 class WayUnknown(Exception):
     """The settings of the system name a script or proxy that cannot be used. The message
     is a sentence for the person."""
+
+
+def own_address() -> str:
+    """This computer's address on the network it uses now, "" without a network. Another
+    value means another network. Nothing is sent."""
+    for family, there in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect((there, 9))
+                return str(sock.getsockname()[0])
+        except OSError:
+            continue
+    return ""
 
 
 def parse_proxy(text: str, source: str) -> Optional[Way]:
@@ -162,7 +178,7 @@ def forget() -> None:
     with _lock:
         _kept.clear()
         _silent.clear()
-        _detected[:] = [None, 0.0]
+        _detected[:] = [None, 0.0, ""]
 
 
 def did_not_answer(way: Way) -> None:
@@ -186,7 +202,7 @@ def _from_system(scheme: str, host: str, port: int) -> list:
     settings = system.settings()
     if settings is None:
         return [DIRECT]
-    key = (settings, scheme, host, port)
+    key = (settings, own_address(), scheme, host, port)
     now = time.monotonic()
     with _lock:
         entry = _kept.get(key)
@@ -222,7 +238,7 @@ DETECTED_S = 600.0
 _OUTSIDE = ("github.com", 443)
 _OUTSIDE_TIMEOUT_S = 4.0
 _detecting = threading.Lock()
-_detected: list = [None, 0.0]
+_detected: list = [None, 0.0, ""]
 
 
 def _outside_reached() -> bool:
@@ -239,8 +255,7 @@ def detected(url: str) -> list:
     """The ways a proxy script found on the network gives for *url*, for an address the
     direct way did not reach; [] when there is none. Looks only when the system is set to,
     no other proxy is set, *url* is not left out by ``NO_PROXY``, and nothing outside answers
-    directly. One look, found or not,
-    holds for ``DETECTED_S``."""
+    directly. One look, found or not, holds for ``DETECTED_S`` on the same network."""
     from localm.bindhost import is_this_machine
     from localm.wayout import system
     parts = urllib.parse.urlsplit(url)
@@ -249,10 +264,11 @@ def detected(url: str) -> list:
     if is_this_machine(url) or left_out(host, port, _variable("no_proxy")):
         return []
     with _detecting:
-        if _detected[1] < time.monotonic():
+        here = own_address()
+        if _detected[1] < time.monotonic() or _detected[2] != here:
             there = (not any(_variable(f"{name}_proxy") for name in ("http", "https", "all"))
                      and system.detects() and not _outside_reached())
-            _detected[:] = [there, time.monotonic() + DETECTED_S]
+            _detected[:] = [there, time.monotonic() + DETECTED_S, here]
         if not _detected[0]:
             return []
         try:

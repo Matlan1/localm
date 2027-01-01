@@ -1149,10 +1149,13 @@ def _route(scheme: str, host: str, ways: list, pinned: list) -> Optional[_Route]
     return _Route(scheme, host, ways, pinned, inside_too)
 
 
-def _found_on_the_network(url: str, host: str, pinned: list) -> Optional[_Route]:
+def _found_on_the_network(url: str, host: str, pinned: list, note: str = "") -> Optional[_Route]:
     """The route to *url* by a proxy found on the network, for an address the direct way
-    did not reach, or None."""
+    did not reach, or None. With *note*, the reason why the way was direct, raises
+    NotReached with it."""
     from localm.wayout import routes
+    if note:
+        raise NotReached(f"{host} was not reached directly. {note}", f"LocaLM could not connect to {host}.")
     found = routes.detected(url)
     if all(way.direct for way in found):
         return None
@@ -1218,13 +1221,13 @@ def _session_for(url: str, *, search_backend: bool = False,
         route = _Route(parsed.scheme, host, ways, ips,
                        bool(_config().get("net_allow_private", False)), placeholders=True)
     if route is None and not ips:
-        route = _found_on_the_network(url, host, ips)
+        route = _found_on_the_network(url, host, ips, ways[0].note)
         if route is None:
             raise UnresolvableHost(_not_found(parsed.hostname or ""))
     if route is not None:
         return netpin.routed_session(route, proof.tls_context())
     return netpin.pinned_session(ips, context=proof.tls_context(),
-                                 otherwise=lambda: _found_on_the_network(url, host, ips))
+                                 otherwise=lambda: _found_on_the_network(url, host, ips, ways[0].note))
 
 
 class ResponseTooLarge(Exception):

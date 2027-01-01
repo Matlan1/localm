@@ -164,15 +164,16 @@ class Net:
         self._open.append(listener)
         return f"127.0.0.1:{listener.getsockname()[1]}"
 
-    def script(self, answer):
-        """The address of a proxy script whose every answer is *answer*; with None the
-        server takes the connection and never says anything."""
+    def script(self, answer, text=None):
+        """The address of a proxy script whose every answer is *answer*, or whose text is
+        *text*; with None for *answer* the server takes the connection and never says
+        anything."""
         def handle(peer):
             _head(peer)
             if answer is None:
                 peer.recv(1)
                 return
-            body = f'function FindProxyForURL(url, host) {{ return "{answer}"; }}'
+            body = text if text is not None else f'function FindProxyForURL(url, host) {{ return "{answer}"; }}'
             peer.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n"
                          f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
         listener = _listen(handle)
