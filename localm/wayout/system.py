@@ -31,27 +31,46 @@ SCRIPT_AGAIN_S = 120.0
 
 
 class ScriptOut(WayUnknown):
-    """The proxy script gave no answer at all: it cannot be reached, or it is broken."""
+    """The proxy script gave no answer at all: it cannot be reached, or it is broken.
+    *everywhere* is True when that cannot depend on the address it was asked about."""
+
+    everywhere = False
 
 
-def script_silent(address: str, how: str = "cannot be reached") -> ScriptOut:
-    return ScriptOut(f"The proxy script {address} that is set on this computer {how}.")
+def shown(script: str) -> str:
+    """The address of a script without a name, a password or a query in it."""
+    return re.sub(r"[?#].*", "", re.sub(r"(?<=//)[^/@]*@", "", script))
+
+
+def script_silent(address: str, how: str = "") -> ScriptOut:
+    """The fault of the script at *address*; *how* says what is wrong, "" that it cannot be
+    reached."""
+    return ScriptOut(f"The proxy script {shown(address)} that is set on this computer "
+                     f"{how or 'cannot be reached'}.")
+
+
+#: The address a script is asked about to learn whether it fails for every address.
+_ANY_ADDRESS = "https://github.com/"
 
 
 #: (script, own address) -> (until when it is not asked again, what was wrong with it)
 _out: dict = {}
 
 
-def _ask_script(script: str, ask) -> list:
-    """What *ask*, the call that evaluates *script*, returns. A ScriptOut is raised again
-    for ``SCRIPT_AGAIN_S`` on this network without asking, and logged once."""
+def _ask_script(script: str, ask, url: str) -> list:
+    """What ``ask(url)``, the call that evaluates *script*, returns. A script that fails for
+    every address raises ScriptOut, for ``SCRIPT_AGAIN_S`` on this network without asking,
+    and is logged once. One that fails for *url* alone raises WayUnknown."""
     key = (script, own_address())
     until, fault = _out.get(key, (0.0, None))
     if fault is not None and until > time.monotonic():
         raise ScriptOut(str(fault))
     try:
-        found = ask()
+        found = ask(url)
     except ScriptOut as exc:
+        if not exc.everywhere and _answers(ask):
+            raise WayUnknown(f"The proxy script {shown(script)} that is set on this computer gives no "
+                             f"answer for {url}.") from exc
         if fault is None:
             logger.info("way out: %s Until it can be used LocaLM takes the fixed proxy of this "
                         "computer, or goes out directly without one.", exc)
@@ -59,6 +78,14 @@ def _ask_script(script: str, ask) -> list:
         raise
     _out.pop(key, None)
     return found
+
+
+def _answers(ask) -> bool:
+    try:
+        ask(_ANY_ADDRESS)
+        return True
+    except ScriptOut:
+        return False
 
 
 def _url_for(scheme: str, host: str, port: int) -> str:
@@ -69,7 +96,7 @@ def _url_for(scheme: str, host: str, port: int) -> str:
 
 def _within_limit(call, script: str):
     """What *call* returns, run in a thread of its own; ScriptOut when that takes longer
-    than a script may."""
+    than two questions to a script may."""
     answer: queue.Queue = queue.Queue()
 
     def run():
@@ -80,7 +107,7 @@ def _within_limit(call, script: str):
 
     threading.Thread(target=run, name="proxy-script", daemon=True).start()
     try:
-        found, failed = answer.get(timeout=LIMIT_S + 2)
+        found, failed = answer.get(timeout=2 * LIMIT_S + 2)
     except queue.Empty:
         raise script_silent(script) from None
     if failed is not None:
@@ -131,8 +158,18 @@ def fixed_proxy(text: str, scheme: str) -> Optional[Way]:
     return None
 
 
-@functools.lru_cache(maxsize=1)
+_loading = threading.Lock()
+
+
 def _winhttp() -> Any:
+    """winhttp.dll with its types. One for the whole process, as its callback has to live as
+    long as WinHTTP may use it."""
+    with _loading:
+        return _load_winhttp()
+
+
+@functools.lru_cache(maxsize=1)
+def _load_winhttp() -> Any:
     if sys.platform != "win32":
         raise OSError("this computer does not run Windows")
     import ctypes as c
@@ -219,6 +256,7 @@ def _windows_settings() -> Optional[tuple]:
 
 _ERROR, _DONE = 0x00200000, 0x01000000
 _ASYNC, _NO_PROXY, _SCRIPT = 0x10000000, 1, 2
+_NOT_FETCHED = 12167
 #: What WinHTTP says of a script it fetched and cannot use.
 _BROKEN = {87: "is empty", 12166: "is broken", 12176: "is a web page and no script", 12177: "is broken"}
 #: Where to look for a script on the network: DHCP and DNS.
@@ -247,7 +285,9 @@ def _windows_script(name: str, url: str) -> list:
         options = lib.Options(_SCRIPT, 0, name, None, 0, False)
         code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), number)
         if code not in (0, _PENDING) or not done.wait(LIMIT_S) or failed:
-            raise script_silent(name, *(_BROKEN[code] for code in failed[:1] if code in _BROKEN))
+            fault = script_silent(name, _BROKEN.get(failed[0], "") if failed else "")
+            fault.everywhere = failed[:1] == [_NOT_FETCHED]
+            raise fault
         result = lib.Result()
         if lib.WinHttpGetProxyResult(resolver, c.byref(result)):
             raise script_silent(name)
@@ -274,8 +314,8 @@ def _windows_ways(settings: tuple, scheme: str, host: str, port: int) -> list:
     note = ""
     if script:
         try:
-            return _usable(_ask_script(script, lambda: _windows_script(
-                script, _url_for(scheme, host, port))), script)
+            return _usable(_ask_script(script, lambda url: _windows_script(script, url),
+                                       _url_for(scheme, host, port)), script)
         except ScriptOut as exc:
             note = str(exc)
     if bypassed(host, port, scheme, bypass):
@@ -299,7 +339,7 @@ def _windows_network_script() -> str:
 def _usable(found: list, script: str) -> list:
     """*found*, the answer of *script*; WayUnknown when nothing in it can be used."""
     if not found:
-        raise WayUnknown(f"The proxy script {script} names a way for this address that this "
+        raise WayUnknown(f"The proxy script {shown(script)} names a way for this address that this "
                          "computer does not hand on to LocaLM, for example a SOCKS5 proxy.")
     return found
 
@@ -464,21 +504,26 @@ def _mac_ways(url: str, script_at: str = "") -> list:
 
         keep, context = mac.Callback(called), mac.Context()
 
-        def ask():
-            source = own(mac.CFNetworkExecuteProxyAutoConfigurationURL(script, address, keep, c.byref(context)))
+        def ask(about):
+            del answers[:], failed[:]
+            asked = own(mac.CFURLCreateWithString(
+                None, own(mac.CFStringCreateWithCString(None, about.encode(), _UTF8)), None))
+            source = own(mac.CFNetworkExecuteProxyAutoConfigurationURL(script, asked, keep, c.byref(context)))
             mode = own(mac.CFStringCreateWithCString(None, b"localm.proxy-script", _UTF8))
             if not source:
                 raise script_silent(name)
             mac.CFRunLoopAddSource(mac.CFRunLoopGetCurrent(), source, mode)
             mac.CFRunLoopRunInMode(mode, LIMIT_S, False)
             if not answers or answers[0] is None:
-                raise script_silent(name, *(["gives no script that can be used"] if _PAC_FAULT in failed else []))
+                fault = script_silent(name, "gives no script that can be used" if _PAC_FAULT in failed else "")
+                fault.everywhere = bool(failed) and _PAC_FAULT not in failed
+                raise fault
             return answers[0]
 
         if script_at:
-            return _usable(ask(), name)
+            return _usable(_ask_script(name, ask, url), name)
         try:
-            return _usable(_ask_script(name, ask), name)
+            return _usable(_ask_script(name, ask, url), name)
         except ScriptOut as exc:
             return fixed or [replace(DIRECT, note=str(exc))]
     finally:
@@ -553,7 +598,7 @@ def detected_ways(scheme: str, host: str, port: int) -> list:
         script = _within_limit(_windows_network_script, "of this network")
         if not script:
             raise script_silent("of this network", "is not there")
-        found = _windows_script(script, url)
+        found = _ask_script(script, lambda url: _windows_script(script, url), url)
     else:
         found = _within_limit(lambda: _mac_ways(url, _ON_THE_NETWORK), _ON_THE_NETWORK)
     return [way if way.direct else replace(way, source="detected") for way in found]

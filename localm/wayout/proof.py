@@ -23,7 +23,7 @@ import time
 from typing import Any, Optional
 
 from localm.debuglog import logger
-from localm.wayout.routes import Way
+from localm.wayout.routes import Way, own_address
 
 #: Hosts LocaLM's own downloads use. Only they teach which keys a proxy signs with.
 FIXED_HOSTS = ("github.com", "pypi.org", "files.pythonhosted.org")
@@ -118,7 +118,7 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
     """True when *way* signs the certificates of LocaLM's fixed hosts with the key
     *wanted*. Asks them one after the other until one shows it."""
     from localm.wayout.tunnel import open_tunnel
-    name = (way.kind, way.host, way.port)
+    name = (own_address(), way.kind, way.host, way.port)
     with _lock:
         keys, asked, until = _keys.get(name, (frozenset(), {}, 0.0))
         if until < time.monotonic():
@@ -140,8 +140,8 @@ def _signs_with(way: Way, wanted: bytes) -> bool:
             asked[host] = time.monotonic() + _FAILED_KEPT_S
             logger.debug("proof: %s through %s showed no certificate: %s", host, way.label, exc)
     with _lock:
-        before = _keys.get(name, (frozenset(), {}, 0.0))[0]
-        _keys[name] = (keys | before, asked, until)
+        others, _, held = _keys.get(name, (frozenset(), {}, 0.0))
+        _keys[name] = (keys | others if held > time.monotonic() else keys, asked, until)
     return wanted in keys
 
 

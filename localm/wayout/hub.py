@@ -14,12 +14,17 @@ import sys
 import threading
 from typing import Any
 
-from localm.wayout.routes import Way, WayUnknown, detected, did_not_answer, ways
+from localm.wayout.routes import (Way, WayUnknown, detected, did_not_answer, found_on_the_network,
+                                  ways)
 from localm.wayout.tunnel import ProxyFault, ProxySilent, open_tunnel
 
 _lock = threading.Lock()
 _in_use = False
 _xet_off = False
+
+
+class NotDirect(ProxyFault):
+    """The direct way failed, and the script that should have named a proxy is out."""
 
 
 def connect(host: str, port: int, timeout: float | None) -> tuple[socket.socket, Way]:
@@ -51,7 +56,7 @@ def connect(host: str, port: int, timeout: float | None) -> tuple[socket.socket,
         except OSError as exc:
             failed, note = failed or exc, note or way.note
     if note:
-        raise ProxyFault(f"{host} was not reached directly. {note}") from failed
+        raise NotDirect(f"{host} was not reached directly. {note}") from failed
     raise failed or OSError(f"no way to {host}")
 
 
@@ -86,6 +91,8 @@ def _client() -> Any:
                 if way.source == "detected":
                     constants.HF_HUB_DISABLE_XET = True
                 return SyncStream(sock) if way.direct else Tunnel(sock, way, host)
+            except NotDirect as exc:
+                raise httpcore2.ConnectError(str(exc)) from exc
             except (ProxyFault, WayUnknown) as exc:
                 raise httpcore2.ProxyError(str(exc)) from exc
             except TimeoutError as exc:
@@ -106,8 +113,9 @@ def _client() -> Any:
 def _xet_finds_the_way() -> bool:
     """Whether Xet, the library's transfer program for large files, gets out by itself: it
     reads the proxy variables and the fixed proxy of the Windows and macOS settings, no
-    script, no settings of a Linux desktop and no proxy found on the network. The last is
-    known only once a connection used it, which turns Xet off (``_client``)."""
+    script, no settings of a Linux desktop and no proxy found on the network."""
+    if found_on_the_network():
+        return False
     try:
         found = ways("https://huggingface.co/")
     except WayUnknown:

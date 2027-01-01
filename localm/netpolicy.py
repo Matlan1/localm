@@ -956,6 +956,11 @@ def _refuse_odd_port(url: str) -> None:
                      "opens web pages at the ports 80 and 443 only.", _behind_proxy(parsed.hostname or ""))
 
 
+def _without_script(text: str) -> str:
+    """*text*, a sentence about a proxy script, without the script's address."""
+    return re.sub(r"(The proxy script) \S+://\S+", r"\1", text)
+
+
 def _behind_proxy(host: str) -> str:
     return f"LocaLM could not open {host} through the proxy."
 
@@ -1155,7 +1160,8 @@ def _found_on_the_network(url: str, host: str, pinned: list, note: str = "") -> 
     NotReached with it."""
     from localm.wayout import routes
     if note:
-        raise NotReached(f"{host} was not reached directly. {note}", f"LocaLM could not connect to {host}.")
+        raise NotReached(f"{host} was not reached directly. {note}",
+                         _without_script(f"LocaLM could not connect to {host}. {note}"))
     found = routes.detected(url)
     if all(way.direct for way in found):
         return None
@@ -1213,7 +1219,7 @@ def _session_for(url: str, *, search_backend: bool = False,
     try:
         ways = routes.ways(url)
     except routes.WayUnknown as exc:
-        raise NotReached(str(exc)) from exc
+        raise NotReached(str(exc), _without_script(str(exc))) from exc
     standing_in = bool(ips) and all(ipaddress.ip_address(ip) in _PLACEHOLDER_NET for ip in ips)
     route = (_route(parsed.scheme, host, ways, [] if standing_in else ips)
              if any(not way.direct for way in ways) else None)

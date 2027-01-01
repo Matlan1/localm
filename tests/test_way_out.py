@@ -129,17 +129,22 @@ def test_a_script_that_names_no_usable_way_is_an_error_each_time(monkeypatch):
 @pytest.fixture
 def script(monkeypatch):
     """The script of the Windows settings, stood in for: its answer is ``script.ways``,
-    None while it cannot be reached. ``script.asked`` counts."""
+    None while it cannot be reached. It fails for the address ``script.throws`` alone.
+    ``script.asked`` counts."""
     class Script:
-        ways, asked, fixed, left_out = None, 0, "", ""
+        ways, asked, fixed, left_out, throws = None, 0, "", "", ""
 
         def settings(self):
             return ("windows", "http://pac.firma.example/p.pac", self.fixed, self.left_out)
 
-        def answer(self, name, _url):
+        def answer(self, name, url):
             self.asked += 1
+            if url == self.throws:
+                raise system.script_silent(name, "is broken")
             if self.ways is None:
-                raise system.script_silent(name)
+                fault = system.script_silent(name)
+                fault.everywhere = True
+                raise fault
             return self.ways
     script = Script()
     monkeypatch.setattr(system, "_out", {})
@@ -153,6 +158,27 @@ def test_at_home_the_script_of_the_company_is_passed_by(script):
     assert first.direct and second.direct
     assert "http://pac.firma.example/p.pac that is set on this computer cannot be reached" in first.note
     assert script.asked == 1
+
+
+def test_a_script_that_fails_for_one_address_is_kept_for_the_others(script):
+    script.ways, script.fixed = [Way("http", "p", 1, source="script")], "q:2"
+    script.throws = "https://bad.example/"
+    for _ in range(2):
+        with pytest.raises(WayUnknown, match="gives no answer for https://bad.example/"):
+            routes.ways("https://bad.example/")
+        assert _labels("https://a.example/") == ["p:1"]
+
+
+def test_a_script_that_fails_for_every_address_is_passed_by(script, monkeypatch):
+    def broken(name, _url):
+        raise system.script_silent(name, "is broken")
+    monkeypatch.setattr(system, "_windows_script", broken)
+    assert "is broken" in routes.ways("https://a.example/")[0].note
+
+
+def test_a_secret_in_the_address_of_a_script_is_not_shown():
+    said = str(system.script_silent("http://me:pw@pac.example/p.pac?token=abc#x"))
+    assert "http://pac.example/p.pac that is set" in said
 
 
 @pytest.mark.parametrize("change", ["time", "network"])
@@ -189,7 +215,8 @@ def test_the_script_is_named_when_the_direct_way_fails_too(script, monkeypatch):
     monkeypatch.setenv("LOCALM_NET_MODE", "allow")
     with pytest.raises(netpolicy.NotReached, match="http://pac.firma.example/p.pac") as said:
         netpolicy.safe_fetch("https://a.example/")
-    assert "pac.firma.example" not in netpolicy.told(said.value)
+    assert netpolicy.told(said.value) == ("LocaLM could not connect to a.example. The proxy script that is "
+                                          "set on this computer cannot be reached.")
     with pytest.raises(tunnel.ProxyFault, match="http://pac.firma.example/p.pac"):
         hub.connect("a.example", 443, 5)
 
@@ -211,6 +238,7 @@ def test_a_password_is_not_in_the_text_of_a_way():
 
 @pytest.mark.parametrize("text, user, password, label", [
     ("http://bob:2024#Secret@p:1", "bob", "2024#Secret", "p:1"), ("bob:a/b@p:1", "bob", "a/b", "p:1"),
+    ("u:a://b@h:1", "u", "a://b", "h:1"),
     ("http://b%40x:a%3Ab@p:1/", "b@x", "a:b", "p:1"), ("http://p:1/?x", None, None, None),
     ("http://p:1#x", None, None, None), ("http://bob:pw@", None, None, None)])
 def test_name_and_password_with_special_characters(text, user, password, label):
@@ -469,6 +497,20 @@ def test_fixed_hosts_that_failed_once_are_asked_again_soon(net, authorities, mon
     assert _read("https://site.example/") == "hello"
 
 
+def test_a_learnt_key_is_forgotten_after_its_time(net, authorities, monkeypatch):
+    for host in (*proof.FIXED_HOSTS, "site.example"):
+        net.serve(host, 443, tls=authorities["Public CA"].server(host))
+    _through(monkeypatch, net.proxy(opens=authorities["Firma CA"]))
+    assert _read("https://site.example/") == "hello"
+    for host in proof.FIXED_HOSTS:
+        del net.names[host, 443]
+    now = proof.time.monotonic()
+    monkeypatch.setattr(proof.time, "monotonic", lambda: now + proof.KEYS_KEPT_S + 1)
+    for _ in range(2):
+        with pytest.raises(netpolicy.ServerNotProven):
+            _read("https://site.example/")
+
+
 def test_only_fixed_hosts_teach_the_key_of_a_proxy(net, authorities, monkeypatch):
     net.serve("wiki.inside.example", 443, tls=authorities["Firma CA"].server("wiki.inside.example"))
     net.serve("mail.inside.example", 443, tls=authorities["Firma CA"].server("mail.inside.example"))
@@ -694,6 +736,9 @@ def test_hugging_face_is_set_up_once_and_xet_follows_the_way(monkeypatch):
         hub.use_ways()
         assert hf.constants.HF_HUB_DISABLE_XET is off
     assert made == [hub._client]
+    monkeypatch.setattr(routes, "_detected", [True, time.monotonic() + 9, routes.own_address()])
+    hub.use_ways()
+    assert hf.constants.HF_HUB_DISABLE_XET is True
 
 
 def test_hugging_face_goes_through_the_proxy_and_says_its_fault_at_once(net, authorities, monkeypatch):
@@ -705,6 +750,14 @@ def test_hugging_face_goes_through_the_proxy_and_says_its_fault_at_once(net, aut
         _through(monkeypatch, "127.0.0.1:9")
         with pytest.raises(httpx2.ProxyError, match="does not answer"):
             client.get("https://other.example/")
+
+
+def test_hugging_face_offline_with_a_script_that_is_out_is_no_proxy_fault(script, monkeypatch):
+    """The library uses its stored files after a connection error, not after a proxy error."""
+    httpx2 = pytest.importorskip("httpx2")
+    monkeypatch.setattr(hub.socket, "create_connection", lambda *_a, **_k: (_ for _ in ()).throw(OSError("offline")))
+    with hub._client() as client, pytest.raises(httpx2.ConnectError, match="p.pac"):
+        client.get("https://site.example/")
 
 
 @pytest.mark.parametrize("source, finds", [("environment", True), ("script", False)])

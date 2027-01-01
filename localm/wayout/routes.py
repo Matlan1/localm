@@ -87,7 +87,8 @@ def parse_proxy(text: str, source: str) -> Optional[Way]:
     text = text.strip()
     if not text or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
         return None
-    scheme, _, rest = text.partition("://") if "://" in text.partition("@")[0] else ("http", "", text)
+    with_scheme = re.match(r"([A-Za-z][A-Za-z0-9+.\-]*)://", text)
+    scheme, rest = (with_scheme.group(1), text[with_scheme.end():]) if with_scheme else ("http", text)
     account, _, place = rest.rpartition("@")
     user, _, password = account.partition(":")
     try:
@@ -227,7 +228,7 @@ def _from_system(scheme: str, host: str, port: int) -> list:
             entry[2] = time.monotonic() + KEPT_S
             entry[1].set()
     else:
-        entry[1].wait(system.LIMIT_S + 5)
+        entry[1].wait(2 * system.LIMIT_S + 5)
     if isinstance(entry[0], WayUnknown):
         raise entry[0]
     return entry[0] or [DIRECT]
@@ -249,6 +250,12 @@ def _outside_reached() -> bool:
         return True
     except OSError:
         return False
+
+
+def found_on_the_network() -> bool:
+    """True while a proxy script found on this network is in use. Looks for none."""
+    with _detecting:
+        return bool(_detected[0]) and _detected[1] > time.monotonic() and _detected[2] == own_address()
 
 
 def detected(url: str) -> list:
@@ -275,7 +282,8 @@ def detected(url: str) -> list:
             return system.detected_ways(scheme, host, port)
         except WayUnknown as exc:
             logger.debug("way out: %s", exc)
-            _detected[0] = False
+            if isinstance(exc, system.ScriptOut):
+                _detected[0] = False
             return []
 
 
