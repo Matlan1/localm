@@ -387,18 +387,22 @@ def _toolchain_note(language: str, path: Path, text: str,
 
 # Variables that make a shell read or change something before the script it is given.
 _SHELL_VARIABLES = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
-# A script that switches extended patterns on or holds one: neither ``bash -n`` nor the bash grammar reads it.
+# A script that switches extended patterns on or holds one, which the bash grammar does not read.
 _EXTGLOB_RE = re.compile(r"\bextglob\b|[?*+@!]\(")
 # ``bash: line 3: message`` and ``sh: 3: message``; the line bash shows of the script starts with a backquote.
 _SHELL_ERROR_RE = re.compile(r"^.*?: (?:line )?(\d+): (?!`)(.+)$", re.M)
-# A text with one of these is not given to PowerShell's parser, which looks the named modules up while it reads.
-_PS_NOT_READ_RE = re.compile(r"(?i)\busing[\s`]+(?:module|assembly)\b|\bImport-DscResource\b|(?:^|[;{}\n])\s*configuration\s+[\w$'\"]")
-# Syntax that only PowerShell 7 has.
-_PS_SEVEN_RE = re.compile(r"\?\?|&&|\|\||\s\?\s[^\n]*\s:\s")
+# Text that is not given to PowerShell's parser, which looks the named modules up while it reads.
+_PS_MODULES_RE = re.compile(r"(?i)\busing[\s`]+(?:module|assembly)\b|\bImport-DscResource\b")
+# A configuration statement, looked for outside block comments.
+_PS_CONFIGURATION_RE = re.compile(r"(?i)(?:^|[;{}\n])\s*configuration\s+[\w$'\"]")
+_PS_BLOCK_COMMENT_RE = re.compile(r"<#.*?#>", re.S)
+# Where Windows PowerShell 5.1 reports one of these, the script uses syntax that only PowerShell 7 has.
+_PS_SEVEN_TOKENS = ("??", "??=", "?", "&&", "||")
 _PS_PARSE = ("[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
              "$tokens = $null; $errors = $null; "
              "[void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, "
-             "[ref]$errors); foreach ($e in $errors) { \"$($e.Extent.StartLineNumber)`t$($e.Message)\" }; 'read'")
+             "[ref]$errors); foreach ($e in $errors) { \"$($e.Extent.StartLineNumber)`t$($e.ErrorId)`t$($e.Extent.Text -replace '\\s', ' ')`t"
+             "$($e.Message -replace '\\s+', ' ')\" }; 'read'")
 
 
 def _shell_program(path: Path, program: str, ctx: LanguageContext) -> Optional[str]:
@@ -410,52 +414,74 @@ def _shell_program(path: Path, program: str, ctx: LanguageContext) -> Optional[s
                  if (folder / "bin" / f"{program}.exe").is_file()), None)
 
 
-def _shell_errors(exe: str, text: str) -> list[tuple[int, str]]:
-    """``(line, message)`` of what ``bash -n`` or ``sh -n``, *exe*, reports in *text*: its syntax error, and a here-document
-    that does not end. Raises OSError when it failed without naming a line, ``subprocess.TimeoutExpired``."""
+def _shell_errors(program: str, exe: str, text: str) -> list[tuple[int, str]]:
+    """``(line, message)`` of what ``bash -n`` or ``sh -n``, *exe* as *program* says, reports in *text*: its syntax error, and a
+    here-document that does not end. [] when bash reads the text with extended patterns switched on. Raises as
+    :func:`_shell_read` does."""
+    found = _shell_read(exe, ["-n"], text)
+    if found and program == "bash" and not _shell_read(exe, ["-O", "extglob", "-n"], text):
+        return []
+    return found
+
+
+def _shell_read(exe: str, options: list[str], text: str) -> list[tuple[int, str]]:
+    """``(line, message)`` of each report of the shell *exe*, run with *options* on *text*, without the line numbers a message
+    holds itself. Raises OSError when it failed without naming a line, ``subprocess.TimeoutExpired``."""
     env = {name: value for name, value in user_command_env().items() if name.upper() not in _SHELL_VARIABLES}
-    done = subprocess.run([exe, "-n"], input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S,
+    env["LC_ALL"] = "C"      # the messages in English, as they are read here
+    done = subprocess.run([exe, *options], input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S,
                           creationflags=_NO_WINDOW, cwd=os.path.dirname(exe) or None, check=False, env=env)
     said = (done.stderr or b"").decode("utf-8", "replace").replace("\r\n", "\n")
-    found = [(int(line), message) for line, message in _SHELL_ERROR_RE.findall(said)
+    found = [(int(line), re.sub(r" (?:on|at) line \d+", "", message)) for line, message in _SHELL_ERROR_RE.findall(said)
              if done.returncode or message.startswith("warning: here-document")]
     if done.returncode and not found:
         raise OSError(f"exit {done.returncode} with no error location: {said.strip()[:200] or 'no message'}")
     return found
 
 
-def _powershell_errors(exe: str, text: str) -> list[tuple[int, str]]:
-    """``(line, message)`` of each error that the parser of the PowerShell *exe* reports in *text* without running it. Raises
-    OSError when it did not read the text, ``subprocess.TimeoutExpired``."""
+def _powershell_errors(exe: str, older: bool, text: str) -> list[tuple[int, str]]:
+    """``(line, message)`` of each error that the parser of the PowerShell *exe* reports in *text* without running it, without
+    the types it does not find, which another file may declare. [] for a text that *older*, Windows PowerShell 5.1, cannot
+    judge. Raises OSError when it did not read the text, ``subprocess.TimeoutExpired``."""
     done = _started([exe, "-NoProfile", "-NonInteractive", "-Command", _PS_PARSE], text.removeprefix("\ufeff"))
     said = (done.stdout or b"").decode("utf-8", "replace").replace("\r\n", "\n").strip().split("\n")
     if said[-1] != "read":
         raise OSError(f"exit {done.returncode}: {(done.stderr or b'').decode('utf-8', 'replace').strip()[:200] or 'no message'}")
-    return [(int(line), message) for line, _, message in (entry.partition("\t") for entry in said[:-1]) if line.isdigit()]
+    errors = [parts for entry in said[:-1] if len(parts := entry.split("\t", 3)) == 4 and parts[0].isdigit()]
+    lines = text.split("\n")
+    if older and any(found in _PS_SEVEN_TOKENS or kind == "AmpersandNotAllowed"
+                     or kind == "EmptyPipeElement" and lines[int(line) - 1].lstrip().startswith("|")
+                     for line, kind, found, _ in errors):
+        return []
+    return [(int(line), message) for line, kind, _, message in errors if kind != "TypeNotFound"]
 
 
 def _script_file_note(language: str, path: Path, text: str, ctx: Optional[LanguageContext],
                       before: Optional[str]) -> Optional[str]:
     """The ``[syntax check]`` note for a written shell or PowerShell script that its shell does not read, None when it reads it,
     the text *before* had the same errors, or nothing can judge it: no shell, a restricted session, a shell of another kind,
-    a script with extended patterns, or PowerShell text that names modules to load. A ``.bats`` file is read with the bash
+    a ``.bats`` file with extended patterns, PowerShell text that names modules to load or is a configuration, or PowerShell 7
+    syntax where only 5.1 is. A ``.bats`` file is read with the bash
     grammar."""
     try:
         if language == "powershell":
-            if ctx is None or _PS_NOT_READ_RE.search(text):
+            if ctx is None or _PS_MODULES_RE.search(text):
+                return None
+            uncommented = _PS_BLOCK_COMMENT_RE.sub(" ", text)
+            if _PS_MODULES_RE.search(uncommented) or _PS_CONFIGURATION_RE.search(uncommented):
                 return None
             exe = ctx.tool("powershell", "pwsh", path)
-            tool = "PowerShell"
-            if not exe and sys.platform == "win32":
-                exe = None if _PS_SEVEN_RE.search(text) else ctx.tool("powershell", "powershell", path)
-                tool = "Windows PowerShell"
+            older = not exe and sys.platform == "win32"
+            if older:
+                exe = ctx.tool("powershell", "powershell", path)
             if not exe:
                 return None
-            read = partial(_powershell_errors, exe)
+            tool = "Windows PowerShell" if older else "PowerShell"
+            read = partial(_powershell_errors, exe, older)
         else:
-            if _EXTGLOB_RE.search(text):
-                return None
             if languages.ending_of(path.name, text) == ".bats":
+                if _EXTGLOB_RE.search(text):
+                    return None
                 errors, cause = _new_tree_errors("bash", text, before)
                 return (f"[syntax check] {cause}the tree-sitter bash parser reports {_describe_errors(errors, text)} in "
                         f"{path.name}. If this is valid code, leave it as it is.") if errors else None
@@ -465,7 +491,7 @@ def _script_file_note(language: str, path: Path, text: str, ctx: Optional[Langua
             if not exe:
                 return None
             tool = f"{program} -n"
-            read = partial(_shell_errors, exe)
+            read = partial(_shell_errors, program, exe)
         errors = new_errors(read(text), text, before, read)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check of %s failed: %s", path.name, e)

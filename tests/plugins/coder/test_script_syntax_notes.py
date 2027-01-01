@@ -40,6 +40,7 @@ def test_an_error_the_script_already_had_is_not_told_again(ctx):
 
 @pytest.mark.parametrize("name, text", [
     ("glob.sh", "shopt -s extglob\nls !(a)\ncase x in +([0-9])) :;; esac\n"),
+    ("glob.bats", "@test 'a' {\n  shopt -s extglob\n  ls !(a)\n}\n"),
     ("a.sh", "#!/usr/bin/env zsh\nif true; then\n"),
     ("ok.bats", "@test 'a b' {\n  run ./x.sh\n  [ \"$status\" -eq 0 ]\n}\n"),
 ])
@@ -73,6 +74,8 @@ def test_powershell_is_read_by_its_parser(ctx):
 
 
 @pytest.mark.parametrize("text", ["using module ./x.psm1\nfunction {\n", "using `\nassembly x\n{\n",
+                                  "using <##> module ./x.psm1\n{\n", "# <#\nusing module ./x.psm1\n{\n#>\n",
+                                  "<# x #> configuration C {\n",
                                   "configuration C {\n", "Import-DscResource -ModuleName x\n{\n"])
 def test_powershell_text_that_names_modules_is_not_read(ctx, monkeypatch, text):
     monkeypatch.setattr(syntaxcheck, "_powershell_errors", lambda exe, content: pytest.fail("PowerShell was started"))
@@ -90,3 +93,38 @@ def test_the_write_tools_give_the_note(ctx, tmp_path, monkeypatch):
     monkeypatch.setattr(syntaxcheck, "active_context", lambda: ctx)
     (tmp_path / "a.sh").write_text(BROKEN_SH, encoding="utf-8", newline="\n")
     assert any("bash -n" in note for note in files._syntax_notes({tmp_path / "a.sh": None}))
+
+
+@pytest.mark.parametrize("text", [
+    "#!/usr/bin/env bash\nif !(grep -q x f); then\n",
+    "grep -E '[0-9]+(\\.[0-9]+)*' f\nfor x in a; do\n",
+    "echo $((2*(3+1))) 'sure?(y/n)'  # extglob\nif true; then\n",
+])
+def test_a_broken_script_with_text_like_an_extended_pattern_is_told(ctx, text):
+    assert "bash -n" in _note(ctx, "a.sh", text)
+
+
+@pytest.mark.parametrize("broken", ["#!/bin/bash\nif true; then\n  echo a\n", "#!/bin/bash\ncat <<EOF\nabc\n",
+                                    "#!/bin/bash\nf() {\n  echo a\n"])
+def test_an_old_error_that_a_new_line_moved_is_not_told_again(ctx, broken):
+    assert _note(ctx, "a.sh", broken) is not None
+    moved = broken.replace("\n", "\n# a comment\n", 1)
+    assert _note(ctx, "a.sh", moved, before=broken) is None
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
+def test_a_type_that_another_file_declares_is_not_told(ctx):
+    assert _note(ctx, "Dog.ps1", "class Dog : Animal { [Bone] $toy }\n") is None
+    assert _note(ctx, "a.ps1", "<# configuration for\nthe tool #>\nfunction F {\n") is not None
+    assert _note(ctx, "a.ps1", 'Write-Output "a && b ?? c"\nfunction F {\n') is not None
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not shutil.which("powershell"), reason="needs Windows PowerShell 5.1")
+@pytest.mark.parametrize("text", ["$a = $b ?? 1\n", "dir && dir\n", "$c = $d ? 1 : 2\n", "dir\n  | Select-Object Name\n",
+                                  "Start-Sleep 1 &\n"])
+def test_windows_powershell_says_nothing_about_syntax_of_powershell_7(ctx, monkeypatch, text):
+    real = LanguageContext.tool
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None:
+                        None if name == "pwsh" else real(self, language, name, path))
+    assert _note(ctx, "a.ps1", text) is None
+    assert "Windows PowerShell reports" in _note(ctx, "a.ps1", "function F {\n")
