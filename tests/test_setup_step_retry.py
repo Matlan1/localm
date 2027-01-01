@@ -399,8 +399,8 @@ def test_sh_why_uv_could_not_be_downloaded_is_kept(tmp_path, name):
     curl.chmod(0o755)
     source = (ROOT / name).read_text(encoding="utf-8")
     fetch = _block(source, "fetch_uv_installer() {", "\n}\n") + "\n}\n"
-    helper = (ROOT / "scripts" / "system_proxy.sh").read_text(encoding="utf-8")
-    script = 'set -euo pipefail\nUV_INSTALLER_VERSION=0.0.0\nsay() { printf "%s\\n" "$*"; }\n' + helper + fetch
+    (tmp_path / "helper.sh").write_bytes((ROOT / "scripts" / "system_proxy.sh").read_bytes().replace(b"\r\n", b"\n"))
+    script = 'set -euo pipefail\nUV_INSTALLER_VERSION=0.0.0\nsay() { printf "%s\\n" "$*"; }\n. ./helper.sh\n' + fetch
     if name == "setup.sh":
         script += ('FAILLOG=".localm-setup-failure.log"\nUVSTEP=uv-portable\n'
                    "jr() { :; }\nuv_manual_hint() { :; }\noffer_report() { :; }\n"
