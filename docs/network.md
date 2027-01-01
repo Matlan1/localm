@@ -152,10 +152,8 @@ proxy.
 
 If a proxy is set but does not answer, LocaLM says so and names it. It does not go around it.
 
-If a proxy script is set but cannot be reached or is broken, for example on a company laptop at home, LocaLM uses the fixed proxy that is
-set beside it. If there is none, it goes out directly, with all the checks described above. It asks for the script again after two
-minutes, and at once when the network changes. Inside the company this means: while the script is out of reach, the names of the sites
-LocaLM asks for can be seen outside the proxy. With the proxy in `HTTPS_PROXY` and `HTTP_PROXY`, LocaLM never goes around it.
+A proxy script that cannot be reached or is broken counts as none, for example on a company laptop at home; until it is there again, the
+names of the sites LocaLM asks for can be seen outside the proxy.
 
 A proxy that asks for a name and password gets those from the environment variable. LocaLM cannot sign in with your Windows account yet.
 

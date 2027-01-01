@@ -219,8 +219,8 @@ def _windows_settings() -> Optional[tuple]:
 
 _ERROR, _DONE = 0x00200000, 0x01000000
 _ASYNC, _NO_PROXY, _SCRIPT = 0x10000000, 1, 2
-#: What WinHTTP says of a script it fetched and cannot run, or that is no script.
-_BROKEN = {87, 12166, 12176, 12177}
+#: What WinHTTP says of a script it fetched and cannot use.
+_BROKEN = {87: "is empty", 12166: "is broken", 12176: "is a web page and no script", 12177: "is broken"}
 #: Where to look for a script on the network: DHCP and DNS.
 _DETECT_BOTH = 3
 _PENDING = 997
@@ -247,7 +247,7 @@ def _windows_script(name: str, url: str) -> list:
         options = lib.Options(_SCRIPT, 0, name, None, 0, False)
         code = lib.WinHttpGetProxyForUrlEx(resolver, url, c.byref(options), number)
         if code not in (0, _PENDING) or not done.wait(LIMIT_S) or failed:
-            raise script_silent(name, *(["is broken"] if _BROKEN & set(failed) else []))
+            raise script_silent(name, *(_BROKEN[code] for code in failed[:1] if code in _BROKEN))
         result = lib.Result()
         if lib.WinHttpGetProxyResult(resolver, c.byref(result)):
             raise script_silent(name)
@@ -300,7 +300,7 @@ def _usable(found: list, script: str) -> list:
     """*found*, the answer of *script*; WayUnknown when nothing in it can be used."""
     if not found:
         raise WayUnknown(f"The proxy script {script} names a way for this address that this "
-                         "computer does not hand on to LocaLM.")
+                         "computer does not hand on to LocaLM, for example a SOCKS5 proxy.")
     return found
 
 
@@ -333,6 +333,7 @@ def _cfnetwork() -> Any:
             (core, "CFNumberGetValue", c.c_bool, p, c.c_int, p), (core, "CFRelease", None, p),
             (core, "CFArrayGetCount", c.c_long, p), (core, "CFArrayGetValueAtIndex", p, p, c.c_long),
             (core, "CFDictionaryGetValue", p, p, p), (core, "CFRunLoopGetCurrent", p),
+            (core, "CFErrorGetCode", c.c_long, p),
             (core, "CFRunLoopAddSource", None, p, p, p), (core, "CFRunLoopStop", None, p),
             (core, "CFRunLoopRunInMode", c.c_int32, p, c.c_double, c.c_bool),
             (net, "CFNetworkCopySystemProxySettings", p),
@@ -451,8 +452,11 @@ def _mac_ways(url: str, script_at: str = "") -> list:
             return [DIRECT]
         fixed = [way for way in as_ways(entries, "system") if not way.direct]
         answers: list = []
+        failed: list = []
 
-        def called(_info, array, _error):
+        def called(_info, array, error):
+            if error:
+                failed.append(mac.CFErrorGetCode(error))
             answers.append(as_ways(_mac_entries(mac, array), "script") if array else None)
             mac.CFRunLoopStop(mac.CFRunLoopGetCurrent())
 
@@ -466,6 +470,7 @@ def _mac_ways(url: str, script_at: str = "") -> list:
             mac.CFRunLoopAddSource(mac.CFRunLoopGetCurrent(), source, mode)
             mac.CFRunLoopRunInMode(mode, LIMIT_S, False)
             if not answers or answers[0] is None:
+                logger.debug("way out: CFNetwork says %s about the proxy script %s", failed, name)
                 raise script_silent(name, "cannot be reached or is broken")
             return answers[0]
 

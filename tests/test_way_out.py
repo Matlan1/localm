@@ -732,8 +732,10 @@ def test_the_answer_of_a_script(net, answer, expected):
 
 @windows
 @pytest.mark.parametrize("text, how", [
-    ("function FindProxyForURL(url, host) {", "is broken"), ("<html>Sign in</html>", "is broken"),
-    ("", "is broken"), (None, "cannot be reached")])
+    ("function FindProxyForURL(url, host) {", "is broken"), ("var a = 1;", "is broken"),
+    ("function FindProxyForURL(url, host) { throw 'x'; }", "is broken"),
+    ("<html>Sign in</html>", "is a web page and no script"), ("", "is empty"),
+    (None, "cannot be reached")])
 def test_a_script_windows_cannot_use_is_passed_by(net, monkeypatch, text, how):
     monkeypatch.setattr(system, "_out", {})
     address = "http://127.0.0.1:9/p.pac" if text is None else net.script("", text=text)
@@ -743,9 +745,10 @@ def test_a_script_windows_cannot_use_is_passed_by(net, monkeypatch, text, how):
 
 
 @windows
-def test_a_way_that_windows_does_not_hand_on_is_not_gone_around(net):
+@pytest.mark.parametrize("answer", ["SOCKS5 s:1", "HELLO"])
+def test_a_way_that_windows_does_not_hand_on_is_not_gone_around(net, answer):
     with pytest.raises(WayUnknown, match="names a way"):
-        system._windows_ways(("windows", net.script("SOCKS5 s:1"), "q:2", ""), "https", "example.com", 443)
+        system._windows_ways(("windows", net.script(answer), "q:2", ""), "https", "example.com", 443)
 
 
 @windows
