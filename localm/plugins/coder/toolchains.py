@@ -216,7 +216,10 @@ def _app_link(data: bytes) -> list[str]:
 
 
 def _reparse_data(path: str) -> bytes:
-    """What the reparse point *path* holds, on Windows; b"" for a file that is none. Raises OSError when it cannot be read."""
+    """What the reparse point *path* holds; b"" for a file that is none, and on other systems than Windows. Raises OSError
+    when it cannot be read."""
+    if sys.platform != "win32":
+        return b""
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
