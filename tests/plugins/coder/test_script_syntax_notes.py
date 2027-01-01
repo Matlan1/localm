@@ -78,7 +78,7 @@ def test_powershell_is_read_by_its_parser(ctx):
                                   "<# x #> configuration C {\n",
                                   "configuration C {\n", "Import-DscResource -ModuleName x\n{\n"])
 def test_powershell_text_that_names_modules_is_not_read(ctx, monkeypatch, text):
-    monkeypatch.setattr(syntaxcheck, "_powershell_errors", lambda exe, content: pytest.fail("PowerShell was started"))
+    monkeypatch.setattr(syntaxcheck, "_powershell_errors", lambda *args: pytest.fail("PowerShell was started"))
     assert _note(ctx, "a.ps1", text) is None
 
 

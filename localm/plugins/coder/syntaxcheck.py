@@ -488,7 +488,7 @@ def _script_file_note(language: str, path: Path, text: str, ctx: Optional[Langua
             named = languages.program_of(text)
             program = {"": "bash", "bash": "bash", "sh": "sh", "dash": "sh", "ash": "sh"}.get(named)
             exe = _shell_program(path, program, ctx) if program and ctx is not None else None
-            if not exe:
+            if not program or not exe:
                 return None
             tool = f"{program} -n"
             read = partial(_shell_errors, program, exe)
