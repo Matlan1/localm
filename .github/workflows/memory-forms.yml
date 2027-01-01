@@ -1,0 +1,51 @@
+name: Memory forms and blocks
+on:
+  push:
+    branches: ["trial/memory-forms*"]
+permissions:
+  contents: read
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {model: Qwen3-0.6B-Q8_0, part: "forms"}
+          - {model: Qwen3-4B-Q4_K_M, part: "forms"}
+          - {model: Qwen3.5-9B-Q6_K, part: "forms"}
+          - {model: Qwen3-4B-Q4_K_M, part: "10"}
+          - {model: Qwen3-4B-Q4_K_M, part: "25"}
+          - {model: Qwen3-4B-Q4_K_M, part: "50"}
+          - {model: Qwen3.5-9B-Q6_K, part: "10"}
+          - {model: Qwen3.5-9B-Q6_K, part: "25"}
+          - {model: Qwen3.5-9B-Q6_K, part: "50"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install
+        run: |
+          cp -r tests/checks "$RUNNER_TEMP/trial"
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project --extra monitor --extra dev -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install --no-deps --no-build-isolation -e .
+          python -m localm setup-llama --backend cpu --yes
+      - name: Model
+        run: |
+          case "${{ matrix.model }}" in Qwen3-0.6B*) R=Qwen/Qwen3-0.6B-GGUF;; Qwen3-4B*) R=Qwen/Qwen3-4B-GGUF;; *) R=unsloth/Qwen3.5-9B-GGUF;; esac
+          curl -sSfL -o "$RUNNER_TEMP/m.gguf" "https://huggingface.co/$R/resolve/main/${{ matrix.model }}.gguf"
+      - name: Ask
+        run: |
+          cd "$RUNNER_TEMP/trial" && python ask_forms.py "$RUNNER_TEMP/m.gguf" answers.jsonl ${{ matrix.part }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: answers-${{ matrix.model }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/trial/answers*.jsonl

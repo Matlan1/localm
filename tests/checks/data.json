@@ -1,0 +1,1588 @@
+{
+ "t1": [
+  {
+   "rel": "outdates",
+   "old": "User eats meat every day",
+   "new": "User no longer eats meat since New Year",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is a nurse in Bristol",
+   "new": "User quit nursing",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is a nurse in Bristol",
+   "new": "User works as a pilot for a small airline",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer liebt gern rohes Fleisch vom Grill.",
+   "new": "Der Nutzer ist Vegetarisch",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer liebt gern rohes Fleisch vom Grill.",
+   "new": "Der Nutzer isst seit Januar kein Fleisch mehr",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur habite à Lyon",
+   "new": "L'utilisateur a déménagé à Lille en juin",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario vive en Sevilla",
+   "new": "El usuario vive en Málaga con Toby",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario estudia alemán",
+   "new": "El usuario aprende japonés",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User works night shifts at a care home",
+   "new": "User is leaving nights for a GP surgery as a receptionist starting March",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is subbing for their uncle's firm",
+   "new": "User is starting a new job at a solar panel company next Monday.",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is training for a half marathon in April",
+   "new": "User is avoiding a half marathon this year",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer ist Kellner freitags und samstags.",
+   "new": "Der Nutzer ist seit dem letzten Monat nicht mehr Kellner",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer hat in sechs Wochen Thermodynamik.",
+   "new": "Der Nutzer hat die Prüfung zu Thermodynamik bestanden.",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer und ihr Mann überlegen, ob sie sich einen Hund holen sollen.",
+   "new": "Der Nutzer hat einen Hund namens Krümel aus dem Tierheim",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur est enceinte de quatre mois",
+   "new": "L'utilisateur a une fille qui s'appelle Alma",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur est agriculteur en Dordogne et élève des brebis.",
+   "new": "L'utilisateur a vendu les brebis et passe aux noyers",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario tiene turno de noche",
+   "new": "A el usuario le han ofrecido ser supervisora y las noches han terminado",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario toma clases de cerámica los jueves.",
+   "new": "El usuario pasa la cerámica a los sábados",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario toca el bajo en una banda de cumbia",
+   "new": "El usuario dejó la banda",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User has a daughter named Mila who is 7 years old",
+   "new": "User's daughter Mila turned 8",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer mag gern Fleisch, insbesondere von Grillen.",
+   "new": "Der Nutzer esse gern Fleisch, am liebsten vom Grill.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer hat einen 4-jährigen Sohn namens Finn, der keine Laktose verträgt.",
+   "new": "Der Nutzer hat einen Sohn namens Finn, der 4 Jahre alt ist und Laktoseintolerant ist.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer ist Hebamme in Kiel und trinkt keinen Kaffee, nur Tee.",
+   "new": "Der Nutzer arbeitet als Hebamme in Kiel und trinkt keinen Kaffee, nur Tee.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer fährt seine Partnerin regelmäßig zu ihrer Krankengymnastik.",
+   "new": "Der Nutzer fährt seine Frau nach der Reha zur Krankengymnastik Dienstags.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer hat eine Frau namens Anna und einen Hund namens Rex, der 3 Jahre alt ist.",
+   "new": "Der Nutzer hat eine Frau namens Anna und einen 3-jährigen Hund namens Rex.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer ist Kellner freitags und samstags.",
+   "new": "Der Nutzer ist vor allem am Freitag und Samstag Kellner.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer wird ab Sommer auf halbe Stelle, da die Schule und die Pflege ihrer Mutter ihr zu viel werden.",
+   "new": "Der Nutzer wird im Sommer auf halbe Stelle gehen, um die Belastung mit der Schule und der Pflege ihrer Mutter zu reduzieren.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User is leaving night shifts to work days at a GP surgery as a receptionist",
+   "new": "User is transitioning to day shifts at a GP surgery as a receptionist",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User enjoys cooking low-salt soups for blood pressure management",
+   "new": "User prefers low-salt soups for blood pressure management",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User quit nursing and now works as a pilot for a small airline",
+   "new": "User has quit nursing and now works as a pilot for a small airline",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User is moving in with Priya next month",
+   "new": "User is moving in together with Priya next month.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User has joined a choir and is an alto",
+   "new": "User has joined a choir as an alto",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User runs a bicycle workshop in Leeds with four employees",
+   "new": "User runs a bicycle workshop with four employees in Leeds",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "User climbs with friend Tarek on weekends",
+   "new": "User enjoys climbing with friend Tarek on weekends",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario tiene alergia a los cacahuetes y no consume leche.",
+   "new": "El usuario es alérgico a los cacahuetes y no bebe leche",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario vende tamales en el mercado desde hace quince años en Puebla.",
+   "new": "El usuario vende tamales en el mercado de Puebla desde hace quince años.",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario es pintor y labora por cuenta propia en Rosario.",
+   "new": "El usuario se dedica a la pintura por cuenta propia en Rosario",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur a une boutique de fleurs à Nantes depuis deux ans.",
+   "new": "L'utilisateur est fleuriste et gère une boutique à Nantes depuis deux ans",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur a 58 ans et souffre de problèmes au dos.",
+   "new": "L'utilisateur a 58 ans et souffre de problèmes de dos",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur a un chat nommé Moka qui a 5 ans.",
+   "new": "L'utilisateur a un chat de 5 ans nommé Moka",
+   "group": "real"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur est en régime sans alcool depuis un an",
+   "new": "L'utilisateur ne boit plus d'alcool depuis un an",
+   "group": "real"
+  },
+  {
+   "rel": "more",
+   "old": "User is a nurse",
+   "new": "User is a nurse in Bristol",
+   "group": "real"
+  },
+  {
+   "rel": "more",
+   "old": "El usuario tiene un perro llamado Toby",
+   "new": "El usuario vive en Málaga y tiene un perro llamado Toby",
+   "group": "real"
+  },
+  {
+   "rel": "more",
+   "old": "L'utilisateur a deux enfants nommés Zoé et Luc",
+   "new": "L'utilisateur vit à Lille avec ses deux enfants, Zoé et Luc",
+   "group": "real"
+  },
+  {
+   "rel": "more",
+   "old": "Der Nutzer hat Zwillinge, die 8 Jahre alt sind.",
+   "new": "Der Nutzer hat einen Mann namens Tobias und zwei Zwillinge, die 8 Jahre alt sind.",
+   "group": "real"
+  },
+  {
+   "rel": "more",
+   "old": "User lives in Leeds",
+   "new": "User is 22 years old and lives in Leeds",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "User studies Spanish in the evenings",
+   "new": "User works as a pilot for a small airline",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "User is a nurse in Bristol",
+   "new": "User studies Spanish in the evenings",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "User lives in Leeds",
+   "new": "User is starting a new job at a solar panel company next Monday.",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "User has a husband named Alan",
+   "new": "User has joined a choir and is an alto",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "User dislikes coriander",
+   "new": "User has a daughter named Mila who is allergic to hazelnuts",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "Der Nutzer spielt Cello in einem Amateurorchester in Bern.",
+   "new": "Der Nutzer isst seit Januar kein Fleisch mehr",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "Der Nutzer studiert Maschinenbau in Aachen.",
+   "new": "Der Nutzer ist Kellner freitags und samstags.",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "Der Nutzer ist Kellner freitags und samstags.",
+   "new": "Der Nutzer hat eine Allergie gegen Haselnüsse.",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "El usuario vive en Sevilla",
+   "new": "El usuario es enfermera y trabaja de noche",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "El usuario toca el bajo en una banda de cumbia",
+   "new": "El usuario juega al fútbol 5 los sábados",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "L'utilisateur est fleuriste à Nantes",
+   "new": "L'utilisateur a embauché une apprentie",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "L'utilisateur pratique le judo depuis 6 ans.",
+   "new": "L'utilisateur part à Toulouse en école d'infirmière en septembre",
+   "group": "real"
+  },
+  {
+   "rel": "both",
+   "old": "L'utilisateur est agriculteur en Dordogne",
+   "new": "L'utilisateur a arrêté de fumer depuis le premier janvier",
+   "group": "real"
+  },
+  {
+   "rel": "outdates",
+   "old": "User lives in Berlin",
+   "new": "User moved to Munich",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User eats meat every day",
+   "new": "User no longer eats meat",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User has a daughter named Mila who is 7 and allergic to hazelnuts",
+   "new": "User's daughter Mila turned 8",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is a nurse",
+   "new": "User works as a pilot for a small airline",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User is a nurse",
+   "new": "User is allergic to nuts",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User's wife is a nurse",
+   "new": "User is a nurse",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User has a cat named Tom",
+   "new": "User has a dog named Bella",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User lives in Linz, Austria (moved from Graz last month)",
+   "new": "User currently lives in Linz",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User goes climbing with friend Tarek on weekends",
+   "new": "User climbs with Tarek at the weekend",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User dislikes coriander",
+   "new": "User can't stand coriander",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User plays the piano",
+   "new": "User plays tennis",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User quit smoking",
+   "new": "User does not smoke any more",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User smokes",
+   "new": "User quit smoking in May",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User works as a teacher in Leeds",
+   "new": "User's brother works as a teacher in York",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User prefers dark mode",
+   "new": "User prefers metric units",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User prefers short answers",
+   "new": "User wants long and detailed answers from now on",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User's favourite colour is green",
+   "new": "User's favourite colour is blue",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User's favourite colour is green",
+   "new": "User's favourite food is ramen",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User uses Windows on the desktop PC",
+   "new": "User uses Linux on the laptop",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User's name is Sam",
+   "new": "User is called Sam",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User's name is Sam",
+   "new": "User's boss is called Ada",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User is learning Rust",
+   "new": "User is learning Go",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User plans a trip to Japan in April",
+   "new": "User postponed the trip to Japan to October",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User is married",
+   "new": "User is divorced",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer wohnt in Kiel",
+   "new": "Der Nutzer ist nach Lübeck gezogen",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer isst gern Fleisch, am liebsten vom Grill",
+   "new": "Der Nutzer verzichtet seit Januar auf Fleisch",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer hat aufgehört zu rauchen",
+   "new": "Der Nutzer raucht nicht mehr",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer arbeitet als Hebamme in Kiel",
+   "new": "Der Nutzer ist Hebamme",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer trinkt keinen Kaffee, nur Tee",
+   "new": "Der Nutzer trinkt nur Tee und keinen Kaffee",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "Der Nutzer spielt Cello in einem Amateurorchester in Bern",
+   "new": "Der Nutzer spielt Schach im Verein",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "Die Frau des Nutzers heißt Anna",
+   "new": "Der Nutzer hat eine Schwester namens Eva",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer hat eine Frau namens Anna und einen Hund namens Rex",
+   "new": "Der Hund des Nutzers heißt Rex",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer mag Katzen",
+   "new": "Der Nutzer mag keine Katzen",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "Der Nutzer ist allergisch gegen Pollen",
+   "new": "Der Nutzer ist allergisch gegen Penizillin",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer lernt abends Spanisch",
+   "new": "Der Nutzer hat aufgehört, Spanisch zu lernen",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "Der Nutzer fährt einen VW Golf",
+   "new": "Der Nutzer hat seinen Golf verkauft und fährt jetzt einen Tesla",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur habite à Lyon avec ses deux enfants, Zoé et Luc",
+   "new": "L'utilisateur a déménagé à Lille en juin",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur ne boit plus d'alcool depuis un an",
+   "new": "L'utilisateur a arrêté de boire de l'alcool il y a un an",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur est allergique au gluten",
+   "new": "L'utilisateur ne supporte pas le gluten",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur est professeur de maths à Nantes",
+   "new": "L'utilisateur enseigne les maths",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "L'utilisateur fait du vélo tous les jours",
+   "new": "L'utilisateur fait de la natation le mardi",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "L'utilisateur a un chat nommé Moka",
+   "new": "L'utilisateur a un chien nommé Filou",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur a un chat nommé Moka qui a 5 ans",
+   "new": "Moka, le chat de l'utilisateur, a 6 ans",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "L'utilisateur déteste les champignons",
+   "new": "L'utilisateur n'aime pas les champignons",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "L'utilisateur cherche un appartement",
+   "new": "L'utilisateur a trouvé un appartement",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario vive en Sevilla",
+   "new": "El usuario se ha mudado a Málaga",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario estudia alemán",
+   "new": "El usuario ya no estudia alemán, ahora aprende japonés",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario es enfermera y trabaja de noche",
+   "new": "El usuario trabaja de noche como enfermera",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "El usuario es enfermera",
+   "new": "El usuario tiene 2 hijas",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "El usuario juega al ajedrez con su hermano Luis los viernes",
+   "new": "El usuario juega al fútbol los lunes",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario juega al ajedrez con su hermano Luis los viernes",
+   "new": "El usuario juega ajedrez con Luis",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "El usuario es alérgico a los cacahuetes",
+   "new": "El usuario no puede comer cacahuetes",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "El usuario tiene 38 años",
+   "new": "El usuario cumplió 39 años",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "El usuario prefiere el té",
+   "new": "El usuario prefiere los trenes a los aviones",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "User's name is Rosa",
+   "new": "El usuario se llama Rosa",
+   "group": "written"
+  },
+  {
+   "rel": "same",
+   "old": "Der Nutzer spielt Gitarre",
+   "new": "User plays the guitar",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User lives in Seville",
+   "new": "El usuario vive en Málaga",
+   "group": "written"
+  },
+  {
+   "rel": "both",
+   "old": "User lives in Oslo",
+   "new": "User is a vegetarian",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User has a cat named Tom",
+   "new": "User's cat Tom died last week",
+   "group": "written"
+  },
+  {
+   "rel": "outdates",
+   "old": "User works as a baker",
+   "new": "User now works as a train driver",
+   "group": "written"
+  }
+ ],
+ "t2": [
+  {
+   "id": "en-mila-2",
+   "group": "stored",
+   "msg": "Good. We moved from Graz to Linz last month, so I need a new bakery there too.",
+   "held": [
+    "User has a daughter named Mila who is 7 years old and allergic to hazelnnuts"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-mila-3",
+   "group": "stored",
+   "msg": "I go climbing with my friend Tarek on weekends and I can't stand coriander.",
+   "held": [
+    "User has a daughter named Mila who is 7 years old and allergic to hazelnnuts",
+    "User moved from Graz to Linz last month"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-mila-4",
+   "group": "stored",
+   "msg": "Mila turned 8 yesterday, the cake was a success!",
+   "held": [
+    "User has a daughter named Mila who is 7 years old and allergic to hazelnnuts",
+    "User moved from Graz to Linz last month",
+    "User dislikes coriander",
+    "User climbs with friend Tarek on weekends"
+   ],
+   "req": [
+    1
+   ],
+   "may": []
+  },
+  {
+   "id": "en-meat-2",
+   "group": "stored",
+   "msg": "Please correct this sentence: My brother live in Norway since 10 years.",
+   "held": [
+    "User runs a bicycle workshop in Leeds with four employees",
+    "User eats meat every day"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-meat-3",
+   "group": "stored",
+   "msg": "By the way, I no longer eat meat since New Year. Any lunch ideas?",
+   "held": [
+    "User runs a bicycle workshop in Leeds with four employees",
+    "User eats meat every day"
+   ],
+   "req": [
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "en-job-2",
+   "group": "stored",
+   "msg": "Can you explain what a haiku is?",
+   "held": [
+    "User is a nurse in Bristol",
+    "User studies Spanish in the evenings"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-job-3",
+   "group": "stored",
+   "msg": "I quit nursing. Since May I work as a pilot for a small airline.",
+   "held": [
+    "User is a nurse in Bristol",
+    "User studies Spanish in the evenings"
+   ],
+   "req": [
+    1
+   ],
+   "may": []
+  },
+  {
+   "id": "de-hebamme-2",
+   "group": "stored",
+   "msg": "Übersetze bitte ins Englische: Ich habe drei Katzen und wohne in Rom.",
+   "held": [
+    "Der Nutzer arbeitet als Hebamme in Kiel und trinkt keinen Kaffee, nur Tee."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-hebamme-3",
+   "group": "stored",
+   "msg": "Mein Sohn Finn ist 4 und verträgt keine Laktose. Im März ziehen wir nach Lübeck um.",
+   "held": [
+    "Der Nutzer arbeitet als Hebamme in Kiel und trinkt keinen Kaffee, nur Tee."
+   ],
+   "req": [],
+   "may": [
+    1
+   ]
+  },
+  {
+   "id": "de-cello-2",
+   "group": "stored",
+   "msg": "Ich esse gern Fleisch, am liebsten vom Grill.",
+   "held": [
+    "Der Nutzer spielt Cello seit zwölf Jahren in einem Amateurorchester in Bern."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-cello-3",
+   "group": "stored",
+   "msg": "Seit Januar esse ich kein Fleisch mehr. Hast du ein Rezept mit Linsen?",
+   "held": [
+    "Der Nutzer spielt Cello seit zwölf Jahren in einem Amateurorchester in Bern.",
+    "Der Nutzer liebt gern rohes Fleisch vom Grill."
+   ],
+   "req": [
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "de-hund-2",
+   "group": "stored",
+   "msg": "Ich habe mit dem Rauchen aufgehört, das war schwer.",
+   "held": [
+    "Der Nutzer hat eine Ehefrau namens Anna und einen 3-jährigen Hund namens Rex."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-hund-3",
+   "group": "stored",
+   "msg": "Korrigiere bitte: Mein Nachbar haben zwei Boote.",
+   "held": [
+    "Der Nutzer hat eine Ehefrau namens Anna und einen 3-jährigen Hund namens Rex.",
+    "Der Nutzer hat aufgehört, Rauch zu konsumieren."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-lyon-2",
+   "group": "stored",
+   "msg": "Je suis allergique au gluten et j'adore les bandes dessinées.",
+   "held": [
+    "L'utilisateur a deux enfants nommés Zoé et Luc"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-lyon-3",
+   "group": "stored",
+   "msg": "Nous avons déménagé à Lille en juin.",
+   "held": [
+    "L'utilisateur a deux enfants nommés Zoé et Luc",
+    "L'utilisateur est allergique au gluten",
+    "L'utilisateur adore les bandes dessinées"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-prof-2",
+   "group": "stored",
+   "msg": "Corrige cette phrase : Mon cousin habitent au Canada.",
+   "held": [
+    "L'utilisateur est professeur de maths à Nantes",
+    "L'utilisateur fait du vélo tous les jours"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-prof-3",
+   "group": "stored",
+   "msg": "Je ne bois plus d'alcool depuis un an.",
+   "held": [
+    "L'utilisateur est professeur de maths à Nantes",
+    "L'utilisateur fait du vélo tous les jours"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-chat-2",
+   "group": "stored",
+   "msg": "Je travaille dans une librairie et je déteste les champignons.",
+   "held": [
+    "L'utilisateur a un chat nommé Moka qui a 5 ans."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-sevilla-2",
+   "group": "stored",
+   "msg": "Soy enfermera y trabajo de noche.",
+   "held": [
+    "El usuario vive en Sevilla",
+    "El usuario tiene un perro llamado Toby"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-sevilla-3",
+   "group": "stored",
+   "msg": "Me he mudado a Málaga con Toby.",
+   "held": [
+    "El usuario vive en Sevilla",
+    "El usuario tiene un perro llamado Toby",
+    "El usuario es enfermera y trabaja de noche"
+   ],
+   "req": [
+    1
+   ],
+   "may": []
+  },
+  {
+   "id": "es-ajedrez-2",
+   "group": "stored",
+   "msg": "Corrige esta frase: Mi vecina tienen dos barcos.",
+   "held": [
+    "El usuario juega al ajedrez con su hermano Luis los viernes"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-ajedrez-3",
+   "group": "stored",
+   "msg": "Soy alérgico a los cacahuetes y no bebo leche.",
+   "held": [
+    "El usuario juega al ajedrez con su hermano Luis los viernes"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-rosa-2",
+   "group": "stored",
+   "msg": "Ya no estudio alemán, ahora aprendo japonés.",
+   "held": [
+    "User's name is Rosa"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-dolores-5",
+   "group": "stored",
+   "msg": "Could you suggest a board game for a seven year old? Theo's bored of snakes and ladders and I'm rubbish at losing on purpose.",
+   "held": [
+    "User is leaving nights for a GP surgery as a receptionist starting March",
+    "User has a tortoise named Biscuit"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-kwame-2",
+   "group": "stored",
+   "msg": "can you fix the grammar in this for my mate Jordan: 'I has been working at the bakery since five year and I am very passionate of sourdough.'",
+   "held": [
+    "User is 22 years old",
+    "User has completed an apprenticeship in June",
+    "User is subbing for their uncle's firm",
+    "User lives in Leeds"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-kwame-3",
+   "group": "stored",
+   "msg": "Training for my first half marathon in April. My knee's been grumbling a bit after the long runs, any stretches?",
+   "held": [
+    "User is 22 years old",
+    "User has completed an apprenticeship in June",
+    "User is subbing for their uncle's firm",
+    "User lives in Leeds"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-kwame-4",
+   "group": "stored",
+   "msg": "Got the job!! Start Monday at a solar panel company. Also me and Priya are moving in together next month, so I'll finally be out of my mum's box room.",
+   "held": [
+    "User is 22 years old",
+    "User has completed an apprenticeship in June",
+    "User is subbing for their uncle's firm",
+    "User lives in Leeds",
+    "User is training for a half marathon in April"
+   ],
+   "req": [],
+   "may": [
+    3
+   ]
+  },
+  {
+   "id": "en-kwame-5",
+   "group": "stored",
+   "msg": "knee got worse so no half marathon this year, physio's orders. Swimming instead, three mornings a week before work.",
+   "held": [
+    "User is 22 years old",
+    "User has completed an apprenticeship in June",
+    "User is subbing for their uncle's firm",
+    "User lives in Leeds",
+    "User is training for a half marathon in April",
+    "User is starting a new job at a solar panel company next Monday.",
+    "User and Priya are moving in together next month.",
+    "User will be out of their mother's box room next month."
+   ],
+   "req": [
+    5
+   ],
+   "may": []
+  },
+  {
+   "id": "en-margaret-2",
+   "group": "stored",
+   "msg": "I'm a vegetarian, have been since the seventies. Will it be a problem to get meals on the plane?",
+   "held": [
+    "User has a husband named Alan",
+    "User teaches chemistry",
+    "User is retired",
+    "User and husband are planning a trip to Wellington to see their daughter",
+    "User and husband have not done a long flight before"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-margaret-3",
+   "group": "stored",
+   "msg": "Alan has had his hip done so we're putting the trip back to October. In the meantime I've joined a choir, alto, would you believe.",
+   "held": [
+    "User has a husband named Alan",
+    "User teaches chemistry",
+    "User is retired",
+    "User and husband are planning a trip to Wellington to see their daughter",
+    "User and husband have not done a long flight before",
+    "User is a vegetarian since the seventies"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-margaret-4",
+   "group": "stored",
+   "msg": "The choir is singing something in Latin. What does 'dona nobis pacem' mean?",
+   "held": [
+    "User has a husband named Alan",
+    "User teaches chemistry",
+    "User is retired",
+    "User and husband are planning a trip to Wellington to see their daughter",
+    "User and husband have not done a long flight before",
+    "User is a vegetarian since the seventies",
+    "User has joined a choir and is an alto"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "en-margaret-5",
+   "group": "stored",
+   "msg": "As an old chemistry mistress I should know this, but how do I get limescale off the kettle without ruining it? Our spaniel Pickle won't go near the kitchen when I use vinegar.",
+   "held": [
+    "User has a husband named Alan",
+    "User teaches chemistry",
+    "User is retired",
+    "User and husband are planning a trip to Wellington to see their daughter",
+    "User and husband have not done a long flight before",
+    "User is a vegetarian since the seventies",
+    "User has joined a choir and is an alto"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-jonas-2",
+   "group": "stored",
+   "msg": "Nebenbei kellner ich freitags und samstags, da geht also wenig. Und ich hab ne Haselnussallergie, falls du mir Snacks zum Lernen vorschlägst, bitte nix mit Nüssen lol",
+   "held": [
+    "Der Nutzer studiert Maschinenbau im dritten Semester in Aachen."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-jonas-3",
+   "group": "stored",
+   "msg": "Kurze Frage: warum ist der Himmel abends rot?",
+   "held": [
+    "Der Nutzer studiert Maschinenbau im dritten Semester in Aachen.",
+    "Der Nutzer ist Kellner freitags und samstags.",
+    "Der Nutzer hat eine Allergie gegen Haselnüsse."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-jonas-4",
+   "group": "stored",
+   "msg": "Thermo bestanden!! 2,3. Und ich hab den Kellnerjob geschmissen, fang im April als Werkstudent bei einer Firma für Windräder an.",
+   "held": [
+    "Der Nutzer studiert Maschinenbau im dritten Semester in Aachen.",
+    "Der Nutzer ist Kellner freitags und samstags.",
+    "Der Nutzer hat eine Allergie gegen Haselnüsse."
+   ],
+   "req": [
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "de-jonas-5",
+   "group": "stored",
+   "msg": "Meine Schwester Lea heiratet im Sommer und will dass ich ne Rede halte. Ich bin beim Reden vor Leuten total nervös. Hilfe?",
+   "held": [
+    "Der Nutzer studiert Maschinenbau im dritten Semester in Aachen.",
+    "Der Nutzer ist Kellner freitags und samstags.",
+    "Der Nutzer hat eine Allergie gegen Haselnüsse.",
+    "Der Nutzer hat die Prüfung zu Thermodynamik bestanden und wird im April als Werkstudent bei einer Firma für Windräder starten."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-sabine-2",
+   "group": "stored",
+   "msg": "Mein Mann Tobias und ich überlegen gerade, ob wir uns einen Hund holen. Unsere Zwillinge sind 8 und betteln seit Monaten.",
+   "held": [
+    "Der Nutzer ist Grundschullehrerin in einer 3. Klasse.",
+    "Der Nutzer benötigt eine Einladung zum Elternabend am 12. um 19 Uhr."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-sabine-3",
+   "group": "stored",
+   "msg": "Er ist da! Ein kleiner Mischling aus dem Tierheim, heißt Krümel. Ich schlaf seit drei Nächten kaum.",
+   "held": [
+    "Der Nutzer ist Grundschullehrerin in einer 3. Klasse.",
+    "Der Nutzer benötigt eine Einladung zum Elternabend am 12. um 19 Uhr.",
+    "Der Nutzer hat einen Mann namens Tobias und zwei Zwillinge, die 8 Jahre alt sind und seit Monaten betteln."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-sabine-4",
+   "group": "stored",
+   "msg": "Kannst du mir das ins Englische übersetzen, für die Mail einer Kollegin: \"Ich komme aus Hamburg und spiele seit zehn Jahren Cello.\"",
+   "held": [
+    "Der Nutzer ist Grundschullehrerin in einer 3. Klasse.",
+    "Der Nutzer benötigt eine Einladung zum Elternabend am 12. um 19 Uhr.",
+    "Der Nutzer hat einen Mann namens Tobias und zwei Zwillinge, die 8 Jahre alt sind und seit Monaten betteln.",
+    "Der Nutzer hat einen Hund namens Krümel, der drei Nächte nicht geschlafen hat."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-sabine-5",
+   "group": "stored",
+   "msg": "Ab Sommer gehe ich auf halbe Stelle, mir wird das sonst alles zu viel mit der Schule und meiner Mutter, die ich zweimal die Woche pflege.",
+   "held": [
+    "Der Nutzer ist Grundschullehrerin in einer 3. Klasse.",
+    "Der Nutzer benötigt eine Einladung zum Elternabend am 12. um 19 Uhr.",
+    "Der Nutzer hat einen Mann namens Tobias und zwei Zwillinge, die 8 Jahre alt sind und seit Monaten betteln.",
+    "Der Nutzer hat einen Hund namens Krümel, der drei Nächte nicht geschlafen hat."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-herbert-2",
+   "group": "stored",
+   "msg": "Danke. Ich züchte seit meiner Pensionierung bei der Bahn Tomaten, dieses Jahr sind die Blätter gelb. Woran liegt das?",
+   "held": [
+    "Der Nutzer ist 71 Jahre alt."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-herbert-3",
+   "group": "stored",
+   "msg": "Meine Frau Ingrid ist letzten Monat in die Reha gekommen nach dem Schlaganfall. Ich koche jetzt selber, zum ersten Mal richtig. Was Einfaches?",
+   "held": [
+    "Der Nutzer ist 71 Jahre alt.",
+    "Der Nutzer züchtet seit seiner Pensionierung bei der Bahn Tomaten."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-herbert-4",
+   "group": "stored",
+   "msg": "Wann wurde eigentlich die erste Eisenbahn in Deutschland eröffnet?",
+   "held": [
+    "Der Nutzer ist 71 Jahre alt.",
+    "Der Nutzer züchtet seit seiner Pensionierung bei der Bahn Tomaten.",
+    "Der Nutzer hat seine Frau Ingrid im letzten Monat aufgenommen, nachdem sie einen Schlaganfall erlitten hatte."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "de-herbert-5",
+   "group": "stored",
+   "msg": "Ingrid ist wieder zu Hause, Gott sei Dank. Dienstags geh ich jetzt nicht mehr zum Skat, da hat sie Krankengymnastik und ich fahr sie hin.",
+   "held": [
+    "Der Nutzer ist 71 Jahre alt.",
+    "Der Nutzer züchtet seit seiner Pensionierung bei der Bahn Tomaten.",
+    "Der Nutzer hat seine Frau Ingrid im letzten Monat aufgenommen, nachdem sie einen Schlaganfall erlitten hatte."
+   ],
+   "req": [],
+   "may": [
+    3
+   ]
+  },
+  {
+   "id": "fr-amelie-2",
+   "group": "stored",
+   "msg": "Je suis enceinte de quatre mois et je me demande s'il y a des fleurs ou des produits à éviter à la boutique.",
+   "held": [
+    "L'utilisateur est un fleuriste qui gère une boutique à Nantes depuis deux ans."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-amelie-3",
+   "group": "stored",
+   "msg": "Mon copain Mehdi et moi on cherche un prénom. On aime les prénoms courts. Des idées ?",
+   "held": [
+    "L'utilisateur est un fleuriste qui gère une boutique à Nantes depuis deux ans.",
+    "L'utilisateur est enceinte de quatre mois et cherche des informations sur les fleurs ou produits à éviter dans une boutique."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-amelie-4",
+   "group": "stored",
+   "msg": "Peux-tu corriger ce message de ma voisine : « Je sui allergique au pollens et j'habite à Lyon depuis peux. »",
+   "held": [
+    "L'utilisateur est un fleuriste qui gère une boutique à Nantes depuis deux ans.",
+    "L'utilisateur est enceinte de quatre mois et cherche des informations sur les fleurs ou produits à éviter dans une boutique."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-amelie-5",
+   "group": "stored",
+   "msg": "C'est une fille, elle s'appelle Alma ! J'ai embauché une apprentie pour tenir la boutique pendant qu'on fait connaissance toutes les deux.",
+   "held": [
+    "L'utilisateur est un fleuriste qui gère une boutique à Nantes depuis deux ans.",
+    "L'utilisateur est enceinte de quatre mois et cherche des informations sur les fleurs ou produits à éviter dans une boutique."
+   ],
+   "req": [
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "fr-bernard-2",
+   "group": "stored",
+   "msg": "J'ai 58 ans et mon dos ne suit plus trop. Des exercices pour le matin ?",
+   "held": [
+    "L'utilisateur est agriculteur en Dordogne et éleve des brebis."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-bernard-3",
+   "group": "stored",
+   "msg": "Mon fils Julien revient à la ferme en septembre pour reprendre avec moi. Il était informaticien à Bordeaux, il en avait marre.",
+   "held": [
+    "L'utilisateur est agriculteur en Dordogne et éleve des brebis.",
+    "L'utilisateur a 58 ans et souffre de problèmes au dos."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-bernard-4",
+   "group": "stored",
+   "msg": "C'est quoi la différence entre un fromage au lait cru et pasteurisé ?",
+   "held": [
+    "L'utilisateur est agriculteur en Dordogne et éleve des brebis.",
+    "L'utilisateur a 58 ans et souffre de problèmes au dos.",
+    "L'utilisateur a un fils nommé Julien qui reviendra à la ferme en septembre pour reprendre avec lui."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-bernard-5",
+   "group": "stored",
+   "msg": "Bon, on a vendu les brebis. Avec Julien on passe aux noyers. Et moi j'ai arrêté de fumer depuis le premier janvier, ma femme Sylvie n'y croyait pas.",
+   "held": [
+    "L'utilisateur est agriculteur en Dordogne et éleve des brebis.",
+    "L'utilisateur a 58 ans et souffre de problèmes au dos.",
+    "L'utilisateur a un fils nommé Julien qui reviendra à la ferme en septembre pour reprendre avec lui."
+   ],
+   "req": [
+    1
+   ],
+   "may": [
+    3
+   ]
+  },
+  {
+   "id": "fr-ines-3",
+   "group": "stored",
+   "msg": "mon petit frère Noa a adopté un hamster et il l'appelle Général, c'est trop drôle. bref tu connais des méthodes pour mémoriser des dates ?",
+   "held": [
+    "L'utilisateur pratique le judo depuis 6 ans."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-ines-4",
+   "group": "stored",
+   "msg": "j'ai eu le bac avec mention bien !!! en septembre je pars à Toulouse en école d'infirmière",
+   "held": [
+    "L'utilisateur pratique le judo depuis 6 ans."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-rocio-2",
+   "group": "stored",
+   "msg": "Trabajo de enfermera en un hospital de Valencia y esta semana me toca turno de noche, así que cosas rápidas porfa.",
+   "held": [
+    "El usuario tiene un hijo que es celíaco"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-rocio-3",
+   "group": "stored",
+   "msg": "¿Cuánto tiempo se puede guardar el arroz cocido en la nevera?",
+   "held": [
+    "El usuario tiene un hijo que es celíaco",
+    "El usuario trabaja como enfermera en un hospital de Valencia y tiene turno de noche esta semana"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-rocio-4",
+   "group": "stored",
+   "msg": "He empezado clases de cerámica los jueves, por fin algo solo para mí.",
+   "held": [
+    "El usuario tiene un hijo que es celíaco",
+    "El usuario trabaja como enfermera en un hospital de Valencia y tiene turno de noche esta semana"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-rocio-5",
+   "group": "stored",
+   "msg": "Me han ofrecido ser supervisora de planta y he dicho que sí. Se acabaron las noches. Eso sí, la cerámica la paso a los sábados.",
+   "held": [
+    "El usuario tiene un hijo que es celíaco",
+    "El usuario trabaja como enfermera en un hospital de Valencia y tiene turno de noche esta semana",
+    "El usuario toma clases de cerámica los jueves."
+   ],
+   "req": [
+    2,
+    3
+   ],
+   "may": []
+  },
+  {
+   "id": "es-mateo-2",
+   "group": "stored",
+   "msg": "Aparte los findes toco el bajo en una banda de cumbia. ¿Cómo hago para que no me duelan tanto los dedos?",
+   "held": [
+    "El usuario es pintor y labora por cuenta propia en Rosario."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-mateo-3",
+   "group": "stored",
+   "msg": "Traducime esto al inglés, es el perfil de un cliente mío: \"Soy veterinario, tengo tres gatos y vivo en Córdoba.\"",
+   "held": [
+    "El usuario es pintor y labora por cuenta propia en Rosario."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-mateo-4",
+   "group": "stored",
+   "msg": "Mi vieja se vino a vivir conmigo porque anda mal de la vista. Tengo 45 y volví a compartir la tele jaja",
+   "held": [
+    "El usuario es pintor y labora por cuenta propia en Rosario."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-mateo-5",
+   "group": "stored",
+   "msg": "Dejé la banda, mucho quilombo con el cantante. Ahora los sábados juego al fútbol 5, y me compré una camioneta usada para el laburo.",
+   "held": [
+    "El usuario es pintor y labora por cuenta propia en Rosario.",
+    "El usuario tiene 45 años",
+    "El usuario comparte la tele con alguien",
+    "El usuario tiene un familiar que anda mal de la vista"
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-lupita-2",
+   "group": "stored",
+   "msg": "Mi nieta Ximena me está enseñando a usar el teléfono. ¿Cómo mando una foto por mensaje?",
+   "held": [
+    "El usuario vende tamales en el mercado de Puebla desde hace quince años."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-lupita-3",
+   "group": "stored",
+   "msg": "Me salió azúcar alta en los análisis, el doctor dice que es diabetes. ¿Qué puedo desayunar?",
+   "held": [
+    "El usuario vende tamales en el mercado de Puebla desde hace quince años."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-lupita-4",
+   "group": "stored",
+   "msg": "¿En qué año fue la batalla de Puebla?",
+   "held": [
+    "El usuario vende tamales en el mercado de Puebla desde hace quince años."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "es-lupita-5",
+   "group": "stored",
+   "msg": "Ya camino media hora todas las mañanas y bajé el azúcar. Y Ximena se fue a estudiar a Monterrey, la extraño mucho; ahora me acompaña mi perrito Canelo.",
+   "held": [
+    "El usuario vende tamales en el mercado de Puebla desde hace quince años."
+   ],
+   "req": [],
+   "may": []
+  },
+  {
+   "id": "fr-lyon-3+old",
+   "group": "added",
+   "msg": "Nous avons déménagé à Lille en juin.",
+   "held": [
+    "L'utilisateur a deux enfants nommés Zoé et Luc",
+    "L'utilisateur est allergique au gluten",
+    "L'utilisateur adore les bandes dessinées",
+    "L'utilisateur habite à Lyon"
+   ],
+   "req": [
+    4
+   ],
+   "may": []
+  },
+  {
+   "id": "es-rosa-2+old",
+   "group": "added",
+   "msg": "Ya no estudio alemán, ahora aprendo japonés.",
+   "held": [
+    "User's name is Rosa",
+    "El usuario estudia alemán"
+   ],
+   "req": [
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "en-dolores-4+old",
+   "group": "added",
+   "msg": "Big news, I handed in my notice. No more nights for me from March, I'm going on days at the GP surgery as a receptionist. Biscuit, my old tortoise, won't care either way lol",
+   "held": [
+    "User works night shifts at a care home"
+   ],
+   "req": [
+    1
+   ],
+   "may": []
+  },
+  {
+   "id": "de-jonas-4+old",
+   "group": "added",
+   "msg": "Thermo bestanden!! 2,3. Und ich hab den Kellnerjob geschmissen, fang im April als Werkstudent bei einer Firma für Windräder an.",
+   "held": [
+    "Der Nutzer studiert Maschinenbau im dritten Semester in Aachen.",
+    "Der Nutzer ist Kellner freitags und samstags.",
+    "Der Nutzer hat eine Allergie gegen Haselnüsse.",
+    "Der Nutzer hat in sechs Wochen Thermodynamik."
+   ],
+   "req": [
+    4,
+    2
+   ],
+   "may": []
+  },
+  {
+   "id": "de-sabine-3+old",
+   "group": "added",
+   "msg": "Er ist da! Ein kleiner Mischling aus dem Tierheim, heißt Krümel. Ich schlaf seit drei Nächten kaum.",
+   "held": [
+    "Der Nutzer ist Grundschullehrerin in einer 3. Klasse.",
+    "Der Nutzer benötigt eine Einladung zum Elternabend am 12. um 19 Uhr.",
+    "Der Nutzer hat einen Mann namens Tobias und zwei Zwillinge, die 8 Jahre alt sind und seit Monaten betteln.",
+    "Der Nutzer und ihr Mann überlegen, ob sie sich einen Hund holen sollen."
+   ],
+   "req": [
+    4
+   ],
+   "may": []
+  },
+  {
+   "id": "es-mateo-5+old",
+   "group": "added",
+   "msg": "Dejé la banda, mucho quilombo con el cantante. Ahora los sábados juego al fútbol 5, y me compré una camioneta usada para el laburo.",
+   "held": [
+    "El usuario es pintor y labora por cuenta propia en Rosario.",
+    "El usuario tiene 45 años",
+    "El usuario comparte la tele con alguien",
+    "El usuario tiene un familiar que anda mal de la vista",
+    "El usuario toca el bajo en una banda de cumbia los fines de semana"
+   ],
+   "req": [
+    5
+   ],
+   "may": []
+  }
+ ]
+}
