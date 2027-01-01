@@ -8,6 +8,7 @@ it: how the task ended (``by_the_model``)."""
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any, Callable
 
 from .session_tests import KEEP_FIXING
@@ -73,7 +74,7 @@ def by_the_model(messages: list) -> list:
     out the same in every later call."""
     from localm.textguard import compose, untrusted_span
     shown = list(messages)
-    for i, (message, after) in enumerate(zip(messages, messages[1:])):
+    for i, (message, after) in enumerate(pairwise(messages)):
         ours, text = _split(message)
         if not ours or after.get("role") != "user":
             continue

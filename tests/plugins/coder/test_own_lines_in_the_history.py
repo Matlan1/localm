@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+from itertools import pairwise
 
 import pytest
 
@@ -88,7 +89,7 @@ def test_what_was_sent_once_is_sent_the_same_in_every_later_request(work):
         agent.run_task(task)
     requests = agent.backend.requests
     assert len(requests) >= 4
-    for before, after in zip(requests, requests[1:]):
+    for before, after in pairwise(requests):
         assert after[1:len(before)] == before[1:]
 
 
