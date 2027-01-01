@@ -628,26 +628,42 @@ def ways(found: Any, scheme: str, host: str, port: int) -> list:
         return [replace(DIRECT, note=str(exc))]
 
 
-@functools.lru_cache(maxsize=1)
+#: (own address, until when it holds, the domain of this computer's full name)
+_full_name: list = ["", 0.0, ""]
+
+
+def _domain_of_the_name() -> str:
+    """The domain of this computer's full name on the network it uses now; looking it up
+    can ask a name server, so an answer holds for a minute on the same network."""
+    import socket
+    here, now = own_address(), time.monotonic()
+    if _full_name[0] != here or _full_name[1] < now:
+        _full_name[:] = [here, now + 60.0, socket.getfqdn().partition(".")[2]]
+    return _full_name[2]
+
+
 def own_domains() -> tuple:
-    """The domains this computer belongs to: its Windows domain, the domain of its full
+    """The domains this computer belongs to now: its Windows domain, the domain of its full
     name and the DNS suffixes of its network. Lower case, without the leading dot."""
     import os
-    import socket
-    found = [os.environ.get("USERDNSDOMAIN", ""), socket.getfqdn().partition(".")[2]]
-    if sys.platform == "win32":
-        found += _windows_domains()
-    else:
-        try:
-            with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as text:
-                for line in text:
-                    words = line.split()
-                    if words and words[0] in ("search", "domain"):
-                        found += words[1:]
-        except OSError:
-            pass                               # no such file: the other sources stand
+    found = [os.environ.get("USERDNSDOMAIN", ""), _domain_of_the_name()]
+    found += _windows_domains() if sys.platform == "win32" else _resolver_domains()
     names = (name.strip().strip(".").lower() for name in found)
     return tuple(dict.fromkeys(n for n in names if "." in n and not n.endswith(".arpa")))
+
+
+def _resolver_domains() -> list:
+    """The domains the resolver of macOS or Linux completes a name with."""
+    found: list = []
+    try:
+        with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as text:
+            for line in text:
+                words = line.split()
+                if words and words[0] in ("search", "domain"):
+                    found += words[1:]
+    except OSError:
+        pass                                   # no such file: the other sources stand
+    return found
 
 
 def _windows_domains() -> list:

@@ -15,6 +15,7 @@ from localm.wayout import certificates, hub, proof, routes, system, tunnel
 from localm.wayout.routes import DIRECT, Way, WayUnknown
 from tests._proxy_lab import Authority, Net
 
+OWN_DOMAINS = system.own_domains
 PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
 
@@ -591,6 +592,24 @@ def test_a_name_of_the_own_network_is_not_passed_on(net, authorities, monkeypatc
     _through(monkeypatch, net.proxy())
     _refused(net, f"https://{host}/", _plain(host))
     assert net.asked == []
+
+
+@pytest.mark.parametrize("source", ["full name", "network"])
+def test_the_names_of_the_network_this_computer_is_in_now(net, monkeypatch, source):
+    import socket
+    here = {"address": "192.168.1.5", "suffix": "home.example"}
+    monkeypatch.setattr(system, "own_domains", OWN_DOMAINS)
+    monkeypatch.delenv("USERDNSDOMAIN", raising=False)
+    monkeypatch.setattr(system, "_full_name", ["", 0.0, ""])
+    monkeypatch.setattr(system, "own_address", lambda: here["address"])
+    monkeypatch.setattr(socket, "getfqdn", lambda *_a: "laptop." + here["suffix"] if source == "full name" else "laptop")
+    for reader in ("_windows_domains", "_resolver_domains"):
+        monkeypatch.setattr(system, reader, lambda: [here["suffix"]] if source == "network" else [])
+    _through(monkeypatch, net.proxy())
+    for suffix, address in (("home.example", "192.168.1.5"), ("office.example", "10.4.0.7")):
+        here.update(suffix=suffix, address=address)
+        assert "name of your own network" in _refused(net, f"https://wiki.{suffix}/")
+        assert net.asked == []
 
 
 @pytest.mark.parametrize("url", ["http://metadata.google.internal/", "https://metadata.tencentyun.com/",
