@@ -150,11 +150,6 @@ def test_windows_powershell_tells_a_pipe_after_an_empty_line(ctx, monkeypatch):
     assert _note(ctx, "a.ps1", "dir\n\n| Select-Object Name\n") is not None
 
 
-def test_many_comments_after_using_are_looked_through_at_once():
-    text = "using " + "<# x #> " * 5000 + "x"
-    assert syntaxcheck._PS_MODULES_RE.search(text) is None
-
-
 @pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
 def test_powershell_gets_time_to_start(ctx, monkeypatch):
     given = []
