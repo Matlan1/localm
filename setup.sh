@@ -117,7 +117,7 @@ file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when 
 fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds the checksum-verified installer
   local dest="$1" got answer
   if ! answer="$(curl -fsSL -w '%{http_connect}' -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh" 2>"$dest.err")"; then
-    UV_FETCH_ERROR="$(cat "$dest.err" 2>/dev/null || true)"
+    UV_FETCH_ERROR="$(without_proxy_values < "$dest.err" 2>/dev/null || true)"
     printf '%s\n' "$UV_FETCH_ERROR" >&2
     say "  [!] Could not download the uv ${UV_INSTALLER_VERSION} installer."
     if [ "$answer" = 407 ]; then

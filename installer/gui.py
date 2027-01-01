@@ -470,12 +470,20 @@ def begin_journal(emit: Callable[[str], None]) -> dict:
     return state
 
 
-def _setup_proxy() -> tuple:
-    """The variables that carry the proxy this setup took from the system's settings;
-    LocaLM itself asks the settings. Empty when a person set the variables."""
-    if not os.environ.get("LOCALM_SETUP_PROXY"):
-        return ()
-    return ("LOCALM_SETUP_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
+def _env_for_localm() -> dict:
+    """The environment LocaLM is started with: this one without what setup put into it. The
+    proxy setup took from the system's settings is left out, as LocaLM asks the settings
+    itself; proxy variables and NO_PROXY entries of the person stay."""
+    env = {k: v for k, v in os.environ.items() if k not in ("LOCALM_SETUP", "UV_SYSTEM_CERTS")}
+    ours = env.pop("LOCALM_SETUP_DIRECT", "")
+    if env.pop("LOCALM_SETUP_PROXY", ""):
+        for name in ("HTTPS_PROXY", "HTTP_PROXY"):
+            env.pop(name, None)
+        for name in [n for n in env if n.upper() == "NO_PROXY"]:
+            env[name] = env[name].removesuffix(ours).rstrip(",")
+            if not env[name]:
+                del env[name]
+    return env
 
 
 def _env_for(plan: Plan) -> dict:
@@ -2632,8 +2640,7 @@ class Wizard:
         quiet = ({"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                   "stderr": subprocess.DEVNULL} if os.environ.get(LOG_ENV) else {})
         try:
-            subprocess.Popen([str(exe), "gui"], cwd=str(ROOT), **quiet, env={
-                k: v for k, v in os.environ.items() if k not in ("LOCALM_SETUP", "UV_SYSTEM_CERTS", *_setup_proxy())})
+            subprocess.Popen([str(exe), "gui"], cwd=str(ROOT), **quiet, env=_env_for_localm())
         except OSError:
             pass
         self.root.destroy()

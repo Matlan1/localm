@@ -53,9 +53,64 @@ def test_a_variable_of_the_person_is_left_alone(name):
 
 
 @POSIX
-def test_a_name_and_password_are_not_shown():
-    said = _shell(_answers("github.com http://ann:pw@p:1\\n")).splitlines()
-    assert said[0] == "  Downloading through the proxy of this computer: http://p:1"
+@pytest.mark.parametrize("answer, shown", [
+    ("http://ann:pw@p:1", "http://p:1"), ("http://ann:p@w@p:1", "http://p:1"), ("http://[::1]:3", "http://[::1]:3"),
+    ("socks://s:2", "socks5h://s:2"), ("socks5://s:2", "socks5h://s:2"), ("socks4://s:2", "socks4://s:2")])
+def test_what_is_shown_of_a_proxy(answer, shown):
+    said = _shell(_answers(f"github.com {answer}\\n")).splitlines()
+    assert said[0] == f"  Downloading through the proxy of this computer: {shown}"
+
+
+@POSIX
+def test_the_exceptions_of_the_person_come_first():
+    said = _shell(_answers("github.com http://p:1\\npypi.org direct\\n") + '\necho "$no_proxy|$LOCALM_SETUP_DIRECT"',
+                  NO_PROXY="intranet.corp", no_proxy="old.corp").splitlines()
+    ours = "localhost,127.0.0.1,::1,pypi.org"
+    assert said[1:] == [f"[http://p:1|http://p:1|intranet.corp,{ours}|1]", f"old.corp,{ours}|{ours}"]
+
+
+def _stubs(tmp_path, **programs):
+    for name, text in programs.items():
+        path = tmp_path / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/bash\n" + text, encoding="utf-8")
+        path.chmod(0o755)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path / "tmp")}
+
+
+@POSIX
+def test_a_script_of_a_mac_is_fetched_and_evaluated(tmp_path):
+    env = _stubs(tmp_path, uname="echo Darwin", osascript="""
+if [ -z "$4" ]; then echo "script http://ann:pw@pac/p.pac"; else echo "github.com http://$(cat "$4"):1"; fi""", curl=f"""
+echo "$*" >> {tmp_path}/args; cat > {tmp_path}/input
+while [ $# -gt 0 ]; do [ "$1" = -o ] && printf fromscript > "$2"; shift; done""")
+    assert "computer: http://fromscript:1" in _shell("use_system_proxy", **env)
+    assert (tmp_path / "input").read_text() == 'url = "http://ann:pw@pac/p.pac"\n'
+    assert "pw" not in (tmp_path / "args").read_text()
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@POSIX
+def test_a_mac_that_hangs_leaves_nothing_behind(tmp_path):
+    env = _stubs(tmp_path, osascript="echo $$ > " + str(tmp_path / "pid") + "; exec sleep 50")
+    assert _shell('echo "[$(within_limit 1 mac_proxies)]"', **env) == "[]\n"
+    assert list((tmp_path / "tmp").iterdir()) == []
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "pid").read_text()), 0)
+
+
+@POSIX
+def test_gjs_and_python_are_asked_for_the_proxy_of_the_desktop(tmp_path):
+    env = _stubs(tmp_path, uname="echo Linux", gjs='shift 2; for h in "$@"; do echo "$h http://g:1"; done')
+    assert "computer: http://g:1" in _shell("use_system_proxy", **env)
+
+
+@POSIX
+def test_the_value_of_a_variable_is_taken_out_of_an_error():
+    said = _shell("echo \"curl: (5) Unsupported proxy syntax in 'http://ann:S#c@h:1' x\" | without_proxy_values",
+                  HTTPS_PROXY="http://ann:S#c@h:1")
+    assert said == "curl: (5) Unsupported proxy syntax in '...' x\n"
 
 
 @POSIX
@@ -118,6 +173,95 @@ def test_every_start_asks_before_its_first_download(name, asks, first):
     assert 0 < text.index(asks) < text.index(first)
 
 
+def _batch(tmp_path, name, part, tail, **env):
+    """Run *part* (first words, last words) of the batch file *name* in a folder with an awkward name."""
+    folder = tmp_path / "a folder & more"
+    (folder / "scripts").mkdir(parents=True, exist_ok=True)
+    (folder / ".localm-setup-tmp").mkdir(exist_ok=True)
+    helper = (ROOT / "scripts" / "system_proxy.ps1").read_text(encoding="utf-8")
+    (folder / "scripts" / "system_proxy.ps1").write_text(
+        helper.replace("[Net.WebRequest]::GetSystemWebProxy()", FIXED), encoding="utf-8")
+    text = (ROOT / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    start = text.index(part[0])
+    part = text[start:text.index(part[1], start)]
+    script = folder / "part.bat"
+    script.write_bytes(("@echo off\ncd /d \"%~dp0\"\nsetlocal EnableDelayedExpansion\nset \"STMP=.localm-setup-tmp\"\n"
+                        "set \"UV_INSTALLER_VERSION=0.0.0\"\nset \"UV_INSTALLER_SHA256=00\"\n" + part + tail + "\n")
+                       .replace("\n", "\r\n").encode())
+    ran = subprocess.run(f'cmd /d /s /c ""{script}""', env={**CLEAN, **env}, capture_output=True, text=True, timeout=90,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return ran.stdout + ran.stderr
+
+
+BATCH = pytest.mark.parametrize("name", ["setup.bat", "setup-gui.bat"])
+
+
+@WINDOWS
+@BATCH
+@pytest.mark.parametrize("env, expected", [
+    ({}, "[http://p:8080][localhost,127.0.0.1,::1,pypi.org]"),
+    ({"NO_PROXY": "mine.corp"}, "[http://p:8080][mine.corp,localhost,127.0.0.1,::1,pypi.org]"),
+    ({"HTTPS_PROXY": "http://mine:9"}, "[http://mine:9][]")])
+def test_the_batch_files_take_the_proxy_over(tmp_path, name, env, expected):
+    said = _batch(tmp_path, name, ("rem  The proxy of the Windows settings", "if defined LOCALM_SETUP_PROXY echo"),
+                  "echo [!HTTPS_PROXY!][!NO_PROXY!]", **env)
+    assert said.strip().replace("!", "") == expected
+
+
+@pytest.fixture
+def refusing_proxy():
+    """The port of a proxy that wants a sign-in, and what it was asked."""
+    import socket
+    import threading
+    listener, asked = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        while True:
+            try:
+                peer, _ = listener.accept()
+            except OSError:
+                return
+            asked.append(peer.recv(4096).decode("latin-1"))
+            peer.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\n"
+                         b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            peer.close()
+    threading.Thread(target=serve, daemon=True).start()
+    yield listener.getsockname()[1], asked
+    listener.close()
+
+
+@WINDOWS
+@BATCH
+@pytest.mark.parametrize("value, pair, says", [
+    ("http://ann:Se#c/r%3At@127.0.0.1:{}", "ann:Se#c/r:t", "did not accept the name and password"),
+    ("CORP\\ann:Sec@127.0.0.1:{}/", None, "did not accept the name and password"),
+    ("127.0.0.1:{}", None, "asks for a name and password")])
+def test_the_first_download_of_windows_follows_a_proxy_variable(tmp_path, refusing_proxy, name, value, pair, says):
+    import base64
+    port, asked = refusing_proxy
+    said = _batch(tmp_path, name, ("powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ProgressPreference", 'if "%UVRC%"=="62" echo'),
+                  "type .localm-setup-tmp\\uv-download-error.txt", HTTPS_PROXY=value.format(port))
+    assert asked[0].startswith("CONNECT github.com:443 ") and says in said and "(407)" in said
+    assert "Se#c" not in said and "ann" not in said
+    if pair:
+        assert "Basic " + base64.b64encode(pair.encode()).decode() in asked[-1]
+
+
+@WINDOWS
+@pytest.mark.parametrize("value, left_out, way", [
+    ("http://p:1", "", "http://p:1/"), ("http://p:1", "a.corp, .github.com", ""), ("http://p:1", "*", ""),
+    ("http://p:1", "hub.com", "http://p:1/"), ("socks5h://p:1", "", ""), ("https://p:1", "", ""),
+    ("http://ann:x@p:y", "", "")])
+def test_a_variable_windows_cannot_follow_changes_nothing(tmp_path, value, left_out, way):
+    script = tmp_path / "use.ps1"
+    script.write_text(f"[Net.WebRequest]::DefaultWebProxy = $null\n. '{ROOT / 'scripts' / 'system_proxy.ps1'}' -Use\n"
+                      "'[' + [Net.WebRequest]::DefaultWebProxy.Address + ']'\n", encoding="utf-8")
+    ran = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env={**CLEAN, "HTTPS_PROXY": value, "NO_PROXY": left_out}, capture_output=True, text=True, timeout=60,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (ran.stdout.strip(), ran.stderr) == (f"[{way}]", "")
+
+
 @pytest.mark.parametrize("name", ["setup.bat", "setup-gui.bat"])
 def test_the_value_of_a_proxy_variable_stands_on_no_command_line(name):
     text = (ROOT / name).read_text(encoding="utf-8")
@@ -125,12 +269,21 @@ def test_the_value_of_a_proxy_variable_stands_on_no_command_line(name):
     assert len(shown) == 1 and shown[0].lstrip().startswith("if defined LOCALM_SETUP_PROXY echo ") and "|" not in shown[0]
 
 
-@pytest.mark.parametrize("mark, kept", [("1", False), ("", True)])
-def test_the_window_gives_localm_only_the_variables_of_the_person(monkeypatch, mark, kept):
+@pytest.mark.parametrize("env, expected", [
+    ({"LOCALM_SETUP_PROXY": "1", "HTTPS_PROXY": "http://p:1", "HTTP_PROXY": "http://p:1", "NO_PROXY": "localhost,x.org",
+      "LOCALM_SETUP_DIRECT": "localhost,x.org"}, {}),
+    ({"LOCALM_SETUP_PROXY": "1", "HTTPS_PROXY": "http://p:1", "NO_PROXY": "mine.corp,localhost",
+      "LOCALM_SETUP_DIRECT": "localhost"}, {"NO_PROXY": "mine.corp"}),
+    ({"HTTPS_PROXY": "http://mine:9", "NO_PROXY": "a"}, {"HTTPS_PROXY": "http://mine:9", "NO_PROXY": "a"})])
+def test_localm_gets_only_the_variables_of_the_person_from_the_window(monkeypatch, env, expected):
     import importlib.util
+    import types
     spec = importlib.util.spec_from_file_location("setup_window", ROOT / "installer" / "gui.py")
     window = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "setup_window", window)
     spec.loader.exec_module(window)
-    monkeypatch.setenv("LOCALM_SETUP_PROXY", mark)
-    assert ("HTTPS_PROXY" not in window._setup_proxy()) is kept
+    started = []
+    monkeypatch.setattr(window.os, "environ", {"LOCALM_SETUP": "1", "UV_SYSTEM_CERTS": "1", "KEPT": "yes", **env})
+    monkeypatch.setattr(window.subprocess, "Popen", lambda *_a, **k: started.append(k["env"]))
+    window.Wizard._launch(types.SimpleNamespace(root=types.SimpleNamespace(destroy=lambda: None)))
+    assert started == [{"KEPT": "yes", **expected}]

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Sourced by setup.sh and setup-gui.sh. use_system_proxy exports the proxy that the
 # settings of macOS or of the Linux desktop name for the hosts setup downloads from, as
-# HTTPS_PROXY, HTTP_PROXY and, for hosts the settings reach directly, NO_PROXY. It does
+# HTTPS_PROXY, HTTP_PROXY and NO_PROXY (the person's own entries first, then the hosts the
+# settings reach directly, which LOCALM_SETUP_DIRECT holds as well). It does
 # nothing when a proxy variable is set already, every host is reached directly, or the
 # system has given no answer after 15 seconds.
 SETUP_HOSTS="github.com release-assets.githubusercontent.com releases.astral.sh pypi.org files.pythonhosted.org api.github.com snapshot.debian.org download.pytorch.org repo.amd.com huggingface.co"
@@ -14,7 +15,8 @@ const plain = object => ObjC.deepUnwrap(object)
 function named(entry) {
   const kinds = {kCFProxyTypeHTTP: 'http', kCFProxyTypeHTTPS: 'http', kCFProxyTypeSOCKS: 'socks5h'}
   const kind = kinds[entry.kCFProxyTypeKey]
-  return kind ? kind + '://' + entry.kCFProxyHostNameKey + ':' + entry.kCFProxyPortNumberKey : 'direct'
+  const host = String(entry.kCFProxyHostNameKey), there = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host
+  return kind ? kind + '://' + there + ':' + entry.kCFProxyPortNumberKey : 'direct'
 }
 function run(argv) {
   const text = argv[0] ? $.NSString.stringWithContentsOfFileEncodingError(argv[0], 4, null) : null
@@ -43,11 +45,12 @@ mac_proxies() {
   found="$(mac_ways)"
   case "$found" in
     "script "*)
-      text="$(mktemp "${TMPDIR:-/tmp}/localm-proxy.XXXXXX")" || return 0
-      # A script that cannot be fetched leaves the file empty: the other settings count.
-      curl -fsSL -m 10 --noproxy '*' -o "$text" "${found#script }" 2>/dev/null || : > "$text"
-      found="$(mac_ways "$text")"
-      rm -f "$text" ;;
+      text="$LIMIT_DIR/script"
+      # A script that cannot be fetched leaves the file empty: the other settings count. Its
+      # address goes to curl as input, as it can hold a name and password.
+      printf 'url = "%s"\n' "$(printf '%s' "${found#script }" | tr -d '"\\\n')" \
+        | curl -fsSL -m 10 --noproxy '*' -o "$text" -K - 2>/dev/null || : > "$text"
+      found="$(mac_ways "$text")" ;;
   esac
   printf '%s\n' "$found"
 }
@@ -71,22 +74,38 @@ PY
   fi
 }
 
+end_tree() {  # end_tree PID  ->  ends the process and everything it started
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do end_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+
 within_limit() {  # within_limit SECONDS COMMAND...  ->  its output, or nothing when it takes longer
-  local seconds="$1" out pid left
+  # The command may keep files in $LIMIT_DIR, which is removed afterwards.
+  local seconds="$1" pid left
   shift
-  out="$(mktemp "${TMPDIR:-/tmp}/localm-proxy.XXXXXX")" || return 0
-  "$@" > "$out" 2>/dev/null < /dev/null &
+  LIMIT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localm-proxy.XXXXXX")" || return 0
+  "$@" > "$LIMIT_DIR/said" 2>/dev/null < /dev/null &
   pid=$!
   left=$((seconds * 5))
   while kill -0 "$pid" 2>/dev/null && [ "$left" -gt 0 ]; do sleep 0.2; left=$((left - 1)); done
   if [ "$left" -gt 0 ]; then
     wait "$pid" 2>/dev/null || true
-    cat "$out"
+    cat "$LIMIT_DIR/said"
   else
-    { pkill -P "$pid"; kill "$pid"; } 2>/dev/null || true
+    end_tree "$pid"
     wait "$pid" 2>/dev/null || true
   fi
-  rm -f "$out"
+  rm -rf "$LIMIT_DIR"
+}
+
+without_proxy_values() {  # passes its input on, with the value of every proxy variable replaced by "..."
+  local text value
+  text="$(cat)"
+  for value in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}" "${ALL_PROXY:-}" "${all_proxy:-}"; do
+    [ -z "$value" ] || text="${text//"$value"/...}"
+  done
+  printf '%s\n' "$text"
 }
 
 use_system_proxy() {
@@ -95,9 +114,11 @@ use_system_proxy() {
   if [ "$(uname -s)" = Darwin ]; then found="$(within_limit 15 mac_proxies)"
   else found="$(within_limit 15 linux_proxies)"; fi
   while read -r host way; do
+    # GNOME and libproxy say "socks" for a SOCKS 5 proxy; the proxy gets the names.
+    case "$way" in socks://*|socks5://*) way="socks5h://${way#*://}" ;; esac
     case "$way" in
       http://*|https://*|socks*://*)
-        printf '%s' "$way" | grep -Eq '^[a-z0-9]+://[A-Za-z0-9._:@%-]+/?$' || continue
+        printf '%s' "$way" | grep -Eq '^[a-z0-9]+://[][A-Za-z0-9._:@%-]+/?$' || continue
         [ -n "$proxy" ] || proxy="${way%/}" ;;
       ?*) direct="$direct,$host" ;;
     esac
@@ -105,6 +126,9 @@ use_system_proxy() {
 $found
 EOF
   [ -n "$proxy" ] || return 0
-  export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" NO_PROXY="$direct" LOCALM_SETUP_PROXY=1
-  echo "  Downloading through the proxy of this computer: $(printf '%s' "$proxy" | sed 's#//[^/@]*@#//#')"
+  export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy" LOCALM_SETUP_PROXY=1 LOCALM_SETUP_DIRECT="$direct"
+  export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$direct"
+  # curl reads the lower-case name first.
+  [ -z "${no_proxy:-}" ] || export no_proxy="$no_proxy,$direct"
+  echo "  Downloading through the proxy of this computer: $(printf '%s' "$proxy" | sed 's#//.*@#//#')"
 }
