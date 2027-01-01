@@ -659,7 +659,7 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
         raise NotRunnable(_why(idle.group(0)))
     ended = re.search(rf"^.*(?:{linter.stops}).*$", text, re.MULTILINE) if linter.stops else None
     skips = [*_reported(linter, text, (linter.skips,))] if linter.skips else []
-    read |= {match.start("file") for *_, match in skips}
+    read |= {match.start("file") if "file" in match.groupdict() else match.start() for *_, match in skips}
     skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})" for named, why, _, match in skips}
     if code != 0 and linter.compiles == "build" and elsewhere and not (found or gone):
         raise NotRunnable(f"the code does not compile, in files this task did not change: {'; '.join([*dict.fromkeys(elsewhere)][:3])}")
