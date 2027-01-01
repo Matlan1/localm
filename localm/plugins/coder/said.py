@@ -48,10 +48,11 @@ def sent(message: dict) -> dict:
     return {k: v for k, v in message.items() if k not in ("said", "ours")} if "said" in message or "ours" in message else message
 
 
-def apart(message: dict) -> tuple[list[str], str]:
+def apart(message: dict) -> tuple[list[str], Any]:
     """``(ours, text)`` of a *message* of the model: LocaLM's lines and what the model wrote. A piece
     of ``ours`` that stands at neither end of the text is left out."""
-    content, found = message.get("content"), []
+    content = message.get("content")
+    found: list[str] = []
     if message.get("role") == "assistant" and isinstance(content, str):
         for piece in message.get("ours") or ():
             if content.startswith(piece):
@@ -61,7 +62,9 @@ def apart(message: dict) -> tuple[list[str], str]:
             else:
                 continue
             found.append(piece)
-    return found, (content if content.strip() else NO_TEXT) if found else content
+        if found and not content.strip():
+            content = NO_TEXT
+    return found, content
 
 
 def about(ours: list[str]) -> str:
