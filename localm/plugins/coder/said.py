@@ -3,12 +3,11 @@
 
 A message keeps in ``said`` the texts the person typed; an empty list is a message LocaLM
 wrote. One without the key is from a conversation saved without it, and nobody knows.
-A message of the model keeps in ``ours`` the lines LocaLM put in front of its text or behind
-it: how the task ended (``by_the_model``)."""
+A message of the model keeps in ``ours`` the pieces LocaLM put in front of its text or behind
+it, such as how the task ended (``by_the_model``)."""
 
 from __future__ import annotations
 
-from itertools import pairwise
 from typing import Any, Callable
 
 from .session_tests import KEEP_FIXING
@@ -17,8 +16,8 @@ STEERING = "[user steering note"      # how a message that was sent while the co
 TOOL_RESULT = "<tool_result"
 SUMMARY = "[Session summary]"
 CURRENT = "\n\nCurrent request (verbatim):\n"
-NO_ANSWER = "I stopped before I had an answer."   # sent for a message of the model that holds only ``ours``
-ENDED = "[LocaLM about the task before this one, not written by you or by the user: "
+NO_TEXT = "(no text)"   # sent for a message of the model that holds only ``ours``
+NOTE = "[LocaLM about your last message, not written by you or by the user: "
 
 
 def without_lines(text: str, typed: str) -> str:
@@ -49,41 +48,61 @@ def sent(message: dict) -> dict:
     return {k: v for k, v in message.items() if k not in ("said", "ours")} if "said" in message or "ours" in message else message
 
 
-def _split(message: dict) -> tuple[str, str]:
-    """``(ours, text)`` of a *message* of the model: LocaLM's lines and what the model wrote.
-    ``("", content)`` without ``ours``, or when its text no longer holds them at either end."""
-    content, ours = message.get("content"), message.get("ours")
-    if message.get("role") == "assistant" and isinstance(content, str) and isinstance(ours, str) and ours:
-        if content.startswith(ours):
-            return ours, content[len(ours):].removeprefix("\n\n")
-        if content.endswith(ours):
-            return ours, content[:-len(ours)].rstrip()
-    return "", content
+def apart(message: dict) -> tuple[list[str], str]:
+    """``(ours, text)`` of a *message* of the model: LocaLM's lines and what the model wrote. A piece
+    of ``ours`` that stands at neither end of the text is left out."""
+    content, found = message.get("content"), []
+    if message.get("role") == "assistant" and isinstance(content, str):
+        for piece in message.get("ours") or ():
+            if content.startswith(piece):
+                content = content[len(piece):].removeprefix("\n\n")
+            elif content.endswith(piece):
+                content = content[:-len(piece)].rstrip()
+            else:
+                continue
+            found.append(piece)
+    return found, (content if content.strip() else NO_TEXT) if found else content
 
 
-def _about_the_task(ours: str) -> str:
+def about(ours: list[str]) -> str:
     """*ours* as the inside of one note: its paragraphs without the brackets around each."""
-    parts = [p.strip() for p in ours.split("\n\n") if p.strip()]
+    parts = [p.strip() for p in "\n\n".join(ours).split("\n\n") if p.strip()]
     return "; ".join(p[1:-1] if p.startswith("[") and p.endswith("]") else p for p in parts)
 
 
 def by_the_model(messages: list) -> list:
     """*messages* with the lines that are LocaLM's taken off each message of the model and put, as
-    a note of LocaLM, in front of the user message right behind it. Same length and order; the given messages
-    stay as they are. One that no user message follows is not changed, so each message comes
-    out the same in every later call."""
+    a note of LocaLM, in front of the next user message. Same length and order; the given messages
+    stay as they are. A message of the model with no user message behind it is not changed, so each
+    message comes out the same in every later call."""
     from localm.textguard import compose, untrusted_span
-    shown = list(messages)
-    for i, (message, after) in enumerate(pairwise(messages)):
-        ours, text = _split(message)
-        if not ours or after.get("role") != "user":
+    shown, ours, since = list(messages), [], []
+    for i, message in enumerate(messages):
+        if message.get("role") == "assistant":
+            found, text = apart(message)
+            if found:
+                ours += found
+                since.append((i, {**message, "content": text}))
             continue
-        content = after.get("content", "")
-        note = compose(ENDED, untrusted_span(_about_the_task(ours)), "]")
-        shown[i] = {**message, "content": text if text.strip() else NO_ANSWER}
-        shown[i + 1] = {**after, "content": [{"type": "text", "text": note}, *content] if isinstance(content, list)
+        if message.get("role") == "user" and ours:
+            for at, changed in since:
+                shown[at] = changed
+            content = message.get("content", "")
+            note = compose(NOTE, untrusted_span(about(ours)), "]")
+            shown[i] = {**message, "content": [{"type": "text", "text": note}, *content] if isinstance(content, list)
                         else compose(note, "\n\n", content)}
+        ours, since = [], []
     return shown
+
+
+def ours_at_the_end(messages: list) -> list[str]:
+    """LocaLM's lines in the messages of the model that *messages* ends with."""
+    found: list[str] = []
+    for message in reversed(messages):
+        if message.get("role") != "assistant":
+            break
+        found = apart(message)[0] + found
+    return found
 
 
 def ours_to_save(messages: list) -> dict:
@@ -97,7 +116,8 @@ def restore_ours(messages: list, saved: Any) -> None:
         if isinstance(message, dict):
             message.pop("ours", None)
             ours = saved.get(str(i)) if isinstance(saved, dict) else None
-            if isinstance(ours, str) and ours and message.get("role") == "assistant":
+            if isinstance(ours, list) and message.get("role") == "assistant" and (
+                    ours := [piece for piece in ours if isinstance(piece, str) and piece]):
                 message["ours"] = ours
 
 

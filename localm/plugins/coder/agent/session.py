@@ -669,7 +669,7 @@ class _SessionMixin:
             if isinstance(content, str):
                 message["content"] = without(content)
             if message.get("ours"):
-                message["ours"] = without(message["ours"])
+                message["ours"] = [without(text) for text in message["ours"]]
             if message.get("said"):
                 message["said"] = [without(text) for text in message["said"]]
         self._session_title = without(self._session_title)
