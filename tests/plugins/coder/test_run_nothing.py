@@ -179,7 +179,7 @@ def test_every_tool_is_classed():
 # nothing the model or the project chose.
 _STARTS = {
     "background.py": 1, "cli/_main.py": 1, "hooks.py": 1, "mcp_watch.py": 1, "near_git.py": 1, "predone_checks.py": 2,
-    "pyenv.py": 1, "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 1, "toolchains.py": 2, "tools/base.py": 2,
+    "pyenv.py": 1, "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 2, "toolchains.py": 2, "tools/base.py": 2,
     "versioncheck.py": 1}
 
 

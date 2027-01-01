@@ -421,6 +421,16 @@ LocaLM checks the syntax after each edit and tells the agent about new errors. F
 unless that is older than the version the project asks for. An edit that breaks a working Python or TOML file is
 usually refused.
 
+Shell and PowerShell scripts are read by their own shell, which runs nothing of them:
+
+- A shell script is read with `bash -n`, or with `sh -n` when its first line names `sh`. On Windows these are the ones of
+  Git for Windows. A `.bats` file is read with LocaLM's built-in bash grammar.
+- A PowerShell script is read with PowerShell's parser.
+- There is no check for a script of another shell such as `zsh`, for a `.bats` file with extended patterns, for PowerShell
+  text with `using module`, `using assembly`, `Import-DscResource` or `configuration`, for PowerShell 7 syntax where only
+  Windows PowerShell is installed, or in a restricted session. A PowerShell type that is not found is not told, since
+  another file may declare it.
+
 In a Python file it also names mistakes that break the file when it runs, for example an undefined name, too few values for `%` or
 `format()`, or `is` with a text. LocaLM looks for them itself: no program of your project starts for that, and the settings of your
 project's linters are not read. A `# noqa` comment switches a line off.
