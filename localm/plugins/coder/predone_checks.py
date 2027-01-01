@@ -388,13 +388,19 @@ _GO_REPORTS = ("json", "tab", "html", "checkstyle", "code-climate", "junit-xml",
 
 def _analysis(files: list[str]) -> str:
     """The PowerShell text that has PSScriptAnalyzer check *files* with the project's ``PSScriptAnalyzerSettings.psd1``, one line
-    for each problem. Raises ``NotRunnable`` when the names are too long for one command."""
+    for each problem; what the parser cannot read is a problem also where those settings leave it out. Raises ``NotRunnable``
+    when the names are too long for one command."""
     from .script_tests import _COMMAND_ROOM, _quoted
     named = ",".join(_quoted(f"./{file}") for file in files)
-    text = ("$ErrorActionPreference = 'Stop'; if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not "
-            f"found'; exit 3 }}; $found = 0; foreach ($f in @({named})) {{ Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
-            "-Settings ./PSScriptAnalyzerSettings.psd1 | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
-            "[int]$_.Line, [int]$_.Column, $_.Severity, ($_.Message -replace '\\s+', ' '), $_.RuleName } }; "
+    text = ("$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+            "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { 'PSScriptAnalyzer was not found'; exit 3 }; $found = 0; "
+            f"foreach ($f in @({named})) {{ $said = @(Invoke-ScriptAnalyzer -Path ([WildcardPattern]::Escape($f)) "
+            "-Settings ./PSScriptAnalyzerSettings.psd1); $said | ForEach-Object { $found++; '{0}:{1}:{2}: {3}: {4} [{5}]' -f $f, "
+            "[int]$_.Line, [int]$_.Column, $_.Severity, ($_.Message -replace '\\s+', ' '), $_.RuleName }; "
+            "if (-not ($said | Where-Object { \"$($_.Severity)\" -eq 'ParseError' })) { $errors = $null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile((Convert-Path -LiteralPath $f), [ref]$null, [ref]$errors); "
+            "$errors | Where-Object { $_.ErrorId -notlike '*TypeNotFound' } | ForEach-Object { $found++; '{0}:{1}:{2}: ParseError: {3} [{4}]' "
+            "-f $f, $_.Extent.StartLineNumber, $_.Extent.StartColumnNumber, ($_.Message -replace '\\s+', ' '), $_.ErrorId } } }; "
             f"'analyzed {len(files)} files'; if ($found) {{ exit 1 }}")
     if len(text) > _COMMAND_ROOM:
         raise NotRunnable("there are too many files to name in one command")
@@ -408,6 +414,10 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     settings name, the settings for PHPStan, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
+        if word.group(1) == "file":
+            return file
+        if word.group(1) == "ignored":      # shfmt leaves out what .editorconfig says to ignore only when told to
+            return "--apply-ignore" if re.search(r"^[ \t]*ignore[ \t]*=[ \t]*true", _settings(cwd, _BY_NAME["shfmt"], files), re.MULTILINE) else ""
         if word.group(1) == "settings":
             return php_ruby.phpstan_settings(cwd)
         if word.group(1) == "refs":         # a tsconfig.json that only names other projects is checked with those
@@ -449,8 +459,9 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
         if re.search(languages.WRITTEN_BY_CLANG, found[0].read_text(encoding="utf-8", errors="replace")):
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
-    return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(settings|refs|build|edition|execution|modules|patterns|reports|cache|database|analyze)\}", value, arg).split("\0") if part]
+    # Every word is filled in one pass, so no file name that was put in is read as a word.
+    return [part for arg in argv for part in re.sub(
+        r"\{(file|ignored|settings|refs|build|edition|execution|modules|patterns|reports|cache|database|analyze)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
