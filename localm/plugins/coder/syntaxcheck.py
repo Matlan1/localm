@@ -261,11 +261,11 @@ _GO_FILE = "check.go"
 _TOOL_ERROR_RE = re.compile(rf"(?:-->\s*)?(?:<stdin>|\b{re.escape(_GO_FILE)}):(\d+):(\d+):?[ \t]*(.*)")
 
 
-def _started(argv: list[str], text: str) -> subprocess.CompletedProcess:
+def _started(argv: list[str], text: str, timeout: Optional[float] = None) -> subprocess.CompletedProcess:
     """The finished run of *argv* with *text* as its input, in the folder of the program and without options for ruby in the environment."""
     env = {name: value for name, value in user_command_env().items() if name not in ("RUBYOPT", "RUBYLIB")}
-    return subprocess.run(argv, input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
-                          cwd=os.path.dirname(argv[0]) or None, check=False, env=env)
+    return subprocess.run(argv, input=text.encode("utf-8"), capture_output=True, timeout=timeout or TOOL_TIMEOUT_S,
+                          creationflags=_NO_WINDOW, cwd=os.path.dirname(argv[0]) or None, check=False, env=env)
 
 
 def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
@@ -392,13 +392,15 @@ _EXTGLOB_RE = re.compile(r"\bextglob\b|[?*+@!]\(")
 # ``bash: line 3: message`` and ``sh: 3: message``; the line bash shows of the script starts with a backquote.
 _SHELL_ERROR_RE = re.compile(r"^.*?: (?:line )?(\d+): (?!`)(.+)$", re.M)
 # Text that is not given to PowerShell's parser, which looks the named modules up while it reads.
-_PS_MODULES_RE = re.compile(r"(?is)\busing(?:[\s`]|<#.*?#>)+(?:module|assembly)\b|\bImport-DscResource\b")
+_PS_MODULES_RE = re.compile(r"(?is)\busing(?:[\s`]|<#(?:[^#]|#(?!>))*#>)+(?:module|assembly)\b|\bImport-DscResource\b")
 # A configuration statement, looked for outside block comments.
 _PS_CONFIGURATION_RE = re.compile(r"(?i)(?:^|[;{}\n])\s*configuration\s+[\w$'\"]")
 # A quoted text, kept as group 1, or a comment; the first of them that begins takes what it holds.
 _PS_COMMENT_RE = re.compile(r"""(?s)('(?:[^']|'')*'|"(?:[^"`]|`.|"")*")|<#.*?#>|#[^\n]*""")
 # Where Windows PowerShell 5.1 reports one of these, the script uses syntax that only PowerShell 7 has.
-_PS_SEVEN_TOKENS = ("??", "??=", "?", "?.", "?[", "&&", "||")
+_PS_SEVEN_TOKENS = ("??", "??=", "?", "&&", "||")
+# PowerShell takes long to start the first time.
+_PS_TIMEOUT_S = 60.0
 _PS_PARSE = ("[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
              "$tokens = $null; $errors = $null; "
              "[void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, "
@@ -444,13 +446,13 @@ def _powershell_errors(exe: str, older: bool, text: str) -> list[tuple[int, str]
     """``(line, message)`` of each error that the parser of the PowerShell *exe* reports in *text* without running it, without
     the types it does not find, which another file may declare. [] for a text that *older*, Windows PowerShell 5.1, cannot
     judge. Raises OSError when it did not read the text, ``subprocess.TimeoutExpired``."""
-    done = _started([exe, "-NoProfile", "-NonInteractive", "-Command", _PS_PARSE], text.removeprefix("\ufeff"))
+    done = _started([exe, "-NoProfile", "-NonInteractive", "-Command", _PS_PARSE], text.removeprefix("\ufeff"), _PS_TIMEOUT_S)
     said = (done.stdout or b"").decode("utf-8", "replace").replace("\r\n", "\n").strip().split("\n")
     if said[-1] != "read":
         raise OSError(f"exit {done.returncode}: {(done.stderr or b'').decode('utf-8', 'replace').strip()[:200] or 'no message'}")
     errors = [parts for entry in said[:-1] if len(parts := entry.split("\t", 3)) == 4 and parts[0].isdigit()]
     lines = text.split("\n")
-    if older and any(found in _PS_SEVEN_TOKENS or kind == "AmpersandNotAllowed"
+    if older and any(found in _PS_SEVEN_TOKENS or found.startswith(("?.", "?[")) or kind == "AmpersandNotAllowed"
                      or kind == "EmptyPipeElement" and lines[int(line) - 1].lstrip().startswith("|")
                      and int(line) > 1 and lines[int(line) - 2].strip()
                      for line, kind, found, _ in errors):

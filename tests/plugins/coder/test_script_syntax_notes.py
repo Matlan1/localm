@@ -122,7 +122,8 @@ def test_a_type_that_another_file_declares_is_not_told(ctx):
 
 @pytest.mark.skipif(sys.platform != "win32" or not shutil.which("powershell"), reason="needs Windows PowerShell 5.1")
 @pytest.mark.parametrize("text", ["$a = $b ?? 1\n", "dir && dir\n", "$c = $d ? 1 : 2\n", "dir\n  | Select-Object Name\n",
-                                  "Start-Sleep 1 &\n"])
+                                  "Start-Sleep 1 &\n",
+                                  "${b}?.Name\n", "${b}?[0]\n", "if (${b}?.Count) { 1 }\n"])
 def test_windows_powershell_says_nothing_about_syntax_of_powershell_7(ctx, monkeypatch, text):
     real = LanguageContext.tool
     monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None:
@@ -147,3 +148,20 @@ def test_windows_powershell_tells_a_pipe_after_an_empty_line(ctx, monkeypatch):
     monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None:
                         None if name == "pwsh" else real(self, language, name, path))
     assert _note(ctx, "a.ps1", "dir\n\n| Select-Object Name\n") is not None
+
+
+def test_many_comments_after_using_are_looked_through_at_once():
+    text = "using " + "<# x #> " * 5000 + "x"
+    assert syntaxcheck._PS_MODULES_RE.search(text) is None
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is not installed")
+def test_powershell_gets_time_to_start(ctx, monkeypatch):
+    given = []
+
+    def run(argv, **options):
+        given.append(options["timeout"])
+        raise syntaxcheck.subprocess.TimeoutExpired(argv, options["timeout"])
+
+    monkeypatch.setattr(syntaxcheck.subprocess, "run", run)
+    assert _note(ctx, "a.ps1", BROKEN_PS) is None and given == [60.0]
