@@ -679,7 +679,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         fn=tool_run_tests,
         description=(
             "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn/pnpm/bun/deno test, "
-            "Maven, Gradle, dotnet test, Pest, PHPUnit, RSpec, minitest, CMake/ctest, meson or make test from project files. "
+            "Maven, Gradle, dotnet test, Pest, PHPUnit, RSpec, minitest, bats, Pester, CMake/ctest, meson or make test from project files. "
             "Returns pass/fail counts and failure output."
         ),
         params={
