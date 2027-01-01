@@ -23,7 +23,10 @@ function run(argv) {
     const url = $.NSURL.URLWithString('https://' + host + '/')
     const listed = plain($.CFNetworkCopyProxiesForURL(url, settings))
     const script = listed.find(e => e.kCFProxyTypeKey === 'kCFProxyTypeAutoConfigurationURL')
-    if (script && !argv[0]) return 'script ' + ObjC.unwrap($(script.kCFProxyAutoConfigurationURLKey).description || script.kCFProxyAutoConfigurationURLKey)
+    if (script && !argv[0]) {
+      const at = script.kCFProxyAutoConfigurationURLKey
+      return 'script ' + (typeof at === 'string' ? at : at.absoluteString.js)
+    }
     const found = script && !text.isNil() ? plain($.CFNetworkCopyProxiesForAutoConfigurationScript(text, url, null)) : listed.filter(e => e !== script)
     out.push(host + ' ' + (found.length ? named(found[0]) : 'direct'))
   }
