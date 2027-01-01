@@ -463,9 +463,10 @@ def test_a_proxy_that_never_answers_ends_without_a_limit_of_the_caller(monkeypat
     import socket
     monkeypatch.setattr(tunnel, "HANDSHAKE_LIMIT_S" if kind == "https" else "STEP_LIMIT_S", 0.5)
     with socket.create_server(("127.0.0.1", 0)) as silent:
-        way = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment")
+        way, began = Way(kind, "127.0.0.1", silent.getsockname()[1], source="environment"), time.monotonic()
         with pytest.raises(tunnel.ProxyFault, match=says):
             tunnel.open_tunnel(way, "site.example", 443, None)
+    assert time.monotonic() - began < 15
 
 
 def test_one_thread_alone_uses_the_connection_to_a_tls_proxy(authorities, monkeypatch):
